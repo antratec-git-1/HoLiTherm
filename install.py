@@ -2208,12 +2208,14 @@ def zigbee_network(root: Path) -> dict:
 
 
 def fetch_file(url: str, dest: Path, report=None, limit: int = 300 << 20, attempts: int = 3,
-               timeout: float = 60) -> None:
-    """A program archive to dest over HTTPS (checked against the system's certificates); report(percent) now and then."""
+               timeout: float = 60, agent: str | None = None) -> None:
+    """A program archive to dest over HTTPS (checked against the system's certificates); report(percent) now and then.
+    agent: the name the Pi gives the server (User-Agent) instead of Python's own."""
     error: Exception | None = None
+    request = urllib.request.Request(url, headers={"User-Agent": agent} if agent else {})
     for attempt in range(1, attempts + 1):
         try:
-            with urllib.request.urlopen(url, timeout=timeout) as res, open(dest, "wb") as out:
+            with urllib.request.urlopen(request, timeout=timeout) as res, open(dest, "wb") as out:
                 total, done, shown = int(res.headers.get("Content-Length") or 0), 0, -10
                 while chunk := res.read(1 << 16):
                     done += len(chunk)
@@ -2787,6 +2789,9 @@ STICK_LIST_FILE = "stick-firmware.json"   # in ZIGBEE_DIR: what the maker's list
 STICK_LIST_FRESH = 12 * 3600.0   # seconds a look at the list holds …
 STICK_LIST_RETRY = 15 * 60.0     # … and when it did not work
 STICK_LIST_LIMIT = 1 << 20       # bytes the list may have – SONOFF's has about 30 KB
+STICK_AGENT = "zigbee-stick-firmware/1.0"   # the Pi's name at the maker's server: dongle.sonoff.tech answers Python's
+                                            # own („Python-urllib/3.x“) with 403 Forbidden, any other with the files
+                                            # (checked 29.11.2026). Neutral – it says nothing about the household.
 FIRMWARE_STEPS = ("firmware-load", "firmware-stop", "firmware-enter", "firmware-write", "firmware-check",
                   "firmware-start")
 FIRMWARE_LIMIT = 4 << 20   # bytes a firmware file may have – SONOFF's has about 240 KB
@@ -2846,14 +2851,18 @@ def stick_list(root: Path, maker: dict, fresh: bool = False) -> dict:
     if not (isinstance(kept, dict) and kept.get("type") == maker["type"] and type(kept.get("checked")) in (int, float)
             and (kept.get("newest") is None or isinstance(kept.get("newest"), dict))):
         kept = None
+    elif kept.get("agent") != STICK_AGENT:   # asked another way – by an older HoLiTherm (0.5.4: refused): look anew
+        kept = {**kept, "checked": 0.0}
     if kept and not fresh and 0 <= time.time() - kept["checked"] < (
             STICK_LIST_RETRY if kept.get("error") else STICK_LIST_FRESH):
         return kept
-    found, tmp = {"type": maker["type"], "checked": time.time(), "newest": None, "error": None}, None
+    found = {"type": maker["type"], "checked": time.time(), "newest": None, "error": None, "agent": STICK_AGENT}
+    tmp = None
     try:
         tmp = Path(tempfile.mkdtemp(prefix=".download-", dir=base))
         path = tmp / "list.json"
-        fetch_file(maker["list"], path, limit=STICK_LIST_LIMIT, attempts=3 if fresh else 1, timeout=30 if fresh else 10)
+        fetch_file(maker["list"], path, limit=STICK_LIST_LIMIT, attempts=3 if fresh else 1, timeout=30 if fresh else 10,
+                   agent=STICK_AGENT)
         found["newest"] = stick_newest(maker, json.loads(path.read_text(encoding="utf-8")))
     except InstallError as exc:
         found["error"] = str(exc)
@@ -3298,7 +3307,8 @@ def zigbee_firmware(system: System, root: Path, status: dict, report) -> str:
     tmp = Path(tempfile.mkdtemp(prefix=".download-", dir=root / ZIGBEE_DIR.lstrip("/")))
     try:
         path = tmp / "firmware.gbl"
-        fetch_file(offer["url"], path, lambda percent: phase("firmware-load", percent), limit=FIRMWARE_LIMIT)
+        fetch_file(offer["url"], path, lambda percent: phase("firmware-load", percent), limit=FIRMWARE_LIMIT,
+                   agent=STICK_AGENT)
         if path.stat().st_size != offer["size"]:
             raise InstallError(f"{offer['url']} ist nicht so groß, wie die Firmware-Liste sagt – nicht aufgespielt.")
         check_digest(path, "sha256", offer["sha256"], offer["url"])

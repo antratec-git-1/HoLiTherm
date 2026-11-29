@@ -217,6 +217,7 @@ class StickSetup:
         self.pi.commands.clear()
         self.reports.clear()
         self.fetched.clear()
+        self.agents.clear()
 
     def z2m_commands(self):
         return [c[1] for c in self.pi.commands if c[:1] == ("systemctl",) and install.ZIGBEE_SERVICE in c
@@ -248,6 +249,7 @@ class StickFromAppTest(StickSetup, Base):
         self.assertEqual(status["message"], "Der Zigbee-Stick hat jetzt die Firmware 9.1.1 (vorher 7.4.5). Zigbee2MQTT "
                                             "startet wieder.")
         self.assertEqual(self.fetched, [LIST, FILE])   # the list once more right before – then the file it names
+        self.assertEqual((self.agents[LIST], self.agents[FILE]), (install.STICK_AGENT, install.STICK_AGENT))
         self.assertEqual(self.z2m_commands(), ["stop", "start"])
         self.assertTrue(self.pi.z2m["active"])
         phases = [r["phase"] for r in self.reports if r["phase"]]
@@ -284,6 +286,26 @@ class StickFromAppTest(StickSetup, Base):
         self.age_list(-3600)   # the clock was set back: looked at once more
         self.shown()
         self.assertEqual(self.fetched, [LIST, LIST])
+
+    def test_the_makers_server_gets_a_name_of_its_own(self):
+        """dongle.sonoff.tech refuses Python's own name (403, as the Pi met it with 0.5.4) – the Pi gives a neutral one."""
+        self.assertNotIn("python", install.STICK_AGENT.lower())
+        self.assertNotRegex(install.STICK_AGENT.lower(), r"holitherm|flowtherm|antratec")   # nothing about the household
+        self.set_up()
+        self.age_list(13 * 3600)
+        self.shown()
+        self.assertEqual(self.agents, {LIST: install.STICK_AGENT})
+
+    def test_a_refused_look_of_0_5_4_is_not_kept(self):
+        """After the update from 0.5.4: its refused look (without the name) is not kept for a quarter of an hour."""
+        self.set_up()
+        path = self.base / install.STICK_LIST_FILE
+        path.write_text(json.dumps({"type": "Dongle-PMG24", "checked": time.time(), "newest": None,
+                                    "error": "Download von dongle.sonoff.tech fehlgeschlagen (HTTP Error 403: Forbidden). "
+                                             "Hat der Pi Internet?"}))
+        shown = self.shown()
+        self.assertEqual((shown["version"], shown["error"]), ("9.1.1", None))
+        self.assertEqual(self.fetched, [LIST])
 
     def test_a_failed_look_keeps_the_last_known(self):
         self.set_up()

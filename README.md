@@ -642,8 +642,10 @@ Thermostat.
   Tag in der Firmware-Liste des Herstellers nach – bisher nur für den SONOFF Dongle Plus MG24, in SONOFFs Liste
   (`FIRMWARE_LIST.json` auf dongle.sonoff.tech, bei SONOFFs Flash-Programm im Browser): die neueste stabile
   EmberZNet-Firmware für diesen Stick mit 115200 Baud, die das installierte Zigbee2MQTT schon kennt (bei 2.14 bis
-  9.1.x; am 29.11.2026 ist das 9.1.1). Ist sie neuer als die auf dem Stick, steht daneben zum Beispiel „neu: 9.1.1“
-  und der Knopf **Stick-Firmware aufspielen …** (mit PIN, `POST /api/zigbee/firmware`). Hat der Stick sie schon,
+  9.1.x; am 29.11.2026 ist das 9.1.1). Bei SONOFF meldet sich der Pi mit einem neutralen eigenen Namen
+  (`zigbee-stick-firmware/1.0`, ab 0.5.5): Den Standardnamen von Python lehnt der Server ab – 0.5.4 zeigte deshalb
+  „Hersteller gerade nicht erreichbar“. Ist die neueste neuer als die auf dem Stick, steht daneben zum Beispiel
+  „neu: 9.1.1“ und der Knopf **Stick-Firmware aufspielen …** (mit PIN, `POST /api/zigbee/firmware`). Hat der Stick sie schon,
   steht „(neueste)“ daneben; ist die Liste nicht erreichbar, „(Hersteller gerade nicht erreichbar)“. Für andere Sticks
   bietet HoLiTherm nichts an. Beim Drücken schaut der Pi noch einmal in die Liste, lädt die Datei, die dort steht,
   und prüft sie (Größe und SHA-256 aus der Liste); erst dann hält er Zigbee2MQTT an. Über die USB-Leitung bittet er

@@ -234,6 +234,7 @@ class Base(unittest.TestCase):
         self.files = {}
         self.set_parts(node_archive(), pnpm_archive(), z2m_archive())
         self.fetched, self.said, self.reports = [], [], []
+        self.agents = {}   # url -> the name the Pi gave the server (None: Python's own)
         original = install.write_private
 
         def spy(folder, name, text, system):
@@ -260,8 +261,9 @@ class Base(unittest.TestCase):
                            install.PNPM_URL.format(version="11.26.0"): pnpm,
                            install.ZIGBEE2MQTT_URL.format(commit=commit): z2m})
 
-    def fake_fetch(self, url, dest, report=None, limit=0, attempts=3, timeout=60):
+    def fake_fetch(self, url, dest, report=None, limit=0, attempts=3, timeout=60, agent=None):
         self.fetched.append(url)
+        self.agents[url] = agent
         if url not in self.files:
             raise install.InstallError(f"{url} gibt es nicht (mehr).")
         if report:
