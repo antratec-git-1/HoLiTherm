@@ -2,6 +2,7 @@
 thermostat, lamp, plug, motion sensor or switch), in the app at once as a room sensor like a Pill's probe: its room and
 name, every minute its reading (the value it reported last, as long as it speaks), the Verlauf and the calibration,
 silent for two hours: without connection; its battery on the start page; „Entfernen“ unpairs it and the app forgets it.
+From 0.5.1: from what change on it reports (Zigbee2MQTT sets up 1 °C for SONOFF) and „Auf 0,2 °C stellen“.
 
 Mosquitto and Zigbee2MQTT are played by tests/fake_mqtt.py – nothing real is reached. How often a real sensor reports
 is to be checked on the device.
@@ -213,6 +214,60 @@ class ReadingTest(Base):
         self.assertEqual(caught.exception.status, 409)
 
 
+class FineTest(Base):
+    """„Auf 0,2 °C stellen“: Zigbee2MQTT sets up a SONOFF to report from 1 °C change on – the app asks for 0.2 °C, and the
+    sensor takes it only while it is awake (its button pressed just before)."""
+
+    def test_the_step_as_zigbee2mqtt_set_it_up(self):
+        self.assertEqual(self.sensor(SNZB)["step"], 1.0)
+        self.assertIsNone(self.sensor(AQARA)["step"])   # an Aqara takes no reporting: not known
+
+    def test_awake_it_takes_0_2(self):
+        self.z2m.wake(SNZB)
+        with self.assertLogs("heizapp", level="INFO") as said:
+            self.assertEqual(self.service.fine_sensor(SNZB), {"step": 0.2})
+        self.assertEqual(self.sensor(SNZB)["step"], 0.2)
+        what, body = self.z2m.requests[-1]
+        self.assertEqual(what, "device/reporting/configure")
+        self.assertEqual({k: v for k, v in body.items() if k != "transaction"},
+                         {"id": SNZB, "endpoint": 1, "cluster": "msTemperatureMeasurement", "attribute": "measuredValue",
+                          "minimum_report_interval": 60, "maximum_report_interval": 3600, "reportable_change": 20})
+        self.assertTrue(any("Fühler 0C01 meldet jetzt schon ab 0,2 °C Änderung (vorher ab 1,0 °C)" in m
+                            for m in said.output))
+        self.net.stop()   # Zigbee2MQTT says it in its device list, too: also after a restart of the app
+        self.net = ZigbeeNet(self.tmp, retry=(0.05,))
+        self.addCleanup(self.net.stop)
+        self.net.start()
+        until(lambda: (self.net.climate(SNZB) or {}).get("step") == 0.2)
+
+    def test_asleep_press_its_button(self):
+        with self.assertRaises(ActionError) as caught:
+            self.service.fine_sensor(SNZB)
+        self.assertEqual(caught.exception.status, 504)
+        self.assertEqual(str(caught.exception), "Der Fühler hat nicht geantwortet. Drück kurz die Taste am Fühler, damit "
+                                                "er wach ist, und versuch es gleich noch einmal.")
+        self.assertEqual(self.sensor(SNZB)["step"], 1.0)
+
+    def test_what_takes_no_reporting_says_so(self):
+        self.z2m.wake(AQARA)
+        with self.assertRaises(ActionError) as caught:
+            self.service.fine_sensor(AQARA)
+        self.assertEqual(caught.exception.status, 502)
+        self.assertIn("Zigbee2MQTT meldet:", str(caught.exception))
+        self.assertIn("UNSUPPORTED_ATTRIBUTE", str(caught.exception))
+
+    def test_only_a_zigbee_sensor(self):
+        with self.service.store.edit() as d:
+            d["sensors"]["pill-a-200"] = {"name": "", "room": None, "pill": "pill-a", "channel": 200,
+                                          "model": "Shelly Pill"}
+        with self.assertRaises(ActionError) as caught:
+            self.service.fine_sensor("pill-a-200")
+        self.assertEqual(caught.exception.status, 409)
+        with self.assertRaises(ActionError) as caught:
+            self.service.fine_sensor("0x8c65a3fffe1d0cff")
+        self.assertEqual(caught.exception.status, 404)
+
+
 class BatteryTest(Base):
     def test_a_nearly_empty_battery_on_the_start_page(self):
         self.report(SNZB, battery=12)
@@ -277,6 +332,8 @@ class ApiTest(Base):
     def test_name_room_and_removal(self):
         self.call("PATCH", f"/api/sensors/{SNZB}", {"name": "Fensterbank", "room": self.bad})
         self.call("POST", f"/api/sensors/{SNZB}/refresh", expect=409)
+        self.z2m.wake(SNZB)
+        self.assertEqual(self.call("POST", f"/api/sensors/{SNZB}/fine"), {"step": 0.2})
         state = self.call("GET", "/api/state")
         s = next(x for x in state["sensors"] if x["id"] == SNZB)
         self.assertEqual((s["name"], s["room"], s["kind"]), ("Fensterbank", self.bad, "zigbee"))

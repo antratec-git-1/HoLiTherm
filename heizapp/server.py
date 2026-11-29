@@ -84,6 +84,7 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support):
         ("PATCH", rf"/api/sensors/{i}", lambda m, b, r: s.update_sensor(m[1], b), SETUP),
         ("DELETE", rf"/api/sensors/{i}", lambda m, b, r: s.delete_sensor(m[1]), SETUP),
         ("POST", rf"/api/sensors/{i}/refresh", lambda m, b, r: s.refresh_sensor(m[1]), SETUP),
+        ("POST", rf"/api/sensors/{i}/fine", lambda m, b, r: s.fine_sensor(m[1]), SETUP),   # Zigbee: 0,2 °C
         ("POST", rf"/api/pills/{i}/mode", lambda m, b, r: s.set_pill_mode(m[1], b.get("mode")), SETUP),
         ("POST", rf"/api/pills/{i}/restart", lambda m, b, r: s.restart_pill(m[1]), SETUP),
         ("POST", r"/api/plugs/discover", lambda m, b, r: s.find_plugs(b.get("network")), SETUP),   # WLAN plugs

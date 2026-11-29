@@ -442,8 +442,11 @@ DETECTOR_MODELS = {model_id for model_id, *_ in DETECTORS.values()}
 # two room sensors for temperature and humidity: Zigbee model id, Zigbee2MQTT's model, maker, description, whether it
 # measures the air pressure – modelled on what the app reads of them (temperature, humidity, battery), not on a device
 # page read anew
-CLIMATES = {"snzb02p": ("SNZB-02P", "SNZB-02P", "SONOFF", "Temperature and humidity sensor", False),
-            "aqara": ("lumi.weather", "WSDCGQ11LM", "Aqara", "Temperature, humidity and pressure sensor", True)}
+# kind -> (model_id, model, vendor, description, pressure, the temperature change it reports from as Zigbee2MQTT sets it
+# up – in 0.01 °C, None: no reporting set up, an Aqara takes none)
+CLIMATES = {"snzb02p": ("SNZB-02P", "SNZB-02P", "SONOFF", "Temperature and humidity sensor", False, 100),
+            "snzb02d": ("SNZB-02D", "SNZB-02D", "SONOFF", "Temperature and humidity sensor with screen", False, 100),
+            "aqara": ("lumi.weather", "WSDCGQ11LM", "Aqara", "Temperature, humidity and pressure sensor", True, None)}
 CLIMATE_MODELS = {model_id for model_id, *_ in CLIMATES.values()}
 
 
@@ -453,8 +456,9 @@ def climate_state(temperature: float = 21.3, humidity: float = 48.0, battery: in
 
 
 def climate(ieee: str, kind: str = "snzb02p", interview: str = "SUCCESSFUL") -> dict:
-    """A room sensor as bridge/devices lists it – an end device on a battery that sleeps and reports by itself."""
-    model_id, model, vendor, description, pressure = CLIMATES[kind]
+    """A room sensor as bridge/devices lists it – an end device on a battery that sleeps and reports by itself. Its
+    endpoint 1 measures; configured_reportings says from what change on it reports (Zigbee2MQTT: 1 °C, 1 %)."""
+    model_id, model, vendor, description, pressure, change = CLIMATES[kind]
     done = interview == "SUCCESSFUL"
     exposes = [{"type": "numeric", "name": "battery", "property": "battery", "access": 5, "unit": "%",
                 "value_min": 0, "value_max": 100},
@@ -464,13 +468,22 @@ def climate(ieee: str, kind: str = "snzb02p", interview: str = "SUCCESSFUL") -> 
                {"type": "numeric", "name": "linkquality", "property": "linkquality", "access": 1}]
     if pressure:
         exposes.insert(3, {"type": "numeric", "name": "pressure", "property": "pressure", "access": 1, "unit": "hPa"})
+    reportings = [] if change is None else [
+        {"cluster": "msTemperatureMeasurement", "attribute": "measuredValue", "minimum_report_interval": 10,
+         "maximum_report_interval": 3600, "reportable_change": change},
+        {"cluster": "msRelativeHumidity", "attribute": "measuredValue", "minimum_report_interval": 10,
+         "maximum_report_interval": 3600, "reportable_change": 100}]
+    inputs = ["genBasic", "genPowerCfg", "msTemperatureMeasurement", "msRelativeHumidity"] + (
+        ["msPressureMeasurement"] if pressure else [])
+    endpoints = {"1": {"bindings": [], "configured_reportings": reportings, "scenes": [],
+                       "clusters": {"input": inputs, "output": ["genOta"]}}} if done else {}
     return {"ieee_address": ieee, "type": "EndDevice", "network_address": 0x5A17, "supported": done,
             "friendly_name": ieee, "disabled": False, "description": None,
             "definition": {"source": "native", "model": model, "vendor": vendor, "description": description,
                            "exposes": exposes, "supports_ota": False, "options": []} if done else None,
             "power_source": "Battery", "software_build_id": "1.0.2" if done else None,
             "model_id": model_id, "manufacturer": vendor, "interviewing": interview == "IN_PROGRESS",
-            "interview_completed": done, "interview_state": interview, "endpoints": {}}
+            "interview_completed": done, "interview_state": interview, "endpoints": endpoints}
 
 
 def detector_state(occupied: bool = False, lux: int = 12, battery: int = 100) -> dict:
@@ -649,6 +662,11 @@ class FakeZ2M:
             if lux is not None:
                 state["illuminance"] = lux
         self._values(ieee)
+
+    def wake(self, ieee: str) -> None:
+        """Someone presses the button of a room sensor: it is awake for awake_for seconds."""
+        with self.lock:
+            self.awake[ieee] = time.monotonic() + self.awake_for
 
     # a person at a switch
     def press(self, ieee: str, button: str = "") -> None:
@@ -913,6 +931,8 @@ class FakeZ2M:
             return self._ota(body)
         if what in ("device/bind", "device/unbind"):
             return self._bind(what, body)
+        if what == "device/reporting/configure":
+            return self._reporting(body)
         answer: dict = {"data": {}, "status": "ok"}
         if what == "permit_join":
             seconds = body.get("time")
@@ -1014,6 +1034,57 @@ class FakeZ2M:
                                         f"(Error: Delivery failed for '{src}')"})
         with self.lock:
             awake = self.awake.get(src, 0) > time.monotonic()
+        if awake:
+            finish()
+        else:
+            later(self.bind_wait, finish)
+
+    def _reporting(self, body: dict) -> None:
+        """device/reporting/configure (a room sensor: from what change on it reports): checked like Zigbee2MQTT does,
+        then the sensor takes it only while it is awake – woken just before (wake), or within bind_wait seconds after
+        the request. An Aqara takes no reporting. Zigbee2MQTT publishes the devices before it answers."""
+        topic = f"{self.BASE}/bridge/response/device/reporting/configure"
+        extra = {"transaction": body["transaction"]} if "transaction" in body else {}
+        ieee, number = body.get("id"), body.get("endpoint")
+        if (number is None or body.get("cluster") is None or body.get("attribute") is None
+                or not isinstance(body.get("minimum_report_interval"), int)
+                or not isinstance(body.get("maximum_report_interval"), int)
+                or not isinstance(body.get("reportable_change", 0), (int, float))):
+            return self.broker.publish(topic, {"data": {}, "status": "error", "error": "Invalid payload", **extra})
+        with self.lock:
+            found = next((d for d in self.devices if d["ieee_address"] == ieee), None)
+            endpoint = ((found or {}).get("endpoints") or {}).get(str(number))
+        if found is None:
+            return self.broker.publish(topic, {"data": {}, "status": "error", "error": f"Device '{ieee}' does not exist",
+                                               **extra})
+        if endpoint is None:
+            return self.broker.publish(topic, {"data": {}, "status": "error", **extra,
+                                               "error": f"Device '{ieee}' does not have endpoint '{number}'"})
+        command = f"ZCL command {ieee}/{number} {body['cluster']}.configReport([{body['attribute']}])"
+
+        def finish() -> None:
+            with self.lock:
+                awake = self.awake.get(ieee, 0) > time.monotonic()
+                takes = awake and found.get("model_id") != CLIMATES["aqara"][0]
+                if takes:
+                    entry = {"cluster": body["cluster"], "attribute": body["attribute"],
+                             "minimum_report_interval": body["minimum_report_interval"],
+                             "maximum_report_interval": body["maximum_report_interval"],
+                             "reportable_change": body.get("reportable_change")}
+                    endpoint["configured_reportings"] = [r for r in endpoint["configured_reportings"]
+                                                         if (r["cluster"], r["attribute"]) != (entry["cluster"],
+                                                                                               entry["attribute"])] + [entry]
+            if not takes:
+                why = "Delivery failed for '" + ieee + "'" if not awake else "Status 'UNSUPPORTED_ATTRIBUTE'"
+                return self.broker.publish(topic, {"data": {}, "status": "error", "error": f"{command} failed ({why})",
+                                                   **extra})
+            self._devices()
+            data = {key: body.get(key) for key in ("id", "endpoint", "cluster", "maximum_report_interval",
+                                                   "minimum_report_interval", "reportable_change", "attribute")}
+            self.broker.publish(topic, {"data": data, "status": "ok", **extra})
+
+        with self.lock:
+            awake = self.awake.get(ieee, 0) > time.monotonic()
         if awake:
             finish()
         else:

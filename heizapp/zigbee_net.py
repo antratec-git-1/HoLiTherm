@@ -19,7 +19,10 @@ hält von ihr LIGHT_KEYS. Ein Schalter (IKEA RODRET, Hue Smart Button, Hue Dimms
 (bridge/request/group/…, bridge/groups) und koppelt einen Schalter direkt mit einer Gruppe (bridge/request/device/bind).
 Ein Raumfühler (SONOFF SNZB-02, Aqara, Tuya …) ist, was eine Temperatur misst (temperature) und sonst keins der Geräte
 oben ist – dazu oft die Luftfeuchte (humidity). Die App hält von ihm CLIMATE_KEYS. Er schläft und meldet sich von
-selbst: wenn sich etwas ändert, sonst in Abständen, meist höchstens stündlich (ab 0.5.0).
+selbst: wenn sich etwas ändert, sonst in Abständen, meist höchstens stündlich (ab 0.5.0). Ab welcher Änderung, stellt
+Zigbee2MQTT beim Anlernen ein (bridge/devices: configured_reportings) – bei SONOFF erst ab 1 °C. „Auf 0,2 °C stellen“
+bittet Zigbee2MQTT, den Fühler schon ab 0,2 °C melden zu lassen (bridge/request/device/reporting/configure); das geht
+nur, solange er wach ist (ab 0.5.1).
 
 „Firmware einspielen“ bittet Zigbee2MQTT darum (bridge/request/device/ota_update/update). Zigbee2MQTT antwortet erst,
 wenn das Update vorbei ist – nach 10 bis 100 Minuten. Bis dahin meldet das Gerät alle 30 Sekunden, wie weit es ist
@@ -53,6 +56,9 @@ MAX_LOGIN = 4096
 MAX_DEVICES = 200
 IEEE = re.compile(r"0x[0-9a-f]{16}")
 BIND_WAIT = 30.0           # seconds Zigbee2MQTT has to couple a switch: it waits for the switch's answer
+TEMPERATURE = "msTemperatureMeasurement"   # the Zigbee cluster a room sensor measures the temperature in
+FINE_STEP = 20             # „Auf 0,2 °C stellen“: a room sensor reports from this change on (in 0.01 °C) …
+FINE_EVERY = (60, 3600)    # … at most every minute, at least every hour (seconds)
 MAX_GROUPS = 100
 TOPICS = [f"{BASE}/bridge/state", f"{BASE}/bridge/info", f"{BASE}/bridge/devices", f"{BASE}/bridge/groups",
           f"{BASE}/bridge/event", f"{BASE}/bridge/response/#", f"{BASE}/bridge/logging", f"{BASE}/+"]
@@ -244,6 +250,25 @@ def _climate(exposes: list) -> dict | None:
     if (found.get("temperature") or {}).get("type") != "numeric":
         return None
     return {"humidity": (found.get("humidity") or {}).get("type") == "numeric"}
+
+
+def _reporting(item: dict) -> tuple[int | None, float | None]:
+    """Where a device measures the temperature (its endpoint) and from what change on it reports it (°C) – as
+    Zigbee2MQTT set it up (bridge/devices: endpoints, configured_reportings). None: not known."""
+    endpoints = item.get("endpoints") if isinstance(item.get("endpoints"), dict) else {}
+    for key, endpoint in endpoints.items():
+        if not (isinstance(endpoint, dict) and str(key).isdigit() and 0 < int(key) < 241):
+            continue
+        clusters = endpoint.get("clusters") if isinstance(endpoint.get("clusters"), dict) else {}
+        inputs = clusters.get("input") if isinstance(clusters.get("input"), list) else []
+        reportings = endpoint.get("configured_reportings")
+        found = next((r for r in (reportings if isinstance(reportings, list) else [])
+                      if isinstance(r, dict) and r.get("cluster") == TEMPERATURE
+                      and r.get("attribute") in ("measuredValue", 0)), None)
+        if TEMPERATURE in inputs or found:
+            change = _number(found.get("reportable_change"), 1, 10000) if found else None
+            return int(key), (round(change / 100, 2) if change is not None else None)
+    return None, None
 
 
 def _definition(item: dict, device: dict) -> None:
@@ -502,10 +527,12 @@ class ZigbeeNet:
                       "description": None, "supported": item.get("supported") is True, "thermostat": False,
                       "plug": False, "light": False, "light_caps": None, "button": False, "button_actions": None,
                       "detector": False, "detector_caps": None, "climate": False, "climate_caps": None,
-                      "interview": state,
+                      "climate_endpoint": None, "climate_step": None, "interview": state,
                       "power": _text(item.get("power_source"), 40),
                       "firmware": _text(item.get("software_build_id"), 40)}
             _definition(item, device)
+            if device["climate"]:
+                device["climate_endpoint"], device["climate_step"] = _reporting(item)
             devices[ieee] = device
         with self._lock:
             for ieee in set(self._devices) - set(devices):
@@ -546,8 +573,8 @@ class ZigbeeNet:
                     "ieee": ieee, "name": _text(info.get("friendly_name"), 80) or ieee, "type": None, "model": None,
                     "vendor": None, "description": None, "supported": False, "thermostat": False, "plug": False,
                     "light": False, "light_caps": None, "button": False, "button_actions": None, "detector": False,
-                    "detector_caps": None, "climate": False, "climate_caps": None, "interview": "pending", "power": None,
-                    "firmware": None}
+                    "detector_caps": None, "climate": False, "climate_caps": None, "climate_endpoint": None,
+                    "climate_step": None, "interview": "pending", "power": None, "firmware": None}
             if kind == "device_joined":
                 self._joined[ieee] = time.time()
                 said = f"neues Gerät {ieee} meldet sich an"
@@ -685,6 +712,34 @@ class ZigbeeNet:
             self._motion.pop(ieee, None)
         log.info("Zigbee: Gerät %s entfernt%s", ieee, " (ohne seine Antwort)" if force else "")
         return device
+
+    def fine_climate(self, ieee: str) -> float:
+        """„Auf 0,2 °C stellen“: a room sensor reports the temperature from a change of FINE_STEP on (Zigbee2MQTT sets
+        up 1 °C for a SONOFF SNZB-02D or -02P), at most every minute, at least hourly. Zigbee2MQTT asks the sensor
+        itself – it takes it only while it is awake (its button pressed just before). Returns the new step (°C)."""
+        with self._lock:
+            device = self._devices.get(ieee)
+            endpoint = (device or {}).get("climate_endpoint")
+        if not (device and device.get("climate")):
+            raise ActionError("Dieser Fühler ist nicht (mehr) im Zigbee-Netz.", 404)
+        if endpoint is None:
+            raise ActionError("Zigbee2MQTT sagt nicht, wo dieser Fühler die Temperatur misst – so lässt er sich nicht "
+                              "umstellen.", 409)
+        try:
+            self._request("device/reporting/configure",
+                          {"id": ieee, "endpoint": endpoint, "cluster": TEMPERATURE, "attribute": "measuredValue",
+                           "minimum_report_interval": FINE_EVERY[0], "maximum_report_interval": FINE_EVERY[1],
+                           "reportable_change": FINE_STEP}, BIND_WAIT)
+        except ActionError as exc:
+            if exc.status == 504 or str(exc).startswith("Das Gerät hat nicht geantwortet"):
+                raise ActionError("Der Fühler hat nicht geantwortet. Drück kurz die Taste am Fühler, damit er wach ist, "
+                                  "und versuch es gleich noch einmal.", 504) from exc
+            raise
+        with self._lock:   # Zigbee2MQTT says it in bridge/devices, too – just before its answer
+            device = self._devices.get(ieee)
+            if device is not None:
+                device["climate_step"] = FINE_STEP / 100
+        return FINE_STEP / 100
 
     # ------------------------------------------------------------------ firmware updates
     def firmware(self, ieee: str) -> None:
@@ -901,15 +956,15 @@ class ZigbeeNet:
     # ------------------------------------------------------------------ the room sensors (heizapp.service)
     def climates(self) -> list[dict]:
         """The paired room sensors for temperature and humidity (interview done), in the order of pairing: {ieee,
-        model, caps (see _climate)}."""
+        model, caps (see _climate), step (from what change on it reports the temperature, °C; None: not known)}."""
         with self._lock:
             return [{"ieee": ieee, "model": " ".join(filter(None, (d["vendor"], d["model"]))) or None,
-                     "caps": dict(d["climate_caps"])}
+                     "caps": dict(d["climate_caps"]), "step": d.get("climate_step")}
                     for ieee, d in self._devices.items() if d.get("climate") and d["interview"] == "done"]
 
     def climate(self, ieee: str) -> dict | None:
-        """What a room sensor said last: {temperature (°C), humidity (%), battery (%), signal (0–255), caps, heard,
-        seq} – None if it is not paired as a room sensor (any more)."""
+        """What a room sensor said last: {temperature (°C), humidity (%), battery (%), signal (0–255), caps, step (see
+        climates), heard, seq} – None if it is not paired as a room sensor (any more)."""
         with self._lock:
             device = self._devices.get(ieee)
             if not (device and device.get("climate") and device["interview"] == "done"):
@@ -919,7 +974,8 @@ class ZigbeeNet:
             return {"temperature": _number(values.get("temperature"), -40, 99),
                     "humidity": _number(values.get("humidity"), 0, 100) if caps.get("humidity") else None,
                     "battery": _number(values.get("battery"), 0, 100), "signal": _number(values.get("linkquality"), 0, 255),
-                    "caps": dict(caps), "heard": state["heard"] or None, "seq": state["seq"]}
+                    "caps": dict(caps), "step": device.get("climate_step"), "heard": state["heard"] or None,
+                    "seq": state["seq"]}
 
     def joined(self, ieee: str) -> float | None:
         """When the device joined the network (time.time()) – since the app runs; a switch that was reset joins anew."""

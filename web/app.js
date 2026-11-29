@@ -2483,8 +2483,7 @@ function roomDevicesHTML(g) {
   const rows = g.heaters.map(h => row(deviceIcon(h), esc(h.name),
       (h.kind === "zigbee" ? "Thermostat" : "Heizung") + heaterTags(h), h.online ? deg(h.room_temp) : "–",
       !h.online ? "offline" : heaterOff(h) ? "aus" : deg(h.setpoint), deviationHTML(h, fresh)))
-    .concat(sensors.map(s => row(deviceIcon(null), esc(s.name), "Fühler" + (s.measured_at ? ` · gemessen ${esc(fmtTime(s.measured_at))}` : ""),
-      deg(s.temp), "–")));
+    .concat(sensors.map(s => row(deviceIcon(null), esc(s.name), "Fühler" + sensorWhen(s), deg(s.temp), "–")));
   return `<ul class="room-devices"><li class="head"><span></span><span>Gerät</span><span>Ist</span><span>Soll</span></li>${
     rows.join("")}</ul>`;
 }
@@ -3683,6 +3682,20 @@ function sensorTileHTML(s, roomOptions) {
     </dl>${sensorCompareHTML(s)}`}</div>`;
 }
 
+function sensorWhen(s) {   // „ · gemessen …“ (a Pill: the app read it then) or „ · gemeldet …“ (a Zigbee sensor, by itself)
+  if (s.kind === "zigbee") return s.heard ? ` · gemeldet ${esc(fmtTime(s.heard))}` : "";
+  return s.measured_at ? ` · gemessen ${esc(fmtTime(s.measured_at))}` : "";
+}
+
+function climateStepHTML(s) {   // from what change on a Zigbee sensor reports the temperature – with „Auf 0,2 °C stellen“
+  if (s.step == null) return "";
+  const fine = busy.has("fine:" + s.id), step = `${String(s.step).replace(".", ",")} °C`;
+  if (s.step <= 0.21) return `<dt>Meldet</dt><dd>ab ${esc(step)} Änderung</dd>`;
+  return `<dt>Meldet</dt><dd>erst ab ${esc(step)} Änderung <button class="small" data-action="sensor-fine" ${fine ? "disabled" : ""}>${
+    fine ? "stellt um …" : "Auf 0,2 °C stellen"}</button><br><span class="muted">Dann meldet er genauer, braucht aber etwas mehr
+    Batterie. Drück vorher kurz die Taste am Fühler, damit er wach ist.</span></dd>`;
+}
+
 function climateFactsHTML(s, roomOptions, since) {   // a Zigbee room sensor: its reading as it reported it, battery, signal
   const signal = zigbeeSignal(s.signal);
   const battery = s.battery == null ? "" : ` · Batterie ${s.battery} %${s.battery <= 15 ? ' <span class="error-text">– bald wechseln</span>' : ""}`;
@@ -3692,7 +3705,7 @@ function climateFactsHTML(s, roomOptions, since) {   // a Zigbee room sensor: it
   return `<dl>
     <dt>Raum</dt><dd><select data-action="sensor-room" aria-label="Raum">${roomOptions(s.room)}</select></dd>
     <dt>Messwert</dt><dd>${value}${s.error ? `<br><span class="error-text">${esc(s.error + since)}</span>` : ""}</dd>
-    <dt>Verbindung</dt><dd>Zigbee${battery}${signal ? " · " + esc(signal) : ""}</dd>
+    <dt>Verbindung</dt><dd>Zigbee${battery}${signal ? " · " + esc(signal) : ""}</dd>${climateStepHTML(s)}
     <dt>Gerät</dt><dd>${esc(s.model || "–")}</dd>
     <dt>Zigbee-Adresse</dt><dd>${esc(s.id)}</dd>
   </dl>`;
@@ -3861,6 +3874,23 @@ async function calibRun(sensorId, what, heaterId) {  // start, finish („Jetzt 
   try {
     toast((await api(method, url, body)).message);
     if (what === "start") delete calibHours[sensorId];
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    busy.delete(key);
+  }
+  invalidate();
+  await refresh();
+}
+
+async function fineSensor(id) {   // „Auf 0,2 °C stellen“ – the Zigbee sensor takes it only while it is awake
+  const key = "fine:" + id;
+  if (busy.has(key)) return;
+  busy.add(key);
+  render();
+  try {
+    await api("POST", `api/sensors/${encodeURIComponent(id)}/fine`);
+    toast("Der Fühler meldet jetzt schon ab 0,2 °C Änderung.");
   } catch (e) {
     toast(e.message, true);
   } finally {
@@ -5937,6 +5967,7 @@ document.addEventListener("click", e => {
     case "sensor-adopt": return openSensorForm(null, t.dataset.pill, Number(t.dataset.channel));
     case "sensor-edit": return openSensorForm(t.closest(".device").dataset.sensor);
     case "sensor-refresh": return refreshSensor(t.closest(".device").dataset.sensor);
+    case "sensor-fine": return fineSensor(t.closest(".device").dataset.sensor);
     case "pill-setup": return openPillForm(t.dataset.pill, t.closest(".device") ? t.closest(".device").dataset.sensor : "search");
     case "pill-mode-save": return pillAction("mode");
     case "pill-restart": return pillAction("restart");

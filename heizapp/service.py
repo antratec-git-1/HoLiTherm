@@ -1294,7 +1294,8 @@ class Service:
 
     def _climate_facts(self, sensor_id: str) -> dict:
         """What the setup page shows of a Zigbee room sensor besides its reading: whether it speaks (online – None:
-        no value from it yet), since when it is silent, why it has no current value, its battery and its signal."""
+        no value from it yet), since when it is silent, why it has no current value, its battery, its signal and from
+        what change on it reports the temperature (step, °C – None: not known)."""
         v = self.zigbee.climate(sensor_id) if self.zigbee else None
         heard = (v or {}).get("heard")
         silent = bool(heard) and time.time() - heard > CLIMATE_SILENT
@@ -1311,7 +1312,7 @@ class Service:
             online, error = True, None
         return {"kind": "zigbee", "online": online, "offline_since": self._iso(heard) if silent else None,
                 "error": error, "battery": (v or {}).get("battery"), "signal": (v or {}).get("signal"),
-                "heard": self._iso(heard), "in_network": v is not None}
+                "step": (v or {}).get("step"), "heard": self._iso(heard), "in_network": v is not None}
 
     def _sensor(self, sensor_id: str) -> dict:
         meta = self.store.data["sensors"].get(sensor_id)
@@ -1366,6 +1367,20 @@ class Service:
         log.info("Fühler %s gespeichert:%s%s", sensor_id, f" Name „{name}“" if "name" in body else "",
                  f" Raum {self.store.data['rooms'][room_id]['name'] if room_id else '(keiner)'}" if "room" in body else "")
         return {"message": "Gespeichert."}
+
+    def fine_sensor(self, sensor_id: str) -> dict:
+        """„Auf 0,2 °C stellen“ at a Zigbee room sensor: it reports the temperature from 0.2 °C change on instead of
+        1 °C (heizapp.zigbee_net fine_climate) – written to the sensor only on this click. It must be awake."""
+        meta = self._sensor(sensor_id)
+        if not meta.get("zigbee"):
+            raise ActionError("Nur einen Zigbee-Fühler kann die App so umstellen.", 409)
+        if self.zigbee is None:
+            raise ActionError("Zigbee läuft auf diesem Pi gerade nicht.", 409)
+        before = (self.zigbee.climate(sensor_id) or {}).get("step")
+        step = self.zigbee.fine_climate(sensor_id)
+        log.info("%s meldet jetzt schon ab %s °C Änderung (vorher %s)", self._sensor_label(sensor_id, self.store.snapshot()),
+                 _num(step), f"ab {_num(before)} °C" if before is not None else "unbekannt")
+        return {"step": step}
 
     def refresh_sensor(self, sensor_id: str) -> dict:
         """„Aktualisieren“: read the sensor's Pill now – at its last address, else search the home network for it."""
@@ -1510,7 +1525,8 @@ class Service:
                           "temp": last.get("temp"), "humidity": last.get("humidity"), "measured_at": last.get("at"),
                           "compare": compare, "tolerance": self.CALIB_TOLERANCE,
                           "calibration": self._calib_view(runs[sensor_id], heaters, now_iso) if sensor_id in runs else None,
-                          "kind": "pill", "battery": None, "signal": None, "heard": None, "in_network": None,
+                          "kind": "pill", "battery": None, "signal": None, "step": None, "heard": None,
+                          "in_network": None,
                           **(self._climate_facts(sensor_id) if meta.get("zigbee") else {})})
         return sorted(views, key=lambda v: v["name"].lower())
 

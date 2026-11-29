@@ -516,7 +516,16 @@ kein Thermostat, keine Lampe, keine Steckdose, kein Bewegungsmelder und kein Sch
   sonst in Abständen (bei vielen Fühlern höchstens stündlich – wie oft genau, hängt vom Gerät ab). Fragen kann man ihn
   nicht, darum hat er kein **Aktualisieren**. Die App nimmt jede Minute seinen letzten Wert – für die Startseite, den
   Raum, den [Verlauf](#verlauf-und-kosten), den Vergleich mit den Heizungen und den Kalibrierlauf, genau wie beim
-  Fühler einer Pill. Die Luftfeuchte steht beim Fühler und in der Geräteliste seines Raums.
+  Fühler einer Pill. Die Luftfeuchte steht beim Fühler und in der Geräteliste seines Raums. Dort steht ab 0.5.1 auch
+  „gemeldet …“: wann er sich zuletzt gemeldet hat (bis 0.5.0 stand dort, wann die App zuletzt nachgesehen hatte).
+- **In welchen Schritten** (ab 0.5.1): Ab welcher Änderung ein Fühler seine Temperatur meldet, stellt Zigbee2MQTT beim
+  Anlernen ein – beim SONOFF SNZB-02D und SNZB-02P erst ab 1 °C. Sein Wert in der App kann dann bis knapp 1 °C neben
+  der echten Temperatur liegen (gefunden am 29.11.2026: ein echter SNZB-02D meldete 24, dann 23 °C, nie Kommastellen).
+  Unter *Geräte › Sensoren* steht beim Fühler darum „Meldet: erst ab 1 °C Änderung“ mit **Auf 0,2 °C stellen**:
+  Danach meldet er schon ab 0,2 °C Änderung (höchstens jede Minute, mindestens jede Stunde) und braucht etwas mehr
+  Batterie. Das schreibt die App in den Fühler – nur auf diesen Knopf, und nur, solange er wach ist: vorher kurz die
+  Taste am Fühler drücken. Schläft er, sagt die App das. Feiner als 0,2 °C meldet der SNZB-02D nach Berichten anderer
+  Nutzer nicht. Hat Zigbee2MQTT bei einem Fühler nichts eingestellt (etwa bei Aqara), zeigt die App keine Schritte.
 - **Keine Verbindung:** Hat er sich 2 Stunden nicht gemeldet, steht bei ihm „Der Fühler meldet sich nicht mehr – ist
   die Batterie leer oder ist er zu weit weg?“, und das Protokoll sagt es einmal. Sein letzter Wert bleibt zu sehen,
   zählt aber nicht mehr. Meldet er sich wieder, ist alles wie vorher.
@@ -526,12 +535,15 @@ kein Thermostat, keine Lampe, keine Steckdose, kein Bewegungsmelder und kein Sch
 - **Entfernen …** meldet den Fühler im Zigbee-Netz ab, und die App vergisst ihn (kurz vorher die Taste am Fühler
   drücken, damit er wach ist). Fehlt er im Zigbee-Netz schon (etwa in Zigbee2MQTT entfernt), bleibt er in der App mit
   „nicht im Zigbee-Netz“, bis man ihn in der App entfernt oder neu anlernt.
-- **Nur simuliert geprüft:** mit nachgebauten Fühlern in `tests/fake_mqtt.py` (`tests/test_climate.py`) und in der Demo.
-  Mit einem echten Zigbee-Fühler noch nicht – offen ist vor allem, wie oft echte Fühler melden.
-- **Schnittstelle:** wie bei der Pill `PATCH /api/sensors/<IEEE-Adresse>` (`name`, `room`); `…/refresh` antwortet 409.
+- **Geprüft:** mit nachgebauten Fühlern in `tests/fake_mqtt.py` (`tests/test_climate.py`) und in der Demo. Mit einem
+  echten SONOFF SNZB-02D am 29.11.2026: Er wird erkannt, bekommt Name und Raum, und seine Werte kommen an. Nur
+  simuliert sind bisher „Auf 0,2 °C stellen“, die Batterie-Meldung, „meldet sich nicht mehr“ und Entfernen.
+- **Schnittstelle:** wie bei der Pill `PATCH /api/sensors/<IEEE-Adresse>` (`name`, `room`); `…/refresh` antwortet 409;
+  ab 0.5.1 mit PIN `POST /api/sensors/<IEEE-Adresse>/fine` (**Auf 0,2 °C stellen**; 504, wenn der Fühler schläft).
   Entfernen mit Abmelden: `POST /api/zigbee/devices/<IEEE-Adresse>/remove`, nur aus der App: `DELETE
   /api/sensors/<IEEE-Adresse>`. In `GET /api/state` hat jeder Fühler ab 0.5.0 `kind` (`"pill"` oder `"zigbee"`), dazu
-  beim Zigbee-Fühler `battery`, `signal`, `heard` (wann er sich zuletzt gemeldet hat) und `in_network`. In
+  beim Zigbee-Fühler `battery`, `signal`, `heard` (wann er sich zuletzt gemeldet hat), `in_network` und ab 0.5.1
+  `step` (ab welcher Änderung in °C er die Temperatur meldet, `null`: nicht bekannt). In
   `data.json` steht er unter `sensors.<IEEE-Adresse>` mit `"zigbee": true`; die Batterie-Meldung mit OK unter
   `sensor_battery_ok`.
 
@@ -1195,8 +1207,8 @@ Hand ein- und ausgeschaltet, Pause, ein Neustart, ein verstummter Melder, Entfer
 echter Melder sich verhält, prüfen die Tests nicht. Die Zigbee-Raumfühler prüft `tests/test_climate.py` mit Fühlern,
 die `tests/fake_mqtt.py` wie einen SONOFF SNZB-02P und einen Aqara-Fühler nachbaut – Erkennen (ein Melder oder Schalter,
 der auch Temperatur misst, bleibt, was er ist), Messwerte für Raum, Verlauf und Kalibrierung, ein Fühler, der lange
-schweigt und wiederkommt, Batterie-Meldung, Entfernen und ein Fühler, der im Zigbee-Netz fehlt; wie oft echte Fühler
-melden, prüfen die Tests nicht.
+schweigt und wiederkommt, Batterie-Meldung, Entfernen, ein Fühler, der im Zigbee-Netz fehlt, und „Auf 0,2 °C stellen“ (wach, schlafend
+und ein Aqara, der es nicht kann); wie oft echte Fühler melden, prüfen die Tests nicht.
 
 ## Ideen für später
 
