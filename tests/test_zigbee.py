@@ -260,7 +260,7 @@ class Base(unittest.TestCase):
                            install.PNPM_URL.format(version="11.26.0"): pnpm,
                            install.ZIGBEE2MQTT_URL.format(commit=commit): z2m})
 
-    def fake_fetch(self, url, dest, report=None, limit=0):
+    def fake_fetch(self, url, dest, report=None, limit=0, attempts=3, timeout=60):
         self.fetched.append(url)
         if url not in self.files:
             raise install.InstallError(f"{url} gibt es nicht (mehr).")

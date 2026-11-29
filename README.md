@@ -637,13 +637,19 @@ Thermostat.
   Schalter melden sich nur, wenn man sie drückt – auf sie achtet die App dabei nicht. 70 Minuten, weil sich Fühler und
   Bewegungsmelder höchstens stündlich von selbst melden. Nach einem Neustart der App (etwa einem Update) gibt es den
   Hinweis nicht mehr. Nur simuliert geprüft (`tests/test_aftercare.py`).
-- **Stick-Firmware aufspielen** (ab 0.5.3): Unter *Verbindungen › Zigbee* steht, welche Firmware der Stick hat (so
-  wie Zigbee2MQTT sie meldet). Hat HoLiTherm für diesen Stick eine neuere – bisher nur für den SONOFF Dongle Plus MG24:
-  EmberZNet 9.1.1 für 115200 Baud, die Datei von SONOFF –, steht daneben „neu: 9.1.1“ und der Knopf **Stick-Firmware
-  aufspielen …** (mit PIN, `POST /api/zigbee/firmware`). Der Pi lädt die Datei von dongle.sonoff.tech und prüft sie
-  (SHA-256); erst dann hält er Zigbee2MQTT an. Über die USB-Leitung bittet er die Firmware des Sticks, in ihren
-  Flash-Modus zu wechseln (EZSP `launchStandaloneBootloader`, so beschreibt es Silicon Labs; ember-zli macht es
-  genauso), spielt die Datei mit XMODEM auf, startet die neue Firmware, fragt sie nach ihrer Version und startet
+- **Stick-Firmware aufspielen** (ab 0.5.3; ab 0.5.4 immer die neueste): Unter *Verbindungen › Zigbee* steht, welche
+  Firmware der Stick hat (so wie Zigbee2MQTT sie meldet). Welche die neueste ist, schaut der Pi höchstens zweimal am
+  Tag in der Firmware-Liste des Herstellers nach – bisher nur für den SONOFF Dongle Plus MG24, in SONOFFs Liste
+  (`FIRMWARE_LIST.json` auf dongle.sonoff.tech, bei SONOFFs Flash-Programm im Browser): die neueste stabile
+  EmberZNet-Firmware für diesen Stick mit 115200 Baud, die das installierte Zigbee2MQTT schon kennt (bei 2.14 bis
+  9.1.x; am 29.11.2026 ist das 9.1.1). Ist sie neuer als die auf dem Stick, steht daneben zum Beispiel „neu: 9.1.1“
+  und der Knopf **Stick-Firmware aufspielen …** (mit PIN, `POST /api/zigbee/firmware`). Hat der Stick sie schon,
+  steht „(neueste)“ daneben; ist die Liste nicht erreichbar, „(Hersteller gerade nicht erreichbar)“. Für andere Sticks
+  bietet HoLiTherm nichts an. Beim Drücken schaut der Pi noch einmal in die Liste, lädt die Datei, die dort steht,
+  und prüft sie (Größe und SHA-256 aus der Liste); erst dann hält er Zigbee2MQTT an. Über die USB-Leitung bittet er
+  die Firmware des Sticks, in ihren Flash-Modus zu wechseln (EZSP `launchStandaloneBootloader`, so beschreibt es
+  Silicon Labs; ember-zli macht es genauso), spielt die Datei mit XMODEM auf, startet die neue Firmware, fragt sie
+  nach ihrer Version und startet
   Zigbee2MQTT wieder – zusammen etwa zwei bis drei Minuten. Das Netz (Schlüssel, Funkkanal, die Geräte) liegt auf dem Stick getrennt von der Firmware und
   bleibt; Zigbee2MQTT hat dazu eine Sicherung (`coordinator_backup.json`). Klappt etwas nicht, bevor aufgespielt wird,
   läuft der Stick mit der alten Firmware weiter. Bricht es mitten im Aufspielen ab, wartet der Stick in seinem
@@ -1247,8 +1253,11 @@ verhalten, prüfen die Tests nicht. Das Aufspielen der Stick-Firmware (ab 0.5.3)
 einem Stick, den `tests/fake_stick.py` auf einer Pseudo-Konsole nachbaut – EmberZNet mit ASH und EZSP, danach der
 Gecko-Bootloader mit seinem Menü und XMODEM –, auch einen Stick mit neuerem EZSP, einen, der schon im Flash-Modus
 wartet, verlorene Blöcke, ein Aufspielen, das einmal oder zweimal abbricht, eine Datei, die er nicht annimmt, einen
-Stick, der schweigt, und einen, den ein anderes Programm belegt. Die Rahmen auf der Leitung vergleichen die Tests mit
-Rahmen aus Protokollen echter Sticks; ob der echte SONOFF-Stick die echte Datei so annimmt, prüfen sie nicht.
+Stick, der schweigt, und einen, den ein anderes Programm belegt. Ab 0.5.4 prüfen sie auch die Firmware-Liste des
+Herstellers: die neueste passende Firmware aus einer Liste mit Einträgen für andere Sticks, Geschwindigkeiten und
+Firmware-Arten, Beta- und zu neuen Versionen und kaputten Einträgen; eine Liste, die nicht erreichbar oder unlesbar ist;
+das Nachsehen zweimal am Tag; und SONOFFs echten Eintrag für den MG24. Die Rahmen auf der Leitung vergleichen die Tests
+mit Rahmen aus Protokollen echter Sticks; ob der echte SONOFF-Stick die echte Datei so annimmt, prüfen sie nicht.
 
 ## Ideen für später
 

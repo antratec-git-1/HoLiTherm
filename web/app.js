@@ -5748,7 +5748,9 @@ function zigbeeNetHTML(z) {
       <dl class="about-facts">
         <dt>Funkkanal</dt><dd>${esc(String(n.channel || net.channel || "–"))}</dd>
         <dt>Stick</dt><dd>${n.port ? esc(zigbeePortName(n.port)) : "–"}${stickIn ? "" : ` <span class="tag bad">steckt nicht</span>`}</dd>
-        ${fw.now ? `<dt>Stick-Firmware</dt><dd>${esc(fw.now)}${fw.newer ? ` <span class="tag">neu: ${esc(fw.newer)}</span>` : ""}</dd>` : ""}
+        ${fw.now ? `<dt>Stick-Firmware</dt><dd>${esc(fw.now)}${fw.newer ? ` <span class="tag">neu: ${esc(fw.newer)}</span>`
+          : fw.newest ? ` <span class="muted">(neueste)</span>`
+          : fw.unknown ? ` <span class="muted" title="${esc(fw.unknown)}">(Hersteller gerade nicht erreichbar)</span>` : ""}</dd>` : ""}
         <dt>Angelernt</dt><dd>${count === 1 ? "1 Gerät" : `${count} Geräte`}</dd>
         ${net.version ? `<dt>Zigbee2MQTT</dt><dd>${esc(net.version)}</dd>` : ""}
         ${z.restarted ? `<dt>Zuletzt neu gestartet</dt><dd>${esc(zigbeeRestartedText(z.restarted))}</dd>` : ""}
@@ -5783,19 +5785,25 @@ function zigbeeOlder(a, b) {   // is version a older than b? false if one of the
   return false;
 }
 
-function zigbeeStickFirmware(p, net, j) {   // the stick's firmware: {now: what it has, newer: what install.py has, offer}
+// The stick's firmware against the newest in its maker's list (install.py looks there): {now: what the stick has, newer:
+// the newest if it is newer, newest: it has the newest, unknown: why the list could not be read, offer: the button}
+function zigbeeStickFirmware(p, net, j) {
   const have = net.firmware ? String(net.firmware).replace(/\s*\[[^\]]*\]\s*$/, "") : null;   // without „[GA]“
-  const offer = p.stick_firmware, newer = offer && zigbeeOlder(have, offer.version) ? offer.version : null;
+  const list = p.stick_firmware, newest = list && list.version;
+  const newer = zigbeeOlder(have, newest) ? newest : null;
+  const same = !!(have && newest && !newer && !zigbeeOlder(newest, have));
   // the button: a newer one – or the last try did not work (the stick may wait in its flash mode, Zigbee2MQTT fails)
-  const again = !!(offer && j && j.action === "firmware" && j.state === "failed");
-  return { now: have, newer, offer: !!(newer || again) };
+  const again = !!(list && j && j.action === "firmware" && j.state === "failed");
+  return { now: have, newer, newest: same, unknown: list && !newest && list.error ? list.error : null,
+    offer: !!(newer || again) };
 }
 
 async function zigbeeFirmware() {
   const offer = zigbee && zigbee.programs && zigbee.programs.stick_firmware;
   if (!offer) return;
-  const yes = await ask({ title: `Stick-Firmware ${offer.version} aufspielen?`,
-    text: `Der Pi lädt die Firmware ${offer.version} für den ${offer.model} vom Hersteller, prüft sie und spielt sie auf ` +
+  const yes = await ask({ title: offer.version ? `Stick-Firmware ${offer.version} aufspielen?` : "Stick-Firmware aufspielen?",
+    text: `Der Pi lädt ${offer.version ? `die Firmware ${offer.version}` : "die neueste Firmware"} für den ${offer.model} ` +
+      "vom Hersteller, prüft sie und spielt sie auf " +
       "den Stick. Zigbee ist dafür etwa zwei bis drei Minuten aus: So lange kann die App Thermostate, Lampen und " +
       "Steckdosen nicht schalten. Die Thermostate regeln selbst weiter, und die angelernten Geräte bleiben im Netz. " +
       "Bitte den Stick in der Zeit nicht abziehen und den Pi nicht ausschalten.",

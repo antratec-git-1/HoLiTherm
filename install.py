@@ -32,6 +32,7 @@ import binascii
 import fcntl
 import fnmatch
 import hashlib
+import http.client
 import json
 import os
 import platform
@@ -2206,12 +2207,13 @@ def zigbee_network(root: Path) -> dict:
             "devices": devices}
 
 
-def fetch_file(url: str, dest: Path, report=None, limit: int = 300 << 20) -> None:
+def fetch_file(url: str, dest: Path, report=None, limit: int = 300 << 20, attempts: int = 3,
+               timeout: float = 60) -> None:
     """A program archive to dest over HTTPS (checked against the system's certificates); report(percent) now and then."""
     error: Exception | None = None
-    for attempt in range(1, 4):
+    for attempt in range(1, attempts + 1):
         try:
-            with urllib.request.urlopen(url, timeout=60) as res, open(dest, "wb") as out:
+            with urllib.request.urlopen(url, timeout=timeout) as res, open(dest, "wb") as out:
                 total, done, shown = int(res.headers.get("Content-Length") or 0), 0, -10
                 while chunk := res.read(1 << 16):
                     done += len(chunk)
@@ -2228,7 +2230,8 @@ def fetch_file(url: str, dest: Path, report=None, limit: int = 300 << 20) -> Non
             error = exc
         except (urllib.error.URLError, OSError) as exc:
             error = exc
-        time.sleep(5 * attempt)
+        if attempt < attempts:
+            time.sleep(5 * attempt)
     raise InstallError(f"Download von {url.split('/')[2]} fehlgeschlagen ({error}). Hat der Pi Internet?")
 
 
@@ -2759,9 +2762,13 @@ def zigbee_restart(system: System, root: Path) -> str:
 
 
 # ---------------------------------------------------------------------- „Stick-Firmware aufspielen“
-# The Zigbee stick runs EmberZNet, the Zigbee firmware of Silicon Labs, and its maker offers newer versions of it. The
-# action „firmware“ loads the one fixed below (checked by its SHA-256), stops Zigbee2MQTT and plays the file into the
-# stick over the stick's serial port – as flashers for these sticks do it (ember-zli, universal-silabs-flasher):
+# The Zigbee stick runs EmberZNet, the Zigbee firmware of Silicon Labs, and its maker offers newer versions of it in a
+# list (SONOFF: FIRMWARE_LIST.json, the one its web flasher reads). „status“ looks there – at most twice a day – for the
+# newest stable Zigbee firmware (NCP) for this stick at 115200 baud, up to the newest EmberZNet the Zigbee2MQTT of
+# ZIGBEE_PARTS knows; the app compares it with the firmware Zigbee2MQTT reports for the stick and offers it if it is
+# newer. The action „firmware“ looks again, loads that file (checked by the size and SHA-256 the list gives), stops
+# Zigbee2MQTT and plays the file into the stick over the stick's serial port – as flashers for these sticks do it
+# (ember-zli, universal-silabs-flasher):
 #   1. ASH, the stick's framing on the serial line (Silicon Labs UG101): a reset, then EZSP „version“ (UG100) – its
 #      answer also names the firmware on the stick.
 #   2. EZSP „launchStandaloneBootloader“: the stick starts its Gecko bootloader, which shows a small menu („BL >“).
@@ -2771,11 +2778,15 @@ def zigbee_restart(system: System, root: Path) -> str:
 # the bootloader wrote nothing yet; else the stick waits in its bootloader, and the next try begins there. The network –
 # its key, channel and the devices' addresses – lies on the stick apart from the firmware and is kept; Zigbee2MQTT also
 # keeps a backup of it (coordinator_backup.json) and would restore it from there.
-STICK_FIRMWARE = (   # by the stick's name under /dev/serial/by-id: what its maker offers – the file for 115200 baud
-    {"match": r"SONOFF_Dongle_Plus_MG24", "model": "SONOFF Dongle Plus MG24", "version": "9.1.1",
-     "url": "https://dongle.sonoff.tech/dongle-flasher/dongle-hardware/donglepmg24_mg24_zigbee_stable_9.1.1_115200.gbl",
-     "sha256": "62d2d33260c10af5305a82ea9731e354a9343106ebfe134d5923d8dc270a25cc"},
+STICK_MAKERS = (   # by the stick's name under /dev/serial/by-id: its maker's list of firmware, and its name there
+    {"match": r"SONOFF_Dongle_Plus_MG24", "model": "SONOFF Dongle Plus MG24", "type": "Dongle-PMG24",
+     "list": "https://dongle.sonoff.tech/dongle-flasher/dongle-hardware/FIRMWARE_LIST.json"},
 )
+STICK_FIRMWARE_UPTO = (9, 1)   # EmberZNet up to 9.1.x: what Zigbee2MQTT 2.14 knows (7.4.x to 9.1.x) – raise with it
+STICK_LIST_FILE = "stick-firmware.json"   # in ZIGBEE_DIR: what the maker's list said, and when
+STICK_LIST_FRESH = 12 * 3600.0   # seconds a look at the list holds …
+STICK_LIST_RETRY = 15 * 60.0     # … and when it did not work
+STICK_LIST_LIMIT = 1 << 20       # bytes the list may have – SONOFF's has about 30 KB
 FIRMWARE_STEPS = ("firmware-load", "firmware-stop", "firmware-enter", "firmware-write", "firmware-check",
                   "firmware-start")
 FIRMWARE_LIMIT = 4 << 20   # bytes a firmware file may have – SONOFF's has about 240 KB
@@ -2795,15 +2806,81 @@ XMODEM_SOH, XMODEM_EOT, XMODEM_ACK, XMODEM_NAK, XMODEM_CAN = 0x01, 0x04, 0x06, 0
 XMODEM_BLOCK = 128
 
 
-def stick_offer(port: str | None) -> dict | None:
-    """The firmware HoLiTherm has for this stick (its name under /dev/serial/by-id) – None for other sticks."""
-    return next((entry for entry in STICK_FIRMWARE if port and re.search(entry["match"], port, re.I)), None)
+def stick_maker(port: str | None) -> dict | None:
+    """Whose list names the firmware for this stick (its name under /dev/serial/by-id) – None for other sticks."""
+    return next((entry for entry in STICK_MAKERS if port and re.search(entry["match"], port, re.I)), None)
+
+
+def stick_newest(maker: dict, data) -> dict | None:
+    """From the maker's list: the newest stable Zigbee firmware (NCP) for this stick at 115200 baud that Zigbee2MQTT
+    knows – {"version", "url", "sha256", "size"}, None if there is none. Each entry is checked; the list only names the
+    file, which lies next to the list."""
+    folder, best = maker["list"].rsplit("/", 1)[0] + "/", None
+    entries = data.get("firmwareList") if isinstance(data, dict) else None
+    for item in entries if isinstance(entries, list) else []:
+        if not isinstance(item, dict):
+            continue
+        name, version, digest, size = item.get("name"), item.get("version"), item.get("sha256"), item.get("size")
+        if not (item.get("dongleType") == maker["type"] and item.get("firmwareType") == "Zigbee NCP"
+                and item.get("firmwareDesc") == "stable" and str(item.get("baudRate")) == str(STICK_BAUD)
+                and isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,120}\.gbl", name)
+                and isinstance(version, str) and re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){1,3}", version)
+                and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+                and type(size) is int and 0 < size <= FIRMWARE_LIMIT):
+            continue
+        parts = firmware_parts(version)
+        if parts[:2] <= STICK_FIRMWARE_UPTO and (best is None or parts > firmware_parts(best["version"])):
+            best = {"version": version, "url": folder + name, "sha256": digest, "size": size}
+    return best
+
+
+def stick_list(root: Path, maker: dict, fresh: bool = False) -> dict:
+    """What the maker's list says for the stick: {"type", "checked" (epoch), "newest" (stick_newest) – the last known
+    one if the list could not be read –, "error"}. Looked up at most every STICK_LIST_FRESH seconds (fresh: now, as
+    before playing it in); kept in ZIGBEE_DIR."""
+    base = root / ZIGBEE_DIR.lstrip("/")
+    try:
+        kept = json.loads((base / STICK_LIST_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        kept = None
+    if not (isinstance(kept, dict) and kept.get("type") == maker["type"] and type(kept.get("checked")) in (int, float)
+            and (kept.get("newest") is None or isinstance(kept.get("newest"), dict))):
+        kept = None
+    if kept and not fresh and 0 <= time.time() - kept["checked"] < (
+            STICK_LIST_RETRY if kept.get("error") else STICK_LIST_FRESH):
+        return kept
+    found, tmp = {"type": maker["type"], "checked": time.time(), "newest": None, "error": None}, None
+    try:
+        tmp = Path(tempfile.mkdtemp(prefix=".download-", dir=base))
+        path = tmp / "list.json"
+        fetch_file(maker["list"], path, limit=STICK_LIST_LIMIT, attempts=3 if fresh else 1, timeout=30 if fresh else 10)
+        found["newest"] = stick_newest(maker, json.loads(path.read_text(encoding="utf-8")))
+    except InstallError as exc:
+        found["error"] = str(exc)
+    except (OSError, ValueError, http.client.HTTPException):   # broken off, or not JSON: „status“ goes on without it
+        found["error"] = f"Die Firmware-Liste von {maker['list'].split('/')[2]} ist unlesbar."
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+    if found["error"] and kept:
+        found["newest"] = kept.get("newest")
+    try:
+        write_system_file(base / STICK_LIST_FILE, (json.dumps(found, ensure_ascii=False, indent=1) + "\n").encode())
+    except OSError:
+        pass   # looked up again next time
+    return found
 
 
 def stick_firmware_view(root: Path) -> dict | None:
-    """For the app: the firmware HoLiTherm has for Zigbee2MQTT's stick – the app compares it with the stick's own."""
-    offer = stick_offer(zigbee2mqtt_unit_port(root))
-    return {"model": offer["model"], "version": offer["version"]} if offer else None
+    """For the app: the newest firmware for Zigbee2MQTT's stick, as its maker's list says – the app compares it with
+    the one Zigbee2MQTT reports for the stick. None if HoLiTherm knows no list for the stick."""
+    maker = stick_maker(zigbee2mqtt_unit_port(root))
+    if maker is None or not (root / ZIGBEE_DIR.lstrip("/")).is_dir():
+        return None
+    found = stick_list(root, maker)
+    checked = datetime.fromtimestamp(found["checked"]).astimezone().isoformat(timespec="seconds")
+    return {"model": maker["model"], "version": (found.get("newest") or {}).get("version"), "checked": checked,
+            "error": found.get("error")}
 
 
 def firmware_parts(version: str) -> tuple[int, ...]:
@@ -3200,9 +3277,9 @@ def zigbee_firmware(system: System, root: Path, status: dict, report) -> str:
     if not (root / ZIGBEE_SERVICE_UNIT.lstrip("/")).exists():
         raise InstallError("Zigbee2MQTT ist noch nicht eingerichtet.")
     port = zigbee2mqtt_unit_port(root)
-    offer = stick_offer(port)
-    if offer is None:
-        raise InstallError("Für diesen Zigbee-Stick hat HoLiTherm keine Firmware.")
+    maker = stick_maker(port)
+    if maker is None:
+        raise InstallError("Für diesen Zigbee-Stick kennt HoLiTherm keine Firmware.")
     if port not in [item["id"] for item in serial_ports(root)]:
         raise InstallError("Der Zigbee-Stick steckt nicht (mehr) am Pi.")
 
@@ -3211,15 +3288,24 @@ def zigbee_firmware(system: System, root: Path, status: dict, report) -> str:
         report()
 
     phase("firmware-load")
+    found = stick_list(root, maker, fresh=True)   # the newest, as the list says now
+    if found["error"]:
+        raise InstallError(found["error"])
+    offer = found["newest"]
+    if offer is None:
+        raise InstallError(f"In der Firmware-Liste von {maker['list'].split('/')[2]} steht keine passende Firmware für "
+                           f"den {maker['model']}.")
     tmp = Path(tempfile.mkdtemp(prefix=".download-", dir=root / ZIGBEE_DIR.lstrip("/")))
     try:
         path = tmp / "firmware.gbl"
         fetch_file(offer["url"], path, lambda percent: phase("firmware-load", percent), limit=FIRMWARE_LIMIT)
+        if path.stat().st_size != offer["size"]:
+            raise InstallError(f"{offer['url']} ist nicht so groß, wie die Firmware-Liste sagt – nicht aufgespielt.")
         check_digest(path, "sha256", offer["sha256"], offer["url"])
         image = path.read_bytes()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    say(f"• Firmware {offer['version']} für den {offer['model']} geladen und geprüft")
+    say(f"• Firmware {offer['version']} für den {maker['model']} geladen und geprüft")
     phase("firmware-stop")
     meant = system.ok("systemctl", "is-enabled", "--quiet", ZIGBEE_SERVICE)   # not stopped with „Anhalten“
     system.run("systemctl", "stop", ZIGBEE_SERVICE, check=False)

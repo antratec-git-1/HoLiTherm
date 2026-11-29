@@ -17,11 +17,14 @@ das nur einmal in der Stunde. Darum fragt die App ab 0.5.2 jede neu angelernte L
 Suche einmal nach ihrem Zustand; antwortet sie zweimal nicht, startet Zigbee2MQTT sofort von selbst neu, und die App
 fragt danach noch einmal.
 
-„Stick-Firmware aufspielen“ (Aktion firmware, ab 0.5.3) bringt die Firmware des Zigbee-Sticks auf den Stand, den
-install.py für diesen Stick kennt (bisher nur den SONOFF Dongle Plus MG24): Der root-Dienst lädt sie und prüft sie, hält
-Zigbee2MQTT an, spielt sie über die serielle Leitung des Sticks auf und startet Zigbee2MQTT wieder – zwei bis drei
-Minuten, die Seite verfolgt das wie eine Installation. Die Firmware, die der Stick hat, nennt Zigbee2MQTT (bridge/info,
-heizapp.zigbee_net); die Seite vergleicht sie mit der, die install.py hat. Die angelernten Geräte bleiben im Netz.
+„Stick-Firmware aufspielen“ (Aktion firmware, ab 0.5.3) bringt die Firmware des Zigbee-Sticks auf den neuesten Stand.
+Welche das ist, schaut der root-Dienst ab 0.5.4 in der Firmware-Liste des Herstellers nach (bisher nur für den SONOFF
+Dongle Plus MG24): die neueste stabile, die Zigbee2MQTT schon kennt – höchstens zweimal am Tag und noch einmal direkt vor
+dem Aufspielen. Die Firmware, die der Stick hat, nennt Zigbee2MQTT (bridge/info, heizapp.zigbee_net); die Seite
+vergleicht beide und bietet das Aufspielen nur an, wenn die Liste eine neuere hat. Der root-Dienst lädt die Datei, prüft
+sie (Größe und SHA-256 aus der Liste), hält Zigbee2MQTT an, spielt sie über die serielle Leitung des Sticks auf und
+startet Zigbee2MQTT wieder – zwei bis drei Minuten, die Seite verfolgt das wie eine Installation. Die angelernten Geräte
+bleiben im Netz.
 
 Den Reiter gibt es nur, wenn HoLiTherm mit install.py eingerichtet ist: dessen systemd-Unit setzt
 HEIZAPP_ZIGBEE_DIR.
@@ -136,7 +139,7 @@ def _programs(value) -> dict | None:
     want = {part: _version(wanted.get(part)) for part in PARTS}
     complete = value.get("complete") is True and all(have.values())
     mosquitto, service, network = obj(value.get("mosquitto")), obj(value.get("service")), obj(value.get("network"))
-    stick = obj(value.get("stick_firmware"))   # the firmware install.py has for Zigbee2MQTT's stick (from 0.5.3)
+    stick = obj(value.get("stick_firmware"))   # the newest firmware for Zigbee2MQTT's stick, as its maker's list says
     port = network.get("port")
     ports = []
     for item in value.get("ports") if isinstance(value.get("ports"), list) else []:
@@ -157,8 +160,9 @@ def _programs(value) -> dict | None:
                         "port": port if isinstance(port, str) and PORT.fullmatch(port) else None,
                         "devices": _number(network.get("devices"), 0, 1 << 20) or 0},
             "ports": ports[:8],
-            "stick_firmware": {"model": _text(stick.get("model"), 80), "version": _version(stick.get("version"))}
-            if _version(stick.get("version")) else None}
+            "stick_firmware": {"model": _text(stick.get("model"), 80), "version": _version(stick.get("version")),
+                               "checked": _text(stick.get("checked"), 40), "error": _text(stick.get("error"), 300)}
+            if _text(stick.get("model"), 80) else None}
 
 
 class Zigbee:

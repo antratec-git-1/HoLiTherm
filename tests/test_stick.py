@@ -1,8 +1,9 @@
 """Tests for „Stick-Firmware aufspielen“ (0.5.3): install.py talks to the Zigbee stick itself – ASH and EZSP, then the
-stick's Gecko bootloader with XMODEM – and the app follows that like an installation.
+stick's Gecko bootloader with XMODEM – and the app follows that like an installation. From 0.5.4 the firmware is the
+newest one for the stick in its maker's list, and the page compares it with the one the stick has.
 
-The stick is played by tests/fake_stick.py on a pseudo terminal, systemd and the download by FakePi and the fake
-download of tests/test_zigbee.py. The frames in FramingTest come from real logs of EmberZNet sticks (as bellows and
+The stick is played by tests/fake_stick.py on a pseudo terminal, systemd and the downloads (the maker's list too) by
+FakePi and the fake download of tests/test_zigbee.py. The frames in FramingTest come from real logs of EmberZNet sticks (as bellows and
 Zigbee2MQTT print them): they check install.py's framing against the real thing. Everything else is only simulated –
 whether a real SONOFF Dongle Plus MG24 takes SONOFF's real file this way is not checked by this.
 """
@@ -32,6 +33,31 @@ from test_zigbee import STICK, AppBase, Base  # noqa: E402
 IMAGE = b"\xeb\x17\xa6\x03" + bytes(range(256)) * 11 + b"\xfc\x04\x04\xfc-ende"   # a made-up file, 2.8 KB
 NEW = ("9.1.1.0", 18)   # what runs after it: EmberZNet 9.1.1 speaks EZSP 18
 FAST = {"reset": 1.0, "boot": 1.0, "menu": 1.5, "again": 2.0}   # a stick that does not answer: seconds, not minutes
+FOLDER = "https://example.invalid/dongle-hardware/"   # the maker's list, and its files next to it
+LIST, FILE = FOLDER + "FIRMWARE_LIST.json", FOLDER + "donglepmg24_mg24_zigbee_stable_9.1.1_115200.gbl"
+
+
+def entry(version, image=IMAGE, **changes):
+    """One entry of the maker's list, as in SONOFF's FIRMWARE_LIST.json – for the file image."""
+    item = {"name": f"donglepmg24_mg24_zigbee_stable_{version}_115200.gbl", "dongleType": "Dongle-PMG24",
+            "chipModel": "mg24", "firmwareType": "Zigbee NCP", "firmwareDesc": "stable", "version": version,
+            "baudRate": "115200", "size": len(image), "sha256": hashlib.sha256(image).hexdigest()}
+    return {**item, **changes}
+
+
+def firmware_list(*entries) -> bytes:
+    return json.dumps({"firmwareList": list(entries)}).encode()
+
+
+OLDER = entry("9.0.2")
+DECOYS = (   # in the list as well – none of them is one for the stick, as Zigbee2MQTT runs it
+    entry("9.1.3", baudRate="460800"), entry("9.1.3", firmwareType="Zigbee Router"),
+    entry("4.6.0", firmwareType="Multiprotocol RCP"), entry("9.2.0", firmwareDesc="beta"),
+    entry("9.2.0"),                                         # newer than what Zigbee2MQTT knows
+    entry("9.1.3", dongleType="ZBDongle-E"),                # another stick
+    entry("9.1.3", name="../../boot/donglepmg24.gbl"), entry("9.1.3", name="donglepmg24.bin"),
+    entry("9.1.3", sha256="kaputt"), entry("9.1.3", size="238372"), entry("9.1.3", size=0),
+    entry("9.1.3-rc1"), {**entry("9.1.3"), "version": 913})
 
 
 class FramingTest(unittest.TestCase):
@@ -166,21 +192,19 @@ class FlashTest(unittest.TestCase):
         self.assertEqual(self.stick.said, [])
 
 
-class StickFromAppTest(Base):
-    """install.py --zigbee with the action „firmware“, as the app asks for it."""
-
-    URL = "https://example.invalid/firmware/donglepmg24_9.1.1.gbl"
+class StickSetup:
+    """Zigbee2MQTT's stick played by FakeStick – and its maker's list „on the internet“, with the file for it."""
 
     def setUp(self):
         super().setUp()
         self.stick = FakeStick()
         self.addCleanup(self.stick.close)
         self.stick.images[IMAGE] = NEW
-        offer = {**install.STICK_FIRMWARE[0], "url": self.URL, "sha256": hashlib.sha256(IMAGE).hexdigest()}
-        patcher = mock.patch.object(install, "STICK_FIRMWARE", (offer,))
+        patcher = mock.patch.object(install, "STICK_MAKERS", ({**install.STICK_MAKERS[0], "list": LIST},))
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.files[self.URL] = IMAGE
+        self.files[LIST] = firmware_list(entry("9.1.1"), OLDER, *DECOYS, "kaputt")
+        self.files[FILE] = IMAGE
 
     def set_up(self, port=STICK):
         """Zigbee programs installed, Zigbee2MQTT set up with this stick and running."""
@@ -192,38 +216,131 @@ class StickFromAppTest(Base):
         self.assertEqual(status["state"], "done", status)
         self.pi.commands.clear()
         self.reports.clear()
+        self.fetched.clear()
 
     def z2m_commands(self):
         return [c[1] for c in self.pi.commands if c[:1] == ("systemctl",) and install.ZIGBEE_SERVICE in c
                 and c[1] in ("stop", "start")]
 
+    def age_list(self, seconds):
+        """The last look at the maker's list was this many seconds ago."""
+        path = self.base / install.STICK_LIST_FILE
+        kept = json.loads(path.read_text())
+        kept["checked"] = time.time() - seconds
+        path.write_text(json.dumps(kept))
+
+    def shown(self):
+        """What „status“ reports for the page: the newest firmware for the stick."""
+        return self.ask("status")["zigbee"]["stick_firmware"]
+
+
+class StickFromAppTest(StickSetup, Base):
+    """install.py --zigbee with the action „firmware“, as the app asks for it – and what „status“ reports for it."""
+
     def test_firmware(self):
-        self.set_up()
-        self.assertEqual(self.ask("status")["zigbee"]["stick_firmware"], {"model": "SONOFF Dongle Plus MG24",
-                                                                          "version": "9.1.1"})
+        self.set_up()   # setting it up looked at the list
+        shown = self.shown()
+        self.assertEqual((shown["model"], shown["version"], shown["error"]), ("SONOFF Dongle Plus MG24", "9.1.1", None))
+        self.assertLess(time.time() - datetime.fromisoformat(shown["checked"]).timestamp(), 60)
+        self.assertEqual(self.fetched, [])   # not again so soon
         status = self.ask("firmware")
         self.assertEqual((status["state"], status["action"]), ("done", "firmware"), status)
         self.assertEqual(status["message"], "Der Zigbee-Stick hat jetzt die Firmware 9.1.1 (vorher 7.4.5). Zigbee2MQTT "
                                             "startet wieder.")
+        self.assertEqual(self.fetched, [LIST, FILE])   # the list once more right before – then the file it names
         self.assertEqual(self.z2m_commands(), ["stop", "start"])
         self.assertTrue(self.pi.z2m["active"])
         phases = [r["phase"] for r in self.reports if r["phase"]]
         self.assertEqual(list(dict.fromkeys(phases)), list(install.FIRMWARE_STEPS))   # the app can follow each step
         self.assertEqual({(r["step"], r["steps"]) for r in self.reports if r["phase"] == "firmware-write"}, {(4, 6)})
         self.assertIn(100, [r["progress"] for r in self.reports if r["phase"] == "firmware-write"])
-        self.assertEqual(self.fetched[-1], self.URL)
         self.assertEqual([p.name for p in self.base.iterdir() if p.name.startswith(".download-")], [])   # cleaned up
         self.assertIn("• Firmware 9.1.1 für den SONOFF Dongle Plus MG24 geladen und geprüft", self.said)
         again = self.ask("firmware")   # once more: it has it
         self.assertEqual(again["message"], "Der Zigbee-Stick hat die Firmware 9.1.1 schon – es war nichts zu tun. "
                                            "Zigbee2MQTT startet wieder.")
 
+    def test_the_newest_is_taken_when_it_is_played_in(self):
+        self.set_up()
+        newer = IMAGE + b"-9.1.3"
+        self.stick.images[newer] = ("9.1.3.0", 18)
+        self.files[LIST] = firmware_list(entry("9.1.1"), entry("9.1.3", image=newer))
+        self.files[FOLDER + "donglepmg24_mg24_zigbee_stable_9.1.3_115200.gbl"] = newer
+        self.assertEqual(self.shown()["version"], "9.1.1")   # the page still has the last look …
+        status = self.ask("firmware")                         # … but playing it in looks again
+        self.assertEqual(status["message"], "Der Zigbee-Stick hat jetzt die Firmware 9.1.3 (vorher 7.4.5). Zigbee2MQTT "
+                                            "startet wieder.")
+        self.assertEqual(self.shown()["version"], "9.1.3")
+
+    def test_the_list_is_looked_at_twice_a_day(self):
+        self.set_up()
+        self.files[LIST] = firmware_list(entry("9.1.1"), entry("9.1.3"))   # the maker has a newer one meanwhile
+        self.age_list(11 * 3600)
+        self.assertEqual(self.shown()["version"], "9.1.1")
+        self.assertEqual(self.fetched, [])
+        self.age_list(13 * 3600)
+        self.assertEqual(self.shown()["version"], "9.1.3")
+        self.assertEqual(self.fetched, [LIST])
+        self.age_list(-3600)   # the clock was set back: looked at once more
+        self.shown()
+        self.assertEqual(self.fetched, [LIST, LIST])
+
+    def test_a_failed_look_keeps_the_last_known(self):
+        self.set_up()
+        del self.files[LIST]   # the maker's server does not answer, say
+        self.age_list(13 * 3600)
+        shown = self.shown()
+        self.assertEqual((shown["version"], shown["error"]), ("9.1.1", f"{LIST} gibt es nicht (mehr)."))
+        self.files[LIST] = firmware_list(entry("9.1.1"))
+        self.age_list(10 * 60)
+        self.assertEqual(self.shown()["error"], f"{LIST} gibt es nicht (mehr).")   # not looked at again at once …
+        self.assertEqual(self.fetched, [LIST])
+        self.age_list(16 * 60)
+        shown = self.shown()                                                       # … but after a quarter of an hour
+        self.assertEqual((shown["version"], shown["error"]), ("9.1.1", None))
+        self.assertEqual(self.fetched, [LIST, LIST])
+
+    def test_without_the_list(self):
+        del self.files[LIST]
+        self.set_up()
+        shown = self.shown()
+        self.assertEqual((shown["model"], shown["version"], shown["error"]),
+                         ("SONOFF Dongle Plus MG24", None, f"{LIST} gibt es nicht (mehr)."))
+        status = self.ask("firmware")
+        self.assertEqual((status["state"], status["message"]), ("failed", f"{LIST} gibt es nicht (mehr)."))
+        self.assertEqual(self.z2m_commands(), [])   # nothing stopped, the stick untouched
+        self.assertTrue(self.pi.z2m["active"])
+        self.assertEqual(self.stick.said, [])
+
+    def test_a_list_it_cannot_read(self):
+        self.files[LIST] = b"<html>Wartungsarbeiten</html>"
+        self.set_up()
+        self.assertEqual(self.shown()["error"], "Die Firmware-Liste von example.invalid ist unlesbar.")
+        status = self.ask("firmware")
+        self.assertEqual((status["state"], status["message"]),
+                         ("failed", "Die Firmware-Liste von example.invalid ist unlesbar."))
+        self.assertEqual(self.stick.said, [])
+
+    def test_nothing_for_it_in_the_list(self):
+        self.files[LIST] = firmware_list(*DECOYS)
+        self.set_up()
+        shown = self.shown()
+        self.assertEqual((shown["version"], shown["error"]), (None, None))
+        status = self.ask("firmware")
+        self.assertEqual((status["state"], status["message"]), ("failed", "In der Firmware-Liste von example.invalid "
+                                                                          "steht keine passende Firmware für den SONOFF "
+                                                                          "Dongle Plus MG24."))
+        self.assertEqual(self.fetched, [LIST])
+        self.assertEqual(self.stick.said, [])
+
     def test_checked_before_anything_stops(self):
         self.set_up()
-        self.files[self.URL] = IMAGE + b"fremd"
-        status = self.ask("firmware")
-        self.assertEqual(status["state"], "failed")
-        self.assertIn("Prüfsumme stimmt nicht", status["message"])
+        for data, words in ((IMAGE + b"fremd", "ist nicht so groß, wie die Firmware-Liste sagt – nicht aufgespielt."),
+                            (IMAGE[:-5] + b"fremd", "Prüfsumme stimmt nicht")):   # the same size, other bytes
+            self.files[FILE] = data
+            status = self.ask("firmware")
+            self.assertEqual(status["state"], "failed")
+            self.assertIn(words, status["message"])
         self.assertEqual(self.z2m_commands(), [])   # Zigbee2MQTT ran on all the time
         self.assertTrue(self.pi.z2m["active"])
         self.assertEqual(self.stick.said, [])
@@ -251,14 +368,16 @@ class StickFromAppTest(Base):
         self.set_up(port=other)
         status = self.ask("firmware")
         self.assertEqual((status["state"], status["message"]),
-                         ("failed", "Für diesen Zigbee-Stick hat HoLiTherm keine Firmware."))
+                         ("failed", "Für diesen Zigbee-Stick kennt HoLiTherm keine Firmware."))
         self.assertIsNone(status["zigbee"]["stick_firmware"])
+        self.assertEqual(self.fetched, [])   # no list looked at
 
     def test_only_once_zigbee2mqtt_is_set_up(self):
         self.ask("install")
         status = self.ask("firmware")
         self.assertEqual((status["state"], status["message"]), ("failed", "Zigbee2MQTT ist noch nicht eingerichtet."))
         self.assertIsNone(status["zigbee"]["stick_firmware"])
+        self.assertEqual(self.fetched[3:], [])   # only the three programs
 
     def test_the_stick_unplugged(self):
         self.set_up()
@@ -267,19 +386,51 @@ class StickFromAppTest(Base):
         self.assertEqual((status["state"], status["message"]), ("failed", "Der Zigbee-Stick steckt nicht (mehr) am Pi."))
 
 
-class StickAppTest(AppBase, StickFromAppTest):
-    """The app's side: „Stick-Firmware aufspielen“ answers at once, the page follows the job."""
+class ListTest(unittest.TestCase):
+    """stick_newest: which entry of the maker's list is the one for the stick."""
 
-    test_firmware = test_checked_before_anything_stops = test_stopped_by_hand_it_stays_stopped = None
-    test_when_it_does_not_work_zigbee2mqtt_starts_again = test_only_for_sticks_it_knows = None
-    test_only_once_zigbee2mqtt_is_set_up = test_the_stick_unplugged = None
+    MAKER = {"match": "-", "model": "SONOFF Dongle Plus MG24", "type": "Dongle-PMG24", "list": LIST}
+
+    def newest(self, *entries):
+        return install.stick_newest(self.MAKER, json.loads(firmware_list(*entries)))
+
+    def test_sonoffs_entry(self):
+        """SONOFF's real entry for the stick, as its list had it on 29.11.2026 – and the real list's address."""
+        real = {"name": "donglepmg24_mg24_zigbee_stable_9.1.1_115200.gbl", "dongleType": "Dongle-PMG24",
+                "chipModel": "mg24", "firmwareType": "Zigbee NCP", "firmwareDesc": "stable", "version": "9.1.1",
+                "baudRate": "115200", "size": 238372,
+                "sha256": "62d2d33260c10af5305a82ea9731e354a9343106ebfe134d5923d8dc270a25cc"}
+        self.assertEqual(install.stick_newest(install.STICK_MAKERS[0], {"firmwareList": [real]}),
+                         {"version": "9.1.1", "url": "https://dongle.sonoff.tech/dongle-flasher/dongle-hardware/"
+                                                     "donglepmg24_mg24_zigbee_stable_9.1.1_115200.gbl",
+                          "sha256": real["sha256"], "size": 238372})
+
+    def test_the_newest_of_those_for_it(self):
+        self.assertEqual(self.newest(entry("9.1.1"), OLDER, *DECOYS)["version"], "9.1.1")
+        self.assertEqual(self.newest(OLDER, entry("9.1.1"), entry("9.1.1.2"))["version"], "9.1.1.2")
+        self.assertEqual(self.newest(entry("9.1.10"), entry("9.1.9"))["version"], "9.1.10")   # numbers, not letters
+        self.assertIsNone(self.newest(*DECOYS))
+
+    def test_up_to_what_zigbee2mqtt_knows(self):
+        self.assertEqual(self.newest(entry("9.1.1"), entry("9.2.0"), entry("10.0.0"))["version"], "9.1.1")
+        with mock.patch.object(install, "STICK_FIRMWARE_UPTO", (9, 2)):   # a newer Zigbee2MQTT
+            self.assertEqual(self.newest(entry("9.1.1"), entry("9.2.0"), entry("10.0.0"))["version"], "9.2.0")
+
+    def test_not_a_list(self):
+        for data in (None, [], "kaputt", {}, {"firmwareList": "kaputt"}, {"firmwareList": [None, 3, "x", []]}):
+            self.assertIsNone(install.stick_newest(self.MAKER, data))
+
+
+class StickAppTest(StickSetup, AppBase):
+    """The app's side: „Stick-Firmware aufspielen“ answers at once, the page follows the job."""
 
     def test_the_app_follows_it(self):
         self.set_up()
         self.stick.block_delay = 0.01   # the progress can be seen
         self.start_service()
-        view = self.zigbee.refresh()["zigbee"]
-        self.assertEqual(view["programs"]["stick_firmware"], {"model": "SONOFF Dongle Plus MG24", "version": "9.1.1"})
+        shown = self.zigbee.refresh()["zigbee"]["programs"]["stick_firmware"]
+        self.assertEqual((shown["model"], shown["version"], shown["error"]), ("SONOFF Dongle Plus MG24", "9.1.1", None))
+        self.assertTrue(shown["checked"])
         with self.assertLogs("heizapp", "INFO") as said:
             view = self.zigbee.firmware()["zigbee"]
             self.assertEqual((view["job"]["action"], view["job"]["state"], view["busy"]), ("firmware", "waiting",
@@ -296,6 +447,14 @@ class StickAppTest(AppBase, StickFromAppTest):
         lines = "\n".join(said.output)
         self.assertIn("Zigbee: Stick-Firmware angestoßen", lines)
         self.assertIn("Zigbee: Stick-Firmware fertig – Der Zigbee-Stick hat jetzt die Firmware 9.1.1", lines)
+
+    def test_the_page_learns_when_the_list_could_not_be_read(self):
+        del self.files[LIST]
+        self.set_up()
+        self.start_service()
+        shown = self.zigbee.refresh()["zigbee"]["programs"]["stick_firmware"]
+        self.assertEqual((shown["model"], shown["version"], shown["error"]),
+                         ("SONOFF Dongle Plus MG24", None, f"{LIST} gibt es nicht (mehr)."))
 
     def test_an_interrupted_one_is_not_shown_as_running(self):
         started = (datetime.now().astimezone() - timedelta(hours=3)).isoformat(timespec="seconds")
