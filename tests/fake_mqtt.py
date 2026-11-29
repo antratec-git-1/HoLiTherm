@@ -26,6 +26,9 @@ generation, IKEA VALLHORN, read on 28.11.2026): move() is someone moving or no l
 (illuminance, in lux) –; …/set takes motion_sensitivity, led_indication and occupancy_timeout (the Hue) and publishes
 the new state. A sensor in `asleep` answers nothing.
 
+Its room sensors (temperature and humidity – SONOFF SNZB-02P, Aqara) sleep and report by themselves: report() is a
+new reading, as if the room had warmed up.
+
 A firmware update (bridge/request/device/ota_update/update) goes as the Zigbee2MQTT guide describes it (read on
 25.11.2026): the device reports its progress `ota_steps` times, `ota_every` seconds apart; only at the end comes the
 answer, with the firmware before and after – or with `ota_error`. When it restarts with the new firmware, the
@@ -436,6 +439,40 @@ DETECTORS = {"hue": ("SML001", "9290012607", "Philips", "Hue motion sensor", ["l
 DETECTOR_MODELS = {model_id for model_id, *_ in DETECTORS.values()}
 
 
+# two room sensors for temperature and humidity: Zigbee model id, Zigbee2MQTT's model, maker, description, whether it
+# measures the air pressure – modelled on what the app reads of them (temperature, humidity, battery), not on a device
+# page read anew
+CLIMATES = {"snzb02p": ("SNZB-02P", "SNZB-02P", "SONOFF", "Temperature and humidity sensor", False),
+            "aqara": ("lumi.weather", "WSDCGQ11LM", "Aqara", "Temperature, humidity and pressure sensor", True)}
+CLIMATE_MODELS = {model_id for model_id, *_ in CLIMATES.values()}
+
+
+def climate_state(temperature: float = 21.3, humidity: float = 48.0, battery: int = 100) -> dict:
+    """A room sensor's state as Zigbee2MQTT publishes it."""
+    return {"temperature": temperature, "humidity": humidity, "battery": battery, "voltage": 3000, "linkquality": 120}
+
+
+def climate(ieee: str, kind: str = "snzb02p", interview: str = "SUCCESSFUL") -> dict:
+    """A room sensor as bridge/devices lists it – an end device on a battery that sleeps and reports by itself."""
+    model_id, model, vendor, description, pressure = CLIMATES[kind]
+    done = interview == "SUCCESSFUL"
+    exposes = [{"type": "numeric", "name": "battery", "property": "battery", "access": 5, "unit": "%",
+                "value_min": 0, "value_max": 100},
+               {"type": "numeric", "name": "temperature", "property": "temperature", "access": 5, "unit": "°C"},
+               {"type": "numeric", "name": "humidity", "property": "humidity", "access": 5, "unit": "%"},
+               {"type": "numeric", "name": "voltage", "property": "voltage", "access": 1, "unit": "mV"},
+               {"type": "numeric", "name": "linkquality", "property": "linkquality", "access": 1}]
+    if pressure:
+        exposes.insert(3, {"type": "numeric", "name": "pressure", "property": "pressure", "access": 1, "unit": "hPa"})
+    return {"ieee_address": ieee, "type": "EndDevice", "network_address": 0x5A17, "supported": done,
+            "friendly_name": ieee, "disabled": False, "description": None,
+            "definition": {"source": "native", "model": model, "vendor": vendor, "description": description,
+                           "exposes": exposes, "supports_ota": False, "options": []} if done else None,
+            "power_source": "Battery", "software_build_id": "1.0.2" if done else None,
+            "model_id": model_id, "manufacturer": vendor, "interviewing": interview == "IN_PROGRESS",
+            "interview_completed": done, "interview_state": interview, "endpoints": {}}
+
+
 def detector_state(occupied: bool = False, lux: int = 12, battery: int = 100) -> dict:
     """A motion sensor's state as Zigbee2MQTT publishes it."""
     return {"occupancy": occupied, "illuminance": lux, "temperature": 20.4, "battery": battery,
@@ -512,6 +549,7 @@ class FakeZ2M:
         self.light_kind = "floalt"          # … which lamp (see LIGHTS)
         self.button_kind = "rodret"         # … which switch (see BUTTONS)
         self.detector_kind = "hue"          # … which motion sensor (see DETECTORS)
+        self.climate_kind = "snzb02p"       # … which room sensor (see CLIMATES)
         self.groups: dict[str, dict] = {}   # friendly name -> {id, members: [ieee]}
         self.next_group = 1
         self.binds: dict[str, set[str]] = {}   # switch -> the groups it is coupled with
@@ -574,7 +612,7 @@ class FakeZ2M:
         model = self._model(ieee)
         return (plug_state() if model == PLUG_MODEL else light_state() if model in LIGHT_MODELS
                 else button_state() if model in BUTTON_MODELS else detector_state() if model in DETECTOR_MODELS
-                else trv_state())
+                else climate_state() if model in CLIMATE_MODELS else trv_state())
 
     def _model(self, ieee: str) -> str | None:
         with self.lock:
@@ -1027,10 +1065,11 @@ class FakeZ2M:
     def _join(self) -> None:
         """A thermostat whose middle button was held for 2 s (a plug whose button was held for 5 s, a lamp that was
         reset): it joins, is interviewed, reports its values."""
-        kind, switch, sensor = self.light_kind, self.button_kind, self.detector_kind
+        kind, switch, sensor, room = self.light_kind, self.button_kind, self.detector_kind, self.climate_kind
         make = plug if self.join_kind == "plug" else (lambda i, *a: light(i, kind, *a)) if self.join_kind == "light" \
             else (lambda i, *a: button(i, switch, *a)) if self.join_kind == "button" \
-            else (lambda i, *a: detector(i, sensor, *a)) if self.join_kind == "detector" else thermostat
+            else (lambda i, *a: detector(i, sensor, *a)) if self.join_kind == "detector" \
+            else (lambda i, *a: climate(i, room, *a)) if self.join_kind == "climate" else thermostat
         with self.lock:
             if not (self.online and self.permit_end and self.permit_end > time.time()):
                 return

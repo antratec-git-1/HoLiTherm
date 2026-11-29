@@ -121,7 +121,10 @@ App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener 
   - unter Licht: Lampen, Schalter, Bewegungsmelder und „Licht bei Bewegung“.
 
   Wählt man an einem Gerät einen anderen Raum, verschwindet es aus der Ansicht, und eine Meldung sagt, wo es jetzt
-  ist. Ein Raum ohne Heizung bekommt keine Heizknöpfe. Der Tab *Geräte* bleibt: alle Geräte nach Art.
+  ist. Ein Raum ohne Heizung bekommt keine Heizknöpfe. Der Tab *Geräte* bleibt: alle Geräte nach Art – ab 0.5.0 in
+  den Reitern **Heizungen**, **Sensoren** (Raumfühler und Bewegungsmelder), **Steckdosen**, **Licht** (nur die Lampen)
+  und **Schalter**. Bis 0.4.30 standen Schalter und Bewegungsmelder unter „Licht“. Nur in der Raum-Ansicht steht alles
+  Licht zusammen.
 - **Farbe je Raum** (ab 0.4.25): unter **Bearbeiten** eine von 24 Farben oder mit **Eigene Farbe …** jede andere. Sie
   steht als Streifen in der Raumliste, als Punkt vor dem Namen in der Raum-Ansicht und als schmaler Streifen links an
   der Kachel des Raums auf der Startseite. Ab Werk hat kein Raum eine Farbe (`data.json`: `rooms.<id>.color`;
@@ -146,10 +149,12 @@ App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener 
   mindestens 5 Minuten läuft), sonst mit dem aktuellen Wert. „Korrektur auf 0 setzen“ nimmt sie zurück.
   Richtig messen: Thermometer in der Raummitte auf 1–1,3 m Höhe, Raum seit 1–2 Stunden auf
   Solltemperatur, über 30–60 Minuten mehrmals ablesen und mitteln.
-- **Raumfühler** (Tab „Geräte“ → „Raumfühler“): Shelly Pills im Heimnetz suchen, ihre Fühler einem Raum zuweisen und
-  einstellen, was in der Pill steckt (DS18B20 oder DHT22). Der Fühler zeigt seine Temperatur neben der der Heizungen
-  seines Raums – so sieht man, ob eine Heizung kalibriert werden sollte. Ein **Kalibrierlauf** (zum Beispiel einen Tag
-  lang) schlägt dann je Heizung die passende Korrektur vor. Siehe [Raumfühler: Shelly Pill](#raumfühler-shelly-pill).
+- **Raumfühler** (Tab „Geräte“ → „Sensoren“, bis 0.4.30 „Raumfühler“): Shelly Pills im Heimnetz suchen, ihre Fühler
+  einem Raum zuweisen und einstellen, was in der Pill steckt (DS18B20 oder DHT22). Ab 0.5.0 geht auch ein Zigbee-Fühler
+  mit Batterie für Temperatur und Luftfeuchte. Der Fühler zeigt seine Temperatur neben der der Heizungen seines Raums –
+  so sieht man, ob eine Heizung kalibriert werden sollte. Ein **Kalibrierlauf** (zum Beispiel einen Tag lang) schlägt
+  dann je Heizung die passende Korrektur vor. Siehe [Raumfühler: Shelly Pill](#raumfühler-shelly-pill) und
+  [Raumfühler: Zigbee](#raumfühler-zigbee).
 - **Steckdosen** (Tab „Geräte“ → „Steckdosen“, ab 0.4.14): alle Steckdosen mit Strommessung mit an/aus, Watt und
   „heute … kWh“; an jeder Steckdose wählt man, was an ihr hängt (**Angeschlossen**, ab 0.4.19), ihre Heizung (ab 0.4.15)
   oder – ohne Heizung – ihren Raum (ab 0.4.17) und kann sie entfernen. Ab 0.4.18 benennt **Ändern …** beim Namen sie um, und **Schalten** schaltet sie zum Testen
@@ -158,7 +163,7 @@ App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener 
   [WLAN-Steckdosen](#wlan-steckdosen-mit-strommessung) und [Zigbee-Steckdosen](#zigbee-steckdosen-mit-strommessung).
 - **Gerät hinzufügen** (Tab „Geräte“, ab 0.4.15): ein Knopf **+ Gerät hinzufügen** für Heizung, Thermostat, Raumfühler
   und Steckdose, in vier Schritten: *Was?* · *So geht's* (eine kurze Anleitung; die App sucht dabei selbst – im WLAN,
-  über Zigbee oder bei einer Steckdose in beidem) · *Gefunden* (**Übernehmen**; ein Zigbee-Gerät meldet sich von
+  über Zigbee oder bei einem Raumfühler und einer Steckdose in beidem) · *Gefunden* (**Übernehmen**; ein Zigbee-Gerät meldet sich von
   selbst) · *Wohin?* (der Raum, bei einer Steckdose ab 0.4.19 erst, was an ihr hängt, dann ihre Heizung oder – ohne
   Heizung – ihr Raum). Eine AeroFlow lässt
   sich weiter von Hand mit
@@ -452,7 +457,7 @@ jeder eingesteckte Fühler misst. Die Pill meldet jeden Fühler als eigene Kompo
 
 **Übernehmen und Raum:** Bei einem gefundenen Fühler **Übernehmen** drücken, optional einen Namen eintragen, einen Raum
 wählen, speichern. Jeder Fühler einer Pill wird ein eigener Fühler in der App, mit eigenem Raum. Gespeicherte Fühler
-stehen unter „Raumfühler“ (Raum direkt umstellbar, „Bearbeiten“ für Name und Entfernen), auf der Raumkachel der
+stehen unter *Geräte › Sensoren* (bis 0.4.30 „Raumfühler“; Raum direkt umstellbar, „Bearbeiten“ für Name und Entfernen), auf der Raumkachel der
 Einrichtung mit ihrem letzten Messwert und auf der Startseite in der Kachel ihres Raums. **Aktualisieren** liest sofort. Antwortet eine Pill nicht mehr unter ihrer Adresse, sucht die
 App sie im Heimnetz (höchstens alle 15 Minuten) und übernimmt die neue Adresse.
 
@@ -495,6 +500,40 @@ empfohlen 1 Tag) und **Kalibrierlauf starten**.
   schont die Speicherkarte des Pi; die Anzeige ist trotzdem jede Minute aktuell.
 - Firmware-Updates der Pill spielt man in der Shelly-App ein. Die App zeigt nur an, dass eines bereitsteht.
 - DS18B20 und DHT22 messen laut Datenblatt auf ±0,5 °C genau.
+
+## Raumfühler: Zigbee
+
+Ab 0.5.0. Statt einer Pill geht auch ein **Zigbee-Fühler für Temperatur und Luftfeuchte** mit Batterie, zum Beispiel
+ein SONOFF SNZB-02P. Dafür braucht der Pi Zigbee (wie für die [Zigbee-Thermostate](#zigbee-thermostate-in-arbeit)).
+Die App erkennt den Fühler an dem, was er meldet: Ein Zigbee-Gerät mit Temperatur (meist auch mit Luftfeuchte), das
+kein Thermostat, keine Lampe, keine Steckdose, kein Bewegungsmelder und kein Schalter ist, ist ein Raumfühler.
+
+- **Anlernen:** *Einrichtung › Geräte* (oder im Raum) › **+ Gerät hinzufügen** › „Raumfühler“. Die App sucht dann
+  zugleich nach einer Pill im WLAN und lässt neue Zigbee-Geräte herein. Am Fühler meist die Taste etwa 5 Sekunden
+  halten, bis sein Licht blinkt – wie genau, steht in seiner Anleitung. Im letzten Schritt „Wohin?“ bekommt er Name
+  und Raum. Ohne Namen heißt er „Fühler“ mit den letzten vier Zeichen seiner Adresse.
+- **Messwerte:** Ein Zigbee-Fühler schläft und meldet sich von selbst, wenn sich Temperatur oder Luftfeuchte ändern,
+  sonst in Abständen (bei vielen Fühlern höchstens stündlich – wie oft genau, hängt vom Gerät ab). Fragen kann man ihn
+  nicht, darum hat er kein **Aktualisieren**. Die App nimmt jede Minute seinen letzten Wert – für die Startseite, den
+  Raum, den [Verlauf](#verlauf-und-kosten), den Vergleich mit den Heizungen und den Kalibrierlauf, genau wie beim
+  Fühler einer Pill. Die Luftfeuchte steht beim Fühler und in der Geräteliste seines Raums.
+- **Keine Verbindung:** Hat er sich 2 Stunden nicht gemeldet, steht bei ihm „Der Fühler meldet sich nicht mehr – ist
+  die Batterie leer oder ist er zu weit weg?“, und das Protokoll sagt es einmal. Sein letzter Wert bleibt zu sehen,
+  zählt aber nicht mehr. Meldet er sich wieder, ist alles wie vorher.
+- **Batterie:** Hat er 15 % oder weniger, steht auf der Startseite „Die Batterie im Raumfühler „…“ ist fast leer“ mit
+  **OK**, in der Raumliste „Batterie bald wechseln“. Nach OK kommt die Meldung erst wieder, wenn eine neue Batterie
+  drin war (mindestens 40 %).
+- **Entfernen …** meldet den Fühler im Zigbee-Netz ab, und die App vergisst ihn (kurz vorher die Taste am Fühler
+  drücken, damit er wach ist). Fehlt er im Zigbee-Netz schon (etwa in Zigbee2MQTT entfernt), bleibt er in der App mit
+  „nicht im Zigbee-Netz“, bis man ihn in der App entfernt oder neu anlernt.
+- **Nur simuliert geprüft:** mit nachgebauten Fühlern in `tests/fake_mqtt.py` (`tests/test_climate.py`) und in der Demo.
+  Mit einem echten Zigbee-Fühler noch nicht – offen ist vor allem, wie oft echte Fühler melden.
+- **Schnittstelle:** wie bei der Pill `PATCH /api/sensors/<IEEE-Adresse>` (`name`, `room`); `…/refresh` antwortet 409.
+  Entfernen mit Abmelden: `POST /api/zigbee/devices/<IEEE-Adresse>/remove`, nur aus der App: `DELETE
+  /api/sensors/<IEEE-Adresse>`. In `GET /api/state` hat jeder Fühler ab 0.5.0 `kind` (`"pill"` oder `"zigbee"`), dazu
+  beim Zigbee-Fühler `battery`, `signal`, `heard` (wann er sich zuletzt gemeldet hat) und `in_network`. In
+  `data.json` steht er unter `sensors.<IEEE-Adresse>` mit `"zigbee": true`; die Batterie-Meldung mit OK unter
+  `sensor_battery_ok`.
 
 ## Zigbee-Thermostate (in Arbeit)
 
@@ -912,7 +951,7 @@ einer Wechselschaltung.
   eigene Tasten für an und aus.
 - **Batterie:** Hat ein Schalter 15 % oder weniger, steht auf der Startseite „Die Batterie im Schalter „…“ ist fast
   leer“ mit **OK**. Nach OK kommt die Meldung erst wieder, wenn eine neue Batterie drin war (mindestens 40 %).
-- **Einrichtung:** *Geräte › Licht* › „Schalter“ – je Schalter Name, **Schaltet das Licht im Raum**, Zustand
+- **Einrichtung:** *Geräte › Schalter* (bis 0.4.30 *Geräte › Licht* › „Schalter“) – je Schalter Name, **Schaltet das Licht im Raum**, Zustand
   (gekoppelt, noch nicht gekoppelt, über die App – und warum Koppeln nicht geklappt hat), Batterie, wann zuletzt
   gedrückt, und **Entfernen …** (kurz vorher eine Taste drücken, damit er wach ist). Name, Raum und Kopplung stehen nur
   in der App (`data.json`: `button_names`, `button_rooms`, `button_bound`, `button_battery_ok`).
@@ -942,7 +981,7 @@ wieder aus, wenn eine Weile nichts mehr los ist – auch mehrere Melder im selbe
   VALLHORN: die Kopplungstaste 4-mal kurz drücken. Im letzten Schritt „Wohin?“ bekommt der Melder Name und Raum; der
   Haken „Dort das Licht bei Bewegung einschalten“ (vorgewählt) schaltet es für den Raum ein.
 - **Licht bei Bewegung** (je Raum mit Melder, ab Werk aus; ab 0.4.25 in der Raum-Ansicht im Abschnitt „Licht“ –
-  unter *Geräte › Licht* steht nur noch der Weg dorthin):
+  unter *Geräte › Sensoren* steht nur noch der Weg dorthin, bis 0.4.30 unter *Geräte › Licht*):
   - **Aus**, wenn sich 1 bis 120 Minuten nichts bewegt hat (ab Werk 10).
   - **Tagsüber** Helligkeit und Lichtfarbe (ab Werk 100 %, neutralweiß), **nachts gedämpft** von–bis (ab Werk 22 bis
     6 Uhr mit 20 %, warmweiß) – jede Lampe nur, soweit sie es kann.
@@ -965,7 +1004,7 @@ wieder aus, wenn eine Weile nichts mehr los ist – auch mehrere Melder im selbe
   nichts bewegt hat. Sagt ein Melder „Bewegung“ und
   schweigt dann über eine Stunde, zählt das nicht mehr als Bewegung – sonst bliebe das Licht an, wenn sein „vorbei“
   verloren geht. Welche Lampen die App eingeschaltet hat, merkt sie sich auch über einen Neustart.
-- **Einrichtung:** *Geräte › Licht* › „Bewegungsmelder“ – je Melder Name, Raum, **Licht bei Bewegung** (an oder aus
+- **Einrichtung:** *Geräte › Sensoren* › „Bewegungsmelder“ (bis 0.4.30 *Geräte › Licht*) – je Melder Name, Raum, **Licht bei Bewegung** (an oder aus
   in seinem Raum, ab 0.4.30 mit **Einstellen ›** direkt zu den Einstellungen dort), wann zuletzt Bewegung, Helligkeit,
   Temperatur, Batterie, **Empfindlichkeit** und **blinkt bei Bewegung** (nur, was er kann; er schläft zwischendurch –
   vorher einmal vor ihm bewegen) und **Entfernen …**. Meldet er sich 6 Stunden nicht, steht das rot dabei. Name, Raum
@@ -1153,7 +1192,11 @@ Batterie-Meldung; wie echte Schalter sich verhalten, prüfen die Tests nicht. Di
 `tests/test_motion.py` mit Meldern, die `tests/fake_mqtt.py` wie zwei Hue-Melder und einen IKEA VALLHORN nachbaut –
 Licht an und nach der Zeit wieder aus, mehrere Melder in einem Raum, tagsüber und nachts, nur wenn es dunkel ist, von
 Hand ein- und ausgeschaltet, Pause, ein Neustart, ein verstummter Melder, Entfernen und die Batterie-Meldung; wie ein
-echter Melder sich verhält, prüfen die Tests nicht.
+echter Melder sich verhält, prüfen die Tests nicht. Die Zigbee-Raumfühler prüft `tests/test_climate.py` mit Fühlern,
+die `tests/fake_mqtt.py` wie einen SONOFF SNZB-02P und einen Aqara-Fühler nachbaut – Erkennen (ein Melder oder Schalter,
+der auch Temperatur misst, bleibt, was er ist), Messwerte für Raum, Verlauf und Kalibrierung, ein Fühler, der lange
+schweigt und wiederkommt, Batterie-Meldung, Entfernen und ein Fühler, der im Zigbee-Netz fehlt; wie oft echte Fühler
+melden, prüfen die Tests nicht.
 
 ## Ideen für später
 

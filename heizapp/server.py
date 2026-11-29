@@ -98,7 +98,7 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support):
         ("PUT", rf"/api/lights/{x}/room", lambda m, b, r: s.set_light_room(m[1], b), SETUP),
         ("PUT", rf"/api/lights/{x}/color", lambda m, b, r: s.set_light_color(m[1], b), SETUP),   # „Beim Einschalten“
         ("PUT", rf"/api/lights/{x}/level", lambda m, b, r: s.set_light_level(m[1], b), SETUP),
-        ("PUT", rf"/api/buttons/{x}/name", lambda m, b, r: s.rename_button(m[1], b), SETUP),   # Geräte › Licht › Schalter
+        ("PUT", rf"/api/buttons/{x}/name", lambda m, b, r: s.rename_button(m[1], b), SETUP),   # Geräte › Schalter
         ("PUT", rf"/api/buttons/{x}/room", lambda m, b, r: s.set_button_room(m[1], b), SETUP),
         ("PUT", rf"/api/detectors/{x}/name", lambda m, b, r: s.rename_detector(m[1], b), SETUP),   # … › Bewegungsmelder
         ("PUT", rf"/api/detectors/{x}/room", lambda m, b, r: s.set_detector_room(m[1], b), SETUP),

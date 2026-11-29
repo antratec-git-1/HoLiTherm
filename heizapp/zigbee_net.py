@@ -17,6 +17,9 @@ hält von ihr LIGHT_KEYS. Ein Schalter (IKEA RODRET, Hue Smart Button, Hue Dimms
 (action) und sonst nichts schaltet; jeden frischen Tastendruck gibt die App an on_action weiter – nie einen gespeicherten
 (retained), der nach einem Neustart noch einmal ankommt. Für die Schalter legt die App Zigbee-Gruppen an
 (bridge/request/group/…, bridge/groups) und koppelt einen Schalter direkt mit einer Gruppe (bridge/request/device/bind).
+Ein Raumfühler (SONOFF SNZB-02, Aqara, Tuya …) ist, was eine Temperatur misst (temperature) und sonst keins der Geräte
+oben ist – dazu oft die Luftfeuchte (humidity). Die App hält von ihm CLIMATE_KEYS. Er schläft und meldet sich von
+selbst: wenn sich etwas ändert, sonst in Abständen, meist höchstens stündlich (ab 0.5.0).
 
 „Firmware einspielen“ bittet Zigbee2MQTT darum (bridge/request/device/ota_update/update). Zigbee2MQTT antwortet erst,
 wenn das Update vorbei ist – nach 10 bis 100 Minuten. Bis dahin meldet das Gerät alle 30 Sekunden, wie weit es ist
@@ -77,7 +80,10 @@ BUTTON_KEYS = frozenset({"battery", "voltage", "linkquality", "update", "last_se
 DETECTOR_KEYS = frozenset({"occupancy", "presence", "illuminance", "temperature", "battery", "voltage",
                            "motion_sensitivity", "led_indication", "occupancy_timeout", "linkquality", "update",
                            "last_seen"})
-KEPT_KEYS = THERMOSTAT_KEYS | PLUG_KEYS | LIGHT_KEYS | BUTTON_KEYS | DETECTOR_KEYS
+# … and of a room sensor for temperature and humidity (the names Zigbee2MQTT uses for all of them: SONOFF SNZB-02,
+# Aqara, Tuya …)
+CLIMATE_KEYS = frozenset({"temperature", "humidity", "battery", "voltage", "linkquality", "update", "last_seen"})
+KEPT_KEYS = THERMOSTAT_KEYS | PLUG_KEYS | LIGHT_KEYS | BUTTON_KEYS | DETECTOR_KEYS | CLIMATE_KEYS
 MIRED = (50, 1000)         # colour temperatures accepted from a lamp, in mired (20000 K to 1000 K)
 MAX_POWER = 50000          # W accepted from a plug (the S60ZBTPF takes up to 4000 W)
 MAX_ENERGY = 10 ** 7       # kWh accepted from a plug's meter
@@ -231,6 +237,15 @@ def _detector(exposes: list) -> dict | None:
             "led": settable(led) and led.get("type") == "binary"}
 
 
+def _climate(exposes: list) -> dict | None:
+    """A room sensor: it measures the temperature (temperature, in °C) – and maybe the humidity (humidity: whether it
+    says it). None: no room sensor."""
+    found = {e["property"]: e for e in exposes if isinstance(e, dict) and isinstance(e.get("property"), str)}
+    if (found.get("temperature") or {}).get("type") != "numeric":
+        return None
+    return {"humidity": (found.get("humidity") or {}).get("type") == "numeric"}
+
+
 def _definition(item: dict, device: dict) -> None:
     """Model, maker and what the device can do – from bridge/devices or the event of a finished interview."""
     definition = item.get("definition") if isinstance(item.get("definition"), dict) else None
@@ -241,13 +256,15 @@ def _definition(item: dict, device: dict) -> None:
     light = None if thermostat else _light(exposes)
     plug = not thermostat and light is None and _measuring_plug(exposes)
     detector = None if thermostat or light is not None or plug else _detector(exposes)
-    actions = None if thermostat or light is not None or plug or detector is not None else _button(exposes)
+    other = thermostat or light is not None or plug or detector is not None
+    actions = None if other else _button(exposes)
+    climate = None if other or actions is not None else _climate(exposes)   # a switch that measures stays a switch
     device.update(model=_text(definition.get("model"), 60) or device.get("model"),
                   vendor=_text(definition.get("vendor"), 60) or device.get("vendor"),
                   description=_text(definition.get("description"), 160),
                   thermostat=thermostat, plug=plug, light=light is not None, light_caps=light,
                   button=actions is not None, button_actions=actions, detector=detector is not None,
-                  detector_caps=detector)
+                  detector_caps=detector, climate=climate is not None, climate_caps=climate)
     if isinstance(item.get("supported"), bool):
         device["supported"] = item["supported"]
 
@@ -484,7 +501,8 @@ class ZigbeeNet:
                       "model": _text(item.get("model_id"), 60), "vendor": _text(item.get("manufacturer"), 60),
                       "description": None, "supported": item.get("supported") is True, "thermostat": False,
                       "plug": False, "light": False, "light_caps": None, "button": False, "button_actions": None,
-                      "detector": False, "detector_caps": None, "interview": state,
+                      "detector": False, "detector_caps": None, "climate": False, "climate_caps": None,
+                      "interview": state,
                       "power": _text(item.get("power_source"), 40),
                       "firmware": _text(item.get("software_build_id"), 40)}
             _definition(item, device)
@@ -528,7 +546,8 @@ class ZigbeeNet:
                     "ieee": ieee, "name": _text(info.get("friendly_name"), 80) or ieee, "type": None, "model": None,
                     "vendor": None, "description": None, "supported": False, "thermostat": False, "plug": False,
                     "light": False, "light_caps": None, "button": False, "button_actions": None, "detector": False,
-                    "detector_caps": None, "interview": "pending", "power": None, "firmware": None}
+                    "detector_caps": None, "climate": False, "climate_caps": None, "interview": "pending", "power": None,
+                    "firmware": None}
             if kind == "device_joined":
                 self._joined[ieee] = time.time()
                 said = f"neues Gerät {ieee} meldet sich an"
@@ -879,6 +898,29 @@ class ZigbeeNet:
                     "led": values.get("led_indication") if isinstance(values.get("led_indication"), bool) else None,
                     "caps": dict(device["detector_caps"]), "heard": state["heard"] or None, "seq": state["seq"]}
 
+    # ------------------------------------------------------------------ the room sensors (heizapp.service)
+    def climates(self) -> list[dict]:
+        """The paired room sensors for temperature and humidity (interview done), in the order of pairing: {ieee,
+        model, caps (see _climate)}."""
+        with self._lock:
+            return [{"ieee": ieee, "model": " ".join(filter(None, (d["vendor"], d["model"]))) or None,
+                     "caps": dict(d["climate_caps"])}
+                    for ieee, d in self._devices.items() if d.get("climate") and d["interview"] == "done"]
+
+    def climate(self, ieee: str) -> dict | None:
+        """What a room sensor said last: {temperature (°C), humidity (%), battery (%), signal (0–255), caps, heard,
+        seq} – None if it is not paired as a room sensor (any more)."""
+        with self._lock:
+            device = self._devices.get(ieee)
+            if not (device and device.get("climate") and device["interview"] == "done"):
+                return None
+            state = self._states.get(ieee) or {"values": {}, "heard": 0.0, "seq": 0}
+            values, caps = state["values"], device["climate_caps"]
+            return {"temperature": _number(values.get("temperature"), -40, 99),
+                    "humidity": _number(values.get("humidity"), 0, 100) if caps.get("humidity") else None,
+                    "battery": _number(values.get("battery"), 0, 100), "signal": _number(values.get("linkquality"), 0, 255),
+                    "caps": dict(caps), "heard": state["heard"] or None, "seq": state["seq"]}
+
     def joined(self, ieee: str) -> float | None:
         """When the device joined the network (time.time()) – since the app runs; a switch that was reset joins anew."""
         with self._lock:
@@ -1014,8 +1056,10 @@ class ZigbeeNet:
         lights = sum(1 for d in v["devices"] if d["light"])
         buttons = sum(1 for d in v["devices"] if d.get("button"))
         detectors = sum(1 for d in v["devices"] if d.get("detector"))
+        climates = sum(1 for d in v["devices"] if d.get("climate"))
         kinds = [f"{thermostats} Thermostat(e)"] + [f"{n} {what}" for n, what in (
-            (plugs, "Steckdose(n)"), (lights, "Lampe(n)"), (buttons, "Schalter"), (detectors, "Bewegungsmelder")) if n]
+            (plugs, "Steckdose(n)"), (lights, "Lampe(n)"), (buttons, "Schalter"), (detectors, "Bewegungsmelder"),
+            (climates, "Raumfühler")) if n]
         return (f"Zigbee2MQTT {v.get('version') or '?'} läuft · Kanal {v.get('channel') or '?'} · "
                 f"{len(v['devices'])} Gerät(e), davon " + (", ".join(kinds[:-1]) + " und " if len(kinds) > 1 else "")
                 + kinds[-1] + (f" · Suche läuft noch {v['search']['left']} s" if v["search"]["active"] else ""))

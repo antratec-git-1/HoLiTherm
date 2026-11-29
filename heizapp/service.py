@@ -72,12 +72,14 @@ MOTION_SILENT = 6 * 3600  # seconds without a word after which a motion sensor c
 LUX_SETTLE = 10.0         # seconds after the lamps went off before the sensor's brightness counts as without them
 LUX_KEEP = 2 * 3600       # seconds such a brightness stays valid
 DETECTOR_ANSWER = 10.0    # seconds a motion sensor has to confirm a setting (it sleeps between its looks for news)
+CLIMATE_SILENT = 2 * 3600   # seconds without a word after which a Zigbee room sensor counts as without connection – it
+                            # reports by itself when something changes, else mostly at least hourly
 CLOCK = re.compile(r"([01]\d|2[0-3]):[0-5]\d")   # a time of day, 22:00
 # what data.json keeps of a plug, a lamp, a switch or a motion sensor, by its IEEE address – forgotten when it leaves
 # the Zigbee network
 LAMP_AND_PLUG_KEYS = ("plug_rooms", "plug_names", "plug_appliances", "light_names", "light_rooms", "light_colors",
                       "light_levels", "button_names", "button_rooms", "button_bound", "button_battery_ok",
-                      "detector_names", "detector_rooms", "detector_battery_ok")
+                      "detector_names", "detector_rooms", "detector_battery_ok", "sensor_battery_ok")
 
 
 def host_clock_synced() -> bool:
@@ -240,6 +242,7 @@ class Service:
         self._found_pills: dict[str, dict] = {}    # Pill id -> {mono, at, heaters, pill}: recent search results
         self._pill_status: dict[str, dict] = {}    # Pill id -> {online, since, error, mode, probes …}: last reading
         self._sensor_live: dict[str, dict] = {}    # sensor id -> latest reading (data.json gets one every 15 min)
+        self._climate_said: dict[str, str] = {}    # Zigbee room sensor -> what the log said of it last (ok, silent …)
         self._sensors_polled = self._sensors_saved = self._sensors_searched = 0.0
         self._last_heal = 0.0
         self._restore: dict[str, dict] = {}   # thermostat -> its settings coming back after a firmware update
@@ -359,7 +362,7 @@ class Service:
         for sid in data["sensors"]:
             live = self._sensor_live.get(sid) or {}
             if live.get("temp") is not None:
-                parts.append(f"Fühler {self._sensor_name(sid, data)} {_num(live['temp'])} °C")
+                parts.append(f"{self._sensor_label(sid, data)} {_num(live['temp'])} °C")
         if parts:
             log.info("Stand: %s", " · ".join(parts))
 
@@ -418,10 +421,13 @@ class Service:
                                                                   ("motion_auto", "lamps"))
                      for x in (self.store.data.get(name) or {}).values())
         plug_name = self._plug_name(ieee)
-        if thermostat or owners or placed or chosen:
+        sensor = bool(self.store.data["sensors"].get(ieee, {}).get("zigbee"))   # a room sensor
+        if thermostat or owners or placed or chosen or sensor:
             with self.store.edit() as d:
                 if thermostat:
                     d["heaters"].pop(ieee, None)
+                if sensor:
+                    d["sensors"].pop(ieee, None)
                 for hid in owners:
                     d["heaters"].get(hid, {}).pop("plug", None)
                 for key in LAMP_AND_PLUG_KEYS:
@@ -443,6 +449,12 @@ class Service:
             self._coupler.submit(self._tend_buttons, ieee)
         if thermostat:
             log.info("Thermostat %s aus der App entfernt", ieee)
+        if sensor:
+            with self._calib_lock:
+                self._calib_runs.pop(ieee, None)
+            self._sensor_live.pop(ieee, None)
+            self._climate_said.pop(ieee, None)
+            log.info("Raumfühler %s aus der App entfernt", ieee)
         for hid in owners:
             self._plug_samples.pop(hid, None)
             log.info("%s (%s) gehört zu keiner Heizung mehr", plug_name, ieee)
@@ -1084,8 +1096,9 @@ class Service:
                 for e in self.entries if e.online and isinstance(e.values.get("room_temp"), int)}
 
     def _drop_old_sensors(self) -> None:
-        """Sensors saved before the Pill (Shelly H&T): the app reads only Shelly Pills now, so they go."""
-        old = {sid: m for sid, m in self.store.data["sensors"].items() if not m.get("pill")}
+        """Sensors saved before the Pill (Shelly H&T): the app reads only Shelly Pills (and Zigbee room sensors) now,
+        so they go."""
+        old = {sid: m for sid, m in self.store.data["sensors"].items() if not m.get("pill") and not m.get("zigbee")}
         if not old:
             return
         with self.store.edit() as d:
@@ -1178,34 +1191,127 @@ class Service:
         return {p["id"]: p for p in self._sweep(nets) if p["id"] in ids} if nets else {}
 
     def poll_sensors(self, force: bool = False) -> None:
-        """Read every saved Pill about once a minute. One that is gone from its address is searched for in the
-        home network, at most every 15 minutes (the router may have given it a new one)."""
+        """Read every saved Pill about once a minute – and take what the Zigbee room sensors reported last. A Pill
+        that is gone from its address is searched for in the home network, at most every 15 minutes (the router may
+        have given it a new one)."""
         now = time.monotonic()
         if not force and now - self._sensors_polled < self.SENSOR_EVERY:
             return
         self._sensors_polled = now
+        self._sync_climates()
+        data = self.store.snapshot()
         pills = {}
-        for meta in self.store.snapshot()["sensors"].values():
+        for meta in data["sensors"].values():
             if meta.get("pill"):
                 pills.setdefault(meta["pill"], meta.get("host"))
-        if not pills:
+        climates = any(meta.get("zigbee") for meta in data["sensors"].values())
+        if not pills and not climates:
             return
         save = force or now - self._sensors_saved >= self.SENSOR_SAVE_EVERY
         at, heater_temps = self.now().isoformat(timespec="seconds"), self._heater_temps()
-        found = dict(zip(pills, self._pool.map(lambda item: self._read_pill(*item), pills.items())))
-        missing = {pid for pid, p in found.items() if p is None}
-        if missing and (force or now - self._sensors_searched >= self.SENSOR_SEARCH_EVERY):
-            self._sensors_searched = now
-            found.update(self._locate(missing, list(pills.values())))
-        fresh = {}
-        for pid, p in found.items():
-            if p is None:
-                self._pill_offline(pid)
-            else:
-                fresh.update(self._note_pill(p, at, heater_temps, save=save))
+        fresh = self._note_climates(data, at, heater_temps, save) if climates else {}
+        if pills:
+            found = dict(zip(pills, self._pool.map(lambda item: self._read_pill(*item), pills.items())))
+            missing = {pid for pid, p in found.items() if p is None}
+            if missing and (force or now - self._sensors_searched >= self.SENSOR_SEARCH_EVERY):
+                self._sensors_searched = now
+                found.update(self._locate(missing, list(pills.values())))
+            for pid, p in found.items():
+                if p is None:
+                    self._pill_offline(pid)
+                else:
+                    fresh.update(self._note_pill(p, at, heater_temps, save=save))
         self._calib_tick(fresh, save)
         if save:
             self._sensors_saved = now
+
+    # ------------------------------------------------------------------ room sensors (Zigbee)
+    def _sync_climates(self) -> None:
+        """Every room sensor paired in the Zigbee network (SONOFF SNZB-02, Aqara, Tuya …) is a room sensor of the app –
+        saved in data.json at once (its id: its IEEE address), so rooms, Verlauf and calibration know it like a Pill's
+        probe. It stays when it is missing – as without connection, until it is paired again or removed in the app."""
+        if self.zigbee is None:
+            return
+        known = self.store.snapshot()["sensors"]
+        new = [item for item in self.zigbee.climates() if item["ieee"] not in known]
+        if not new:
+            return
+        with self.store.edit() as d:
+            for item in new:
+                d["sensors"].setdefault(item["ieee"], {"name": "", "room": None, "zigbee": True, "model": item["model"],
+                                                       "added": self.now().isoformat(timespec="seconds")})
+        for item in new:
+            log.info("Raumfühler %s (%s) ist jetzt in der App", item["ieee"], item["model"] or "unbekanntes Modell")
+
+    def _note_climates(self, data: dict, at: str, heater_temps: dict, save: bool) -> dict:
+        """What the Zigbee room sensors reported last, as this minute's reading – with the room temperature of the
+        heaters in their rooms at that moment (the pair the calibration compares). A sensor reports only when something
+        changes (in between mostly hourly): its last value holds until it has been silent for CLIMATE_SILENT. With
+        save, the readings also go to data.json. Returns the readings (sensor id -> reading)."""
+        readings, wall = {}, time.time()
+        for sid, meta in data["sensors"].items():
+            if not meta.get("zigbee"):
+                continue
+            v = self.zigbee.climate(sid) if self.zigbee else None
+            heard = (v or {}).get("heard")
+            silent = bool(heard) and wall - heard > CLIMATE_SILENT
+            self._climate_log(sid, data, v, silent)
+            if v is None or v["temperature"] is None or not heard or silent:
+                continue
+            in_room = [hid for hid, h in data["heaters"].items() if meta.get("room") and h.get("room") == meta["room"]]
+            readings[sid] = {"temp": round(v["temperature"], 2),
+                             "humidity": round(v["humidity"], 1) if v["humidity"] is not None else None, "at": at,
+                             "heard": self._iso(heard),
+                             "heaters": {hid: heater_temps[hid] for hid in in_room if hid in heater_temps}}
+        self._sensor_live.update(readings)
+        if save and readings:
+            with self.store.edit() as d:
+                for sid, reading in readings.items():
+                    if sid in d["sensors"]:   # not removed in the meantime
+                        d["sensors"][sid]["last"] = reading
+        return readings
+
+    def _climate_log(self, sid: str, data: dict, v: dict | None, silent: bool) -> None:
+        """The log about a Zigbee room sensor: its first value since the start, silent for long, back again, gone
+        from the Zigbee network – each once; in the detailed log every value."""
+        said = ("missing" if v is None else "silent" if silent else "waiting" if v["temperature"] is None else "ok")
+        before = self._climate_said.get(sid)
+        self._climate_said[sid] = said
+        name = self._sensor_label(sid, data)
+        if said == "ok" and (before != "ok" or log.isEnabledFor(logging.DEBUG)):
+            humidity = f", {v['humidity']:.0f} %" if v["humidity"] is not None else ""
+            text = f"{_num(v['temperature'])} °C{humidity}" + (f", Batterie {v['battery']:.0f} %" if v["battery"] is not None
+                                                                else "")
+            if before == "ok":
+                log.debug("%s: %s", name, text)
+            else:
+                log.info("%s (Zigbee) %s: %s", name, "meldet sich wieder" if before == "silent" else "erreichbar", text)
+        elif said == "silent" and before != "silent":
+            log.warning("%s (Zigbee) meldet sich seit %s nicht – Batterie leer oder zu weit vom Pi weg?", name,
+                        self._since_text(v["heard"]))
+        elif said == "missing" and before in ("ok", "silent", "waiting"):
+            log.warning("%s ist nicht mehr im Zigbee-Netz", name)
+
+    def _climate_facts(self, sensor_id: str) -> dict:
+        """What the setup page shows of a Zigbee room sensor besides its reading: whether it speaks (online – None:
+        no value from it yet), since when it is silent, why it has no current value, its battery and its signal."""
+        v = self.zigbee.climate(sensor_id) if self.zigbee else None
+        heard = (v or {}).get("heard")
+        silent = bool(heard) and time.time() - heard > CLIMATE_SILENT
+        if self.zigbee is None:
+            online, error = False, "Zigbee läuft auf diesem Pi gerade nicht – ohne Zigbee meldet der Fühler nichts."
+        elif v is None:
+            online, error = False, ("Der Fühler ist nicht im Zigbee-Netz. Mit „+ Gerät hinzufügen“ neu anlernen – oder "
+                                    "entfernen.")
+        elif silent:
+            online, error = False, "Der Fühler meldet sich nicht mehr – ist die Batterie leer oder ist er zu weit weg?"
+        elif v["temperature"] is None:
+            online, error = None, None   # just paired: it reports by itself, mostly within minutes
+        else:
+            online, error = True, None
+        return {"kind": "zigbee", "online": online, "offline_since": self._iso(heard) if silent else None,
+                "error": error, "battery": (v or {}).get("battery"), "signal": (v or {}).get("signal"),
+                "heard": self._iso(heard), "in_network": v is not None}
 
     def _sensor(self, sensor_id: str) -> dict:
         meta = self.store.data["sensors"].get(sensor_id)
@@ -1264,6 +1370,8 @@ class Service:
     def refresh_sensor(self, sensor_id: str) -> dict:
         """„Aktualisieren“: read the sensor's Pill now – at its last address, else search the home network for it."""
         meta = self._sensor(sensor_id)
+        if meta.get("zigbee"):
+            raise ActionError("Ein Zigbee-Fühler meldet sich von selbst – abfragen lässt er sich nicht.", 409)
         pill = self._read_pill(meta["pill"], meta.get("host")) \
             or self._locate({meta["pill"]}, [meta.get("host")]).get(meta["pill"])
         if pill is None:
@@ -1287,7 +1395,9 @@ class Service:
             self._calib_runs.pop(sensor_id, None)
         with self.store.edit() as d:
             d["sensors"].pop(sensor_id)
+            (d.get("sensor_battery_ok") or {}).pop(sensor_id, None)
         self._sensor_live.pop(sensor_id, None)
+        self._climate_said.pop(sensor_id, None)
         log.info("Fühler entfernt: %s", sensor_id)
         return {"message": "Fühler entfernt."}
 
@@ -1346,6 +1456,8 @@ class Service:
     def _probe_number(sensor_id: str, data: dict) -> int | None:
         """1, 2, … if the sensor's Pill has more than one saved probe (so their default names differ), else None."""
         meta = data["sensors"][sensor_id]
+        if not meta.get("pill"):   # a Zigbee room sensor is one sensor
+            return None
         channels = sorted(m.get("channel") for m in data["sensors"].values() if m.get("pill") == meta.get("pill"))
         return channels.index(meta.get("channel")) + 1 if len(channels) > 1 else None
 
@@ -1353,8 +1465,15 @@ class Service:
         meta = data["sensors"][sensor_id]
         if meta.get("name"):
             return meta["name"]
+        if meta.get("zigbee"):   # „Fühler 1A2B“ – the end of its address, like „Melder 1A2B“
+            return f"Fühler {sensor_id[-4:].upper()}"
         number = self._probe_number(sensor_id, data)
         return (meta.get("device_name") or meta.get("model") or sensor_id) + (f" · Fühler {number}" if number else "")
+
+    def _sensor_label(self, sensor_id: str, data: dict) -> str:
+        """Its name for the log: „Fühler 1A2B“, „Fühler Fensterbank“ – the word „Fühler“ only once."""
+        name = self._sensor_name(sensor_id, data)
+        return name if "fühler" in name.lower() else f"Fühler {name}"
 
     def _sensor_views(self, data: dict, heaters: list[dict]) -> list[dict]:
         views = []
@@ -1365,7 +1484,7 @@ class Service:
             saved, live = meta.get("last") or {}, self._sensor_live.get(sensor_id) or {}
             last = live if live and str(live.get("at") or "") >= str(saved.get("at") or "") else saved
             room = meta.get("room") if meta.get("room") in data["rooms"] else None
-            status = self._pill_status.get(meta.get("pill")) or {}
+            status = {} if meta.get("zigbee") else self._pill_status.get(meta.get("pill")) or {}
             error = status.get("error")
             if status.get("online") and not error:
                 probe = (status.get("probes") or {}).get(meta.get("channel"))
@@ -1390,7 +1509,9 @@ class Service:
                           "online": status.get("online"), "offline_since": status.get("since"), "error": error,
                           "temp": last.get("temp"), "humidity": last.get("humidity"), "measured_at": last.get("at"),
                           "compare": compare, "tolerance": self.CALIB_TOLERANCE,
-                          "calibration": self._calib_view(runs[sensor_id], heaters, now_iso) if sensor_id in runs else None})
+                          "calibration": self._calib_view(runs[sensor_id], heaters, now_iso) if sensor_id in runs else None,
+                          "kind": "pill", "battery": None, "signal": None, "heard": None, "in_network": None,
+                          **(self._climate_facts(sensor_id) if meta.get("zigbee") else {})})
         return sorted(views, key=lambda v: v["name"].lower())
 
     # ------------------------------------------------------------------ calibration run („Kalibrierlauf“)
@@ -3121,7 +3242,7 @@ class Service:
         return next((b for b in (self.zigbee.buttons() if self.zigbee else []) if b["ieee"] == bid), None)
 
     def _button_list(self, data: dict) -> list[dict]:
-        """Every switch in the Zigbee network, for Geräte › Licht: its room, whether the app coupled it with the room's
+        """Every switch in the Zigbee network, for Geräte › Schalter: its room, whether the app coupled it with the room's
         lamps (direct: it can be coupled; coupled: it is), which lamps of the room are not yet in its group (missing:
         it does not switch them itself – the app keeps trying), why coupling failed, its battery, its last press."""
         out, groups = [], self.zigbee.groups() if self.zigbee else None
@@ -3150,7 +3271,7 @@ class Service:
         return b
 
     def rename_button(self, bid: str, body: dict) -> dict:
-        """Geräte › Licht „Name ändern“ of a switch: the name stays in the app. Empty: „Schalter 1A2B“ again."""
+        """Geräte › Schalter „Name ändern“ of a switch: the name stays in the app. Empty: „Schalter 1A2B“ again."""
         raw = body.get("name")
         if raw is not None and not isinstance(raw, str):
             raise ValueError("name muss Text sein")
@@ -3167,7 +3288,7 @@ class Service:
         return {"message": f"Der Schalter heißt jetzt „{self._button_name(bid)}“."}
 
     def set_button_room(self, bid: str, body: dict) -> dict:
-        """Geräte › Licht „Schaltet“: the room whose light the switch switches (room "" or None: none). A switch the
+        """Geräte › Schalter „Schaltet“: the room whose light the switch switches (room "" or None: none). A switch the
         app knows gets the room's lamps into its group – coupled already, it switches them at once; else the app couples
         it now if it is still awake (just paired), or at its next press."""
         room_id = body.get("room") or None
@@ -3397,12 +3518,16 @@ class Service:
                    if ((self.zigbee.button(bid) or {}).get("battery") or 0) >= BUTTON_NEW]
             fresh = [did for did in (data.get("detector_battery_ok") or {})   # … and of a motion sensor
                      if ((self.zigbee.detector(did) or {}).get("battery") or 0) >= BUTTON_NEW]
-            if new or fresh:
+            renewed = [sid for sid in (data.get("sensor_battery_ok") or {})   # … and of a room sensor
+                       if ((self.zigbee.climate(sid) or {}).get("battery") or 0) >= BUTTON_NEW]
+            if new or fresh or renewed:
                 with self.store.edit() as d:
                     for bid in new:
                         d["button_battery_ok"].pop(bid, None)
                     for did in fresh:
                         d["detector_battery_ok"].pop(did, None)
+                    for sid in renewed:
+                        d["sensor_battery_ok"].pop(sid, None)
         except ActionError as exc:
             log.warning("Zigbee-Gruppen: %s", exc)
         except Exception:
@@ -3448,7 +3573,7 @@ class Service:
         return v.get("occupied") is True and bool(v.get("heard")) and now - v["heard"] < MOTION_STALE
 
     def _detector_list(self, data: dict) -> list[dict]:
-        """Every motion sensor in the Zigbee network, for the start page and Geräte › Licht: its room, whether someone
+        """Every motion sensor in the Zigbee network, for the start page and Geräte › Sensoren: its room, whether someone
         moves there now (moving) and when someone moved last (moved), the brightness and the temperature it measures,
         its battery, its sensitivity and its light – as far as it has them – and silent: no word for hours."""
         out, now = [], time.time()
@@ -3473,7 +3598,7 @@ class Service:
         return d
 
     def rename_detector(self, did: str, body: dict) -> dict:
-        """Geräte › Licht „Name ändern“ of a motion sensor: the name stays in the app. Empty: „Melder 1A2B“ again."""
+        """Geräte › Sensoren „Name ändern“ of a motion sensor: the name stays in the app. Empty: „Melder 1A2B“ again."""
         raw = body.get("name")
         if raw is not None and not isinstance(raw, str):
             raise ValueError("name muss Text sein")
@@ -3490,7 +3615,7 @@ class Service:
         return {"message": f"Der Bewegungsmelder heißt jetzt „{self._detector_name(did)}“."}
 
     def set_detector_room(self, did: str, body: dict) -> dict:
-        """Geräte › Licht: the room of a motion sensor (room "" or None: none) – „Licht bei Bewegung“ of that room goes
+        """Geräte › Sensoren: the room of a motion sensor (room "" or None: none) – „Licht bei Bewegung“ of that room goes
         by it."""
         room_id = body.get("room") or None
         if room_id is not None and not isinstance(room_id, str):
@@ -3513,7 +3638,7 @@ class Service:
         return {"message": f"„{d['name']}“ ist jetzt im Raum „{room}“."}
 
     def set_detector(self, did: str, body: dict) -> dict:
-        """Geräte › Licht at a motion sensor: its sensitivity (sensitivity: one of the values it takes) or whether its
+        """Geräte › Sensoren at a motion sensor: its sensitivity (sensitivity: one of the values it takes) or whether its
         light blinks at a motion (led: true or false) – as far as it can. It sleeps between its looks for news: the app
         waits a few seconds for it to say the new value."""
         d = self._find_detector(did, self.store.snapshot())
@@ -3576,7 +3701,7 @@ class Service:
         return value
 
     def set_motion(self, room_id: str, body: dict) -> dict:
-        """Geräte › Licht › „Licht bei Bewegung“ of a room: any of the settings of MOTION_DEFAULTS. Switched off, the
+        """„Licht bei Bewegung“ of a room (Raum-Ansicht › Licht): any of the settings of MOTION_DEFAULTS. Switched off, the
         automation switches nothing on any more – what it switched on goes off after its minutes all the same."""
         name = self._room(room_id)["name"]
         if not isinstance(body, dict) or not body:
@@ -4068,10 +4193,10 @@ class Service:
     RUN_WHO = {"waschmaschine": "Die Waschmaschine", "trockner": "Der Trockner"}
 
     def _notice_views(self, data: dict, plugs: list[dict], buttons: list[dict] = (),
-                      detectors: list[dict] = ()) -> list[dict]:
+                      detectors: list[dict] = (), sensors: list[dict] = ()) -> list[dict]:
         """The notices for the start page, „Die Waschmaschine ist fertig – seit 10:42.“ (heizapp.cycles) – only of
         plugs that still have that device on them –, and „Die Batterie im Schalter … ist fast leer“ (in a motion sensor
-        too)."""
+        and a Zigbee room sensor too)."""
         kinds = {p["id"]: p["appliance"] for p in plugs}
         alike = Counter(kinds.values())
         out = []
@@ -4095,6 +4220,12 @@ class Service:
                 out.append({"id": "batterie-" + x["id"], "detector": x["id"], "at": None,
                             "text": f"Die Batterie im Bewegungsmelder „{x['name']}“ ist fast leer ({x['battery']} %) – "
                                     "bitte bald wechseln."})
+        okay = data.get("sensor_battery_ok") or {}
+        for x in sensors:
+            if x["kind"] == "zigbee" and x["battery"] is not None and x["battery"] <= BUTTON_LOW and not okay.get(x["id"]):
+                out.append({"id": "batterie-" + x["id"], "sensor": x["id"], "at": None,
+                            "text": f"Die Batterie im Raumfühler „{x['name']}“ ist fast leer ({x['battery']:.0f} %) – "
+                                    "bitte bald wechseln."})
         return out
 
     def _since_text(self, t: float) -> str:   # „10:42“, „gestern 22:10“, „24.11. 22:10“
@@ -4109,7 +4240,8 @@ class Service:
             bid = notice_id[len("batterie-"):]
             key = ("button_battery_ok" if any(b["ieee"] == bid for b in (self.zigbee.buttons() if self.zigbee else []))
                    else "detector_battery_ok" if any(x["ieee"] == bid for x in
-                                                     (self.zigbee.detectors() if self.zigbee else [])) else None)
+                                                     (self.zigbee.detectors() if self.zigbee else []))
+                   else "sensor_battery_ok" if self.store.data["sensors"].get(bid, {}).get("zigbee") else None)
             if key is None:
                 raise ActionError("Diesen Hinweis gibt es nicht mehr.", 404)
             with self.store.edit() as d:
@@ -4150,6 +4282,7 @@ class Service:
     # ------------------------------------------------------------------ snapshot for the UI
     def state(self) -> dict:
         self._sync_thermostats()
+        self._sync_climates()
         data = self.store.snapshot()
         heaters = [self._heater_view(e, data) for e in self.entries]
         today = self.history.day_rows(self.now().date(), files=False)   # Verlauf: heated so far, for the tiles
@@ -4182,12 +4315,13 @@ class Service:
         plan_list = [{"id": pid, **p, "rooms": [r["id"] for r in rooms if r["plan"] == pid]}
                      for pid, p in data["plans"].items()]
         plugs, buttons, detectors = self._plug_list(data), self._button_list(data), self._detector_list(data)
+        sensors = self._sensor_views(data, heaters)
         for r in rooms:   # „Licht bei Bewegung“ – a room with a motion sensor
             r["motion"] = self._motion_view(r["id"], data, detectors)
         return {"now": self.now().isoformat(timespec="seconds"), "heaters": heaters,
-                "rooms": rooms, "plans": plan_list, "sensors": self._sensor_views(data, heaters),
+                "rooms": rooms, "plans": plan_list, "sensors": sensors,
                 "costs": self._costs(data), "plugs": plugs, "power_today": self._power_today(data, plugs),
-                "notices": self._notice_views(data, plugs, buttons, detectors),
+                "notices": self._notice_views(data, plugs, buttons, detectors, sensors),
                 "lights": self._light_list(data, ask=True), "buttons": buttons, "detectors": detectors,
                 "history": {"recording": self.history.active,
                             "first_day": (first := self.history.first_day()) and first.isoformat()},

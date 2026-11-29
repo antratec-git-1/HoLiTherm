@@ -492,7 +492,9 @@ class Support:
                 status = "NICHT ERREICHBAR" + (f" seit {_when(s['offline_since'])}" if s.get("offline_since") else "")
             else:
                 status = "noch nicht gelesen"
-            add(f"- {s['name']} ({s['model'] or '?'}) · {s['host'] or '?'} · {status} · {_deg(s['temp'])}"
+            battery = f", Batterie {s['battery']:.0f} %" if s.get("battery") is not None else ""
+            where = f"Zigbee{battery}" if s.get("kind") == "zigbee" else s["host"] or "?"
+            add(f"- {s['name']} ({s['model'] or '?'}) · {where} · {status} · {_deg(s['temp'])}"
                 + (f", {s['humidity']:.0f} %" if s["humidity"] is not None else "") + f" (gemessen {_when(s['measured_at'])})"
                 + (f" · Raum {room}" if room else "") + (f" · Fehler: {s['error']}" if s["error"] else "")
                 + (" · Kalibrierung läuft" if (s.get("calibration") or {}).get("running") else ""))
