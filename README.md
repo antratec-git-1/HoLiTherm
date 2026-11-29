@@ -655,8 +655,11 @@ Thermostat.
   Zigbee2MQTT wieder – zusammen etwa zwei bis drei Minuten. Das Netz (Schlüssel, Funkkanal, die Geräte) liegt auf dem Stick getrennt von der Firmware und
   bleibt; Zigbee2MQTT hat dazu eine Sicherung (`coordinator_backup.json`). Klappt etwas nicht, bevor aufgespielt wird,
   läuft der Stick mit der alten Firmware weiter. Bricht es mitten im Aufspielen ab, wartet der Stick in seinem
-  Flash-Modus, und Zigbee2MQTT startet nicht – dann noch einmal drücken, der Pi macht dort weiter. Nur simuliert
-  geprüft (`tests/test_stick.py`); mit dem echten Stick ist es noch nicht ausprobiert.
+  Flash-Modus, und Zigbee2MQTT startet nicht – dann noch einmal drücken, der Pi macht dort weiter. **Mit dem echten
+  Stick ausprobiert** am 29.11.2026 (mit 0.5.5): Der Pi brachte den SONOFF Dongle Plus MG24 in unter einer Minute von
+  EmberZNet 7.4.5 auf 9.1.1; Zigbee2MQTT lief danach wieder, und die angelernten Geräte blieben im Netz. Die Fälle, in
+  denen etwas schiefgeht (Abbruch, ein Stick, der schweigt, eine falsche Datei), sind nur simuliert geprüft
+  (`tests/test_stick.py`).
 - **Startet nicht:** Die Seite sagt es und zeigt die letzten Meldungen von Zigbee2MQTT (Passwörter und Schlüssel
   darin versteckt), daneben „Neu starten“. Meldungen: `journalctl -u holitherm-zigbee2mqtt`.
 
@@ -1259,7 +1262,8 @@ Stick, der schweigt, und einen, den ein anderes Programm belegt. Ab 0.5.4 prüfe
 Herstellers: die neueste passende Firmware aus einer Liste mit Einträgen für andere Sticks, Geschwindigkeiten und
 Firmware-Arten, Beta- und zu neuen Versionen und kaputten Einträgen; eine Liste, die nicht erreichbar oder unlesbar ist;
 das Nachsehen zweimal am Tag; und SONOFFs echten Eintrag für den MG24. Die Rahmen auf der Leitung vergleichen die Tests
-mit Rahmen aus Protokollen echter Sticks; ob der echte SONOFF-Stick die echte Datei so annimmt, prüfen sie nicht.
+mit Rahmen aus Protokollen echter Sticks; ob der echte SONOFF-Stick die echte Datei so annimmt, prüfen sie nicht – das
+hat der echte Stick am 29.11.2026 gezeigt (7.4.5 → 9.1.1).
 
 ## Ideen für später
 
