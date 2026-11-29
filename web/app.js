@@ -5433,7 +5433,8 @@ function remoteHTML() {   // „Verbindungen“ › „Fernwartung“
 // ------------------------------------------------------------------ Zigbee ("Einrichtung › Zigbee")
 let zigbee = null;          // what api/zigbee answered: programs (versions, Mosquitto, Zigbee2MQTT, USB devices), job, busy, net
 let zigbeeError = null;     // api/zigbee could not be loaded
-let zigbeePending = null;   // a button pressed here whose answer is still out: "refresh" | "install" | "remove" | "setup" | "start" | "stop"
+let zigbeePending = null;   // a button pressed here whose answer is still out: "refresh" | "install" | "remove" | "setup" |
+                            // "start" | "stop" | "firmware"
 let zigbeeNetPending = null;   // the same for the network: "search" | "unsearch" | the IEEE address of a device being removed
 let zigbeeSeen = null;      // id of the job whose failure was closed with "OK"
 let zigbeeTimer = null;     // looks every 2 s while something changes by itself (installing, searching, starting) …
@@ -5441,8 +5442,11 @@ let zigbeeEvery = 0;        // … else every 15 s
 let zigbeeAsked = 0;        // when the Pi itself was last asked („Neu prüfen“)
 const ZIGBEE_PHASES = { check: "Prüfe den Pi", mosquitto: "Richte Mosquitto ein", node: "Lade Node.js", pnpm: "Lade pnpm",
   zigbee2mqtt: "Lade Zigbee2MQTT", dependencies: "Lade die Bausteine von Zigbee2MQTT", build: "Baue Zigbee2MQTT",
-  finish: "Räume auf", remove: "Entferne die Programme" };
-const ZIGBEE_DOING = { setup: "richte ein …", start: "starte …", stop: "halte an …" };
+  finish: "Räume auf", remove: "Entferne die Programme",
+  "firmware-load": "Lade die Firmware", "firmware-stop": "Halte Zigbee2MQTT an",
+  "firmware-enter": "Schalte den Stick in den Flash-Modus", "firmware-write": "Spiele die Firmware auf",
+  "firmware-check": "Prüfe die neue Firmware", "firmware-start": "Starte Zigbee2MQTT" };
+const ZIGBEE_DOING = { setup: "richte ein …", start: "starte …", stop: "halte an …", firmware: "beginne …" };
 
 function zigbeeRunning() { return !!(zigbee && zigbee.job && ["waiting", "running"].includes(zigbee.job.state)); }
 function zigbeeBusy() {     // a quick look at the Pi ("status") does not count: the server waits for it
@@ -5666,19 +5670,22 @@ function zigbeeButtonsHTML(p, busy) {
 }
 
 function zigbeeProgressHTML(j) {
-  if (j.action !== "install") return `<p class="searching"><b>Entferne die Zigbee-Programme …</b></p><p class="muted">Einen Moment bitte.</p>`;
-  const what = j.phase ? (ZIGBEE_PHASES[j.phase] || "Installiere") + " …" : "Gleich geht es los …";
+  if (j.action === "remove") return `<p class="searching"><b>Entferne die Zigbee-Programme …</b></p><p class="muted">Einen Moment bitte.</p>`;
+  const firmware = j.action === "firmware";
+  const what = j.phase ? (ZIGBEE_PHASES[j.phase] || (firmware ? "Spiele die Firmware auf" : "Installiere")) + " …"
+    : "Gleich geht es los …";
   const share = j.step && j.steps ? Math.round(100 * (j.step - 1 + (j.progress || 0) / 100) / j.steps) : 0;
   return `<p class="searching"><b>${esc(what)}</b>${j.progress != null ? ` <span class="muted">${j.progress} %</span>` : ""}</p>
     <div class="progress" role="progressbar" aria-valuenow="${share}" aria-valuemin="0" aria-valuemax="100"><span style="width:${share}%"></span></div>
     <p class="muted">${j.step && j.steps ? `Schritt ${j.step} von ${j.steps}` : "Der Pi beginnt gleich"}${j.started ? ` · gestartet ${esc(fmtTime(j.started))}` : ""}.
-      Das dauert etwa 10 bis 20 Minuten. Die Heizungen heizen dabei ganz normal weiter.</p>`;
+      ${firmware ? "Das dauert etwa zwei bis drei Minuten. Bitte den Stick so lange nicht abziehen und den Pi nicht ausschalten."
+        : "Das dauert etwa 10 bis 20 Minuten. Die Heizungen heizen dabei ganz normal weiter."}</p>`;
 }
 
 function zigbeeStatusHTML(z) {
   const p = z.programs, j = z.job, busy = zigbeeBusy();
   let body;
-  if (zigbeeRunning()) body = zigbeeProgressHTML(j);
+  if (zigbeeRunning() && j.action !== "firmware") body = zigbeeProgressHTML(j);
   else if (!p) body = `<p class="${z.error ? "error-text" : "searching"}">${esc(z.error || "Frage den Pi …")}</p>`;
   else {
     const [dot, words] = zigbeeStateText(p);
@@ -5688,8 +5695,8 @@ function zigbeeStatusHTML(z) {
       ${z.error ? `<p class="error-text">${esc(z.error)}</p>` : ""}
       <div class="row">${zigbeeButtonsHTML(p, busy)}</div>`;
   }
-  const failed = j && !zigbeeRunning() && j.state === "failed" && j.id !== zigbeeSeen && j.finished &&
-    Date.now() - Date.parse(j.finished) < 60 * 60 * 1000;
+  const failed = j && j.action !== "firmware" && !zigbeeRunning() && j.state === "failed" && j.id !== zigbeeSeen &&
+    j.finished && Date.now() - Date.parse(j.finished) < 60 * 60 * 1000;
   return `<div class="card zigbee-status">
     <div class="card-head"><h2>Zigbee-Programme</h2>
       <button class="small" data-action="zigbee-refresh" ${busy ? "disabled" : ""}>${zigbeePending === "refresh" ? "frage …" : "Neu prüfen"}</button></div>
@@ -5698,7 +5705,7 @@ function zigbeeStatusHTML(z) {
       <p>${esc(j.message || "")}</p>
       ${j.details ? `<details><summary>Meldungen des Pi</summary><pre class="zigbee-log">${esc(j.details)}</pre></details>` : ""}
       <button class="small" data-action="zigbee-ok">OK</button></div>` : ""}
-    ${z.at && !zigbeeRunning() ? `<p class="hint">Stand ${esc(fmtTime(z.at))}</p>` : ""}
+    ${z.at && !(zigbeeRunning() && j.action !== "firmware") ? `<p class="hint">Stand ${esc(fmtTime(z.at))}</p>` : ""}
   </div>`;
 }
 
@@ -5713,13 +5720,16 @@ function zigbeeNetState(p, net) {   // [dot, words] for Zigbee2MQTT
 }
 
 function zigbeeNetHTML(z) {
-  const p = z.programs, net = z.net || {};
-  if (!p || !p.complete || zigbeeRunning()) return "";
+  const p = z.programs, net = z.net || {}, j = z.job;
+  const flashing = zigbeeRunning() && j.action === "firmware";   // the stick gets its firmware: shown here
+  if (!p || !p.complete || (zigbeeRunning() && !flashing)) return "";
   const s = p.service, n = p.network, busy = zigbeeBusy(), sticks = zigbeeSticks(p);
   const b = (action, label, cls = "") => `<button class="${cls}" data-action="zigbee-${action}" ${busy ? "disabled" : ""}>${
     zigbeePending === action ? ZIGBEE_DOING[action] : label}</button>`;
   let body;
-  if (!s.present) {
+  if (flashing) {
+    body = zigbeeProgressHTML(j);
+  } else if (!s.present) {
     body = sticks.length
       ? `<p>Der Stick steckt (${esc(zigbeePortName(sticks[0].id))}). Jetzt noch einen Funkkanal wählen – dann startet
           Zigbee2MQTT, und die Thermostate lassen sich anlernen.</p>
@@ -5730,13 +5740,15 @@ function zigbeeNetHTML(z) {
     const [dot, words] = zigbeeNetState(p, net);
     const online = net.bridge === "online", count = online ? (net.devices || []).length : n.devices;
     const stickIn = !n.port || p.ports.some(x => x.id === n.port);
-    const buttons = s.failed ? b("start", "Neu starten", "primary") + b("stop", "Anhalten")
+    const fw = zigbeeStickFirmware(p, net, j);
+    const buttons = (s.failed ? b("start", "Neu starten", "primary") + b("stop", "Anhalten")
       : s.enabled || s.active ? (online ? zigbeeRestartButton() : "") + b("stop", "Anhalten")
-      : b("start", "Starten", "primary");
+      : b("start", "Starten", "primary")) + (fw.offer ? b("firmware", "Stick-Firmware aufspielen …") : "");
     body = `<ul class="net-list"><li><span class="dot ${dot}"></span><span class="hname"><b>${esc(words)}</b></span></li></ul>
       <dl class="about-facts">
         <dt>Funkkanal</dt><dd>${esc(String(n.channel || net.channel || "–"))}</dd>
         <dt>Stick</dt><dd>${n.port ? esc(zigbeePortName(n.port)) : "–"}${stickIn ? "" : ` <span class="tag bad">steckt nicht</span>`}</dd>
+        ${fw.now ? `<dt>Stick-Firmware</dt><dd>${esc(fw.now)}${fw.newer ? ` <span class="tag">neu: ${esc(fw.newer)}</span>` : ""}</dd>` : ""}
         <dt>Angelernt</dt><dd>${count === 1 ? "1 Gerät" : `${count} Geräte`}</dd>
         ${net.version ? `<dt>Zigbee2MQTT</dt><dd>${esc(net.version)}</dd>` : ""}
         ${z.restarted ? `<dt>Zuletzt neu gestartet</dt><dd>${esc(zigbeeRestartedText(z.restarted))}</dd>` : ""}
@@ -5749,7 +5761,48 @@ function zigbeeNetHTML(z) {
       ${net.broker === "error" && net.problem ? `<p class="error-text">${esc(net.problem)}</p>` : ""}
       <div class="row">${buttons}${count === 0 && !s.failed ? b("setup", "Funkkanal ändern …") : ""}</div>`;
   }
-  return `<div class="card zigbee-net"><div class="card-head"><h2>Zigbee-Netz</h2></div>${body}</div>`;
+  const done = j && j.action === "firmware" && !zigbeeRunning() && ["done", "failed"].includes(j.state) &&
+    j.id !== zigbeeSeen && j.finished && Date.now() - Date.parse(j.finished) < 60 * 60 * 1000;
+  const note = done ? `<div class="wifi-note ${j.state === "done" ? "ok" : "bad"}"><p><b>${j.state === "done"
+      ? "Stick-Firmware aufgespielt." : "Das Aufspielen der Stick-Firmware hat nicht geklappt."}</b></p>
+      <p>${esc(j.message || "")}</p>
+      ${j.details ? `<details><summary>Meldungen des Pi</summary><pre class="zigbee-log">${esc(j.details)}</pre></details>` : ""}
+      <button class="small" data-action="zigbee-ok">OK</button></div>` : "";
+  return `<div class="card zigbee-net"><div class="card-head"><h2>Zigbee-Netz</h2></div>${body}${note}</div>`;
+}
+
+function zigbeeVersionParts(v) {   // "7.4.5 [GA]" -> [7, 4, 5]
+  const m = String(v || "").match(/^\d+(\.\d+)*/);
+  return m ? m[0].split(".").map(Number) : [];
+}
+
+function zigbeeOlder(a, b) {   // is version a older than b? false if one of them is unknown
+  const x = zigbeeVersionParts(a), y = zigbeeVersionParts(b);
+  if (!x.length || !y.length) return false;
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0);
+  return false;
+}
+
+function zigbeeStickFirmware(p, net, j) {   // the stick's firmware: {now: what it has, newer: what install.py has, offer}
+  const have = net.firmware ? String(net.firmware).replace(/\s*\[[^\]]*\]\s*$/, "") : null;   // without „[GA]“
+  const offer = p.stick_firmware, newer = offer && zigbeeOlder(have, offer.version) ? offer.version : null;
+  // the button: a newer one – or the last try did not work (the stick may wait in its flash mode, Zigbee2MQTT fails)
+  const again = !!(offer && j && j.action === "firmware" && j.state === "failed");
+  return { now: have, newer, offer: !!(newer || again) };
+}
+
+async function zigbeeFirmware() {
+  const offer = zigbee && zigbee.programs && zigbee.programs.stick_firmware;
+  if (!offer) return;
+  const yes = await ask({ title: `Stick-Firmware ${offer.version} aufspielen?`,
+    text: `Der Pi lädt die Firmware ${offer.version} für den ${offer.model} vom Hersteller, prüft sie und spielt sie auf ` +
+      "den Stick. Zigbee ist dafür etwa zwei bis drei Minuten aus: So lange kann die App Thermostate, Lampen und " +
+      "Steckdosen nicht schalten. Die Thermostate regeln selbst weiter, und die angelernten Geräte bleiben im Netz. " +
+      "Bitte den Stick in der Zeit nicht abziehen und den Pi nicht ausschalten.",
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Aufspielen", value: "yes", cls: "primary" }] });
+  if (!yes) return;
+  zigbeeSeen = null;
+  zigbeeDo("firmware", { quiet: true });
 }
 
 function zigbeeRestartButton() {   // „Neu starten“ in Verbindungen › Zigbee – the same as at a lamp that did not answer
@@ -6015,6 +6068,7 @@ document.addEventListener("click", e => {
     case "zigbee-start": return zigbeeDo("start", { path: "service", body: { on: true } });
     case "zigbee-stop": return zigbeeStop();
     case "zigbee-restart": return restartZigbee();
+    case "zigbee-firmware": return zigbeeFirmware();
     case "zigbee-unsearch": return zigbeeSearch(false);
     case "zigbee-forget": return zigbeeForget(t.closest("[data-ieee]").dataset.ieee);
     case "logs-email": return logsEmailSave();

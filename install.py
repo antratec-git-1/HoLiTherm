@@ -11,9 +11,9 @@ Heizungen, Tokens, Räume, Pläne und PIN liegen getrennt vom Programm in /var/l
 bleiben bei Updates erhalten.
 
 Dieses Skript ist der einzige Teil von HoLiTherm, der als root läuft – auch für den Update-Knopf
-(--from-app), die WLAN-Einrichtung (--wifi), die Fernwartung (--remote), die Zigbee-Programme
-(--zigbee) und die Systemprotokolle für „Protokoll speichern“ (--logs). Die App selbst hat keine
-Rechte am System.
+(--from-app), die WLAN-Einrichtung (--wifi), die Fernwartung (--remote), die Zigbee-Programme und
+die Firmware des Zigbee-Sticks (--zigbee) und die Systemprotokolle für „Protokoll speichern“ (--logs).
+Die App selbst hat keine Rechte am System.
 
 Optionen hinter „python3 -“ anhängen, z. B. „… | sudo python3 - --port 8080“:
     --port N           Port der App (Standard 80: http://<name>.local ohne Portangabe)
@@ -28,6 +28,7 @@ Braucht nur Python 3.11+ und systemd – beides bringt Raspberry Pi OS mit.
 from __future__ import annotations
 
 import argparse
+import binascii
 import fcntl
 import fnmatch
 import hashlib
@@ -36,6 +37,7 @@ import os
 import platform
 import re
 import secrets
+import select
 import shutil
 import socket
 import stat
@@ -43,6 +45,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import termios
 import time
 import urllib.error
 import urllib.request
@@ -87,7 +90,7 @@ ZIGBEE_PATH = f"/etc/systemd/system/{NAME}-zigbee.path"      # watches for the a
 ZIGBEE_REQUEST = "zigbee-request.json"   # in DATA_DIR: placed by the app (Einrichtung › Zigbee) – an action, for
                                          # „setup“ also the radio channel and the stick
 ZIGBEE_STATUS = "zigbee-status.json"     # in DATA_DIR: progress, result and what is installed, for the app
-ZIGBEE_ACTIONS = ("status", "install", "remove", "setup", "start", "stop", "restart")
+ZIGBEE_ACTIONS = ("status", "install", "remove", "setup", "start", "stop", "restart", "firmware")
 ZIGBEE_DIR = f"/opt/{NAME}-zigbee"       # Node.js, pnpm and Zigbee2MQTT – belongs to root
 ZIGBEE_DATA = f"/var/lib/{NAME}-zigbee"  # Zigbee2MQTT's own data (network key, paired devices) – kept on removal
 ZIGBEE_USER = f"{NAME}-zigbee"           # builds and runs Zigbee2MQTT, may use the USB stick (group dialout)
@@ -2103,7 +2106,7 @@ def zigbee_state(system: System, root: Path, folder: int | None = None) -> dict:
             "mosquitto": {"version": package_version(system, "mosquitto"),
                           "active": system.ok("systemctl", "is-active", "--quiet", "mosquitto")},
             "service": zigbee2mqtt_state(system, root, folder), "network": zigbee_network(root),
-            "ports": serial_ports(root)}
+            "ports": serial_ports(root), "stick_firmware": stick_firmware_view(root)}
 
 
 def zigbee2mqtt_state(system: System, root: Path, folder: int | None) -> dict:
@@ -2755,6 +2758,489 @@ def zigbee_restart(system: System, root: Path) -> str:
     return "Zigbee2MQTT startet neu."
 
 
+# ---------------------------------------------------------------------- „Stick-Firmware aufspielen“
+# The Zigbee stick runs EmberZNet, the Zigbee firmware of Silicon Labs, and its maker offers newer versions of it. The
+# action „firmware“ loads the one fixed below (checked by its SHA-256), stops Zigbee2MQTT and plays the file into the
+# stick over the stick's serial port – as flashers for these sticks do it (ember-zli, universal-silabs-flasher):
+#   1. ASH, the stick's framing on the serial line (Silicon Labs UG101): a reset, then EZSP „version“ (UG100) – its
+#      answer also names the firmware on the stick.
+#   2. EZSP „launchStandaloneBootloader“: the stick starts its Gecko bootloader, which shows a small menu („BL >“).
+#   3. „1“ (upload gbl) and the file by XMODEM-CRC, 128 bytes a block – the bootloader checks the file itself.
+#   4. „2“ (run), a reset and „version“ once more: the new firmware answers.
+# The bootloader itself stays as it is. If the upload does not work, „2“ starts the firmware that was there again – if
+# the bootloader wrote nothing yet; else the stick waits in its bootloader, and the next try begins there. The network –
+# its key, channel and the devices' addresses – lies on the stick apart from the firmware and is kept; Zigbee2MQTT also
+# keeps a backup of it (coordinator_backup.json) and would restore it from there.
+STICK_FIRMWARE = (   # by the stick's name under /dev/serial/by-id: what its maker offers – the file for 115200 baud
+    {"match": r"SONOFF_Dongle_Plus_MG24", "model": "SONOFF Dongle Plus MG24", "version": "9.1.1",
+     "url": "https://dongle.sonoff.tech/dongle-flasher/dongle-hardware/donglepmg24_mg24_zigbee_stable_9.1.1_115200.gbl",
+     "sha256": "62d2d33260c10af5305a82ea9731e354a9343106ebfe134d5923d8dc270a25cc"},
+)
+FIRMWARE_STEPS = ("firmware-load", "firmware-stop", "firmware-enter", "firmware-write", "firmware-check",
+                  "firmware-start")
+FIRMWARE_LIMIT = 4 << 20   # bytes a firmware file may have – SONOFF's has about 240 KB
+STICK_BAUD = 115200        # as zigbee_stick() sets it for Zigbee2MQTT
+STICK_WAIT = {"reset": 8.0,    # seconds for the stick's answers: to a reset (RSTACK) …
+              "boot": 6.0,     # … for its bootloader's menu, if it waits there already …
+              "menu": 15.0,    # … for the menu after „launchStandaloneBootloader“ …
+              "again": 20.0}   # … and for the new firmware to answer a reset
+ASH_FLAG, ASH_ESCAPE, ASH_SUBSTITUTE, ASH_CANCEL = 0x7E, 0x7D, 0x18, 0x1A
+ASH_RESERVED = frozenset((0x7E, 0x7D, 0x11, 0x13, 0x18, 0x1A))   # escaped on the line – 0x11, 0x13: XON, XOFF
+ASH_RST, ASH_RSTACK, ASH_ERROR = 0xC0, 0xC1, 0xC2
+ASH_RESEND = 1.6           # seconds before a DATA frame without answer goes again …
+ASH_RESET_WAIT = 3.2       # … and an RST (UG101: the stick answers it within 3.2 s)
+EZSP_VERSION, EZSP_LAUNCH_BOOTLOADER = 0x0000, 0x008F
+EZSP_PROTOCOL = 13         # EZSP of EmberZNet 7.4 – a stick with another one answers with its own
+XMODEM_SOH, XMODEM_EOT, XMODEM_ACK, XMODEM_NAK, XMODEM_CAN = 0x01, 0x04, 0x06, 0x15, 0x18
+XMODEM_BLOCK = 128
+
+
+def stick_offer(port: str | None) -> dict | None:
+    """The firmware HoLiTherm has for this stick (its name under /dev/serial/by-id) – None for other sticks."""
+    return next((entry for entry in STICK_FIRMWARE if port and re.search(entry["match"], port, re.I)), None)
+
+
+def stick_firmware_view(root: Path) -> dict | None:
+    """For the app: the firmware HoLiTherm has for Zigbee2MQTT's stick – the app compares it with the stick's own."""
+    offer = stick_offer(zigbee2mqtt_unit_port(root))
+    return {"model": offer["model"], "version": offer["version"]} if offer else None
+
+
+def firmware_parts(version: str) -> tuple[int, ...]:
+    """"7.4.5.0" -> (7, 4, 5, 0), "7.4.5 [GA]" -> (7, 4, 5): for comparing."""
+    found = re.match(r"\d+(?:\.\d+)*", version)
+    return tuple(int(part) for part in found.group(0).split(".")) if found else ()
+
+
+def firmware_text(version: str) -> str:
+    """"9.1.1.0" -> "9.1.1", as its maker names it."""
+    return ".".join(str(part) for part in firmware_parts(version)[:3]) or version
+
+
+class SerialLine:
+    """The stick's serial port, raw: 8 data bits, no parity, one stop bit, no flow control. Locked as Zigbee2MQTT locks
+    it – so it cannot be in use by both."""
+
+    def __init__(self, path: Path, baud: int = STICK_BAUD):
+        try:
+            self.fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        except OSError as exc:
+            raise InstallError(f"Der Zigbee-Stick lässt sich nicht öffnen ({exc.strerror}).") from exc
+        try:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise InstallError("Den Zigbee-Stick benutzt gerade ein anderes Programm.") from None
+            except OSError:
+                pass   # a port that cannot be locked: it goes without
+            attrs = termios.tcgetattr(self.fd)
+            attrs[0] = attrs[1] = attrs[3] = 0   # bytes as they are: no XON/XOFF, no echo, not line by line
+            attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL   # no parity, one stop bit, no RTS/CTS
+            attrs[4] = attrs[5] = getattr(termios, f"B{baud}")
+            attrs[6][termios.VMIN] = attrs[6][termios.VTIME] = 0
+            termios.tcsetattr(self.fd, termios.TCSANOW, attrs)
+            termios.tcflush(self.fd, termios.TCIOFLUSH)
+        except BaseException:
+            os.close(self.fd)
+            raise
+
+    def write(self, data: bytes, timeout: float = 5.0) -> None:
+        view, deadline = memoryview(data), time.monotonic() + timeout
+        while view:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise InstallError("Der Zigbee-Stick nimmt nichts mehr an.")
+            if not select.select([], [self.fd], [], left)[1]:
+                continue
+            try:
+                view = view[os.write(self.fd, view):]
+            except BlockingIOError:
+                continue
+            except OSError as exc:
+                raise InstallError(f"Der Zigbee-Stick ist nicht mehr erreichbar ({exc.strerror}) – steckt er "
+                                   "noch?") from exc
+
+    def read(self, timeout: float) -> bytes:
+        """What came within timeout seconds – b"" if nothing."""
+        if not select.select([self.fd], [], [], max(timeout, 0.0))[0]:
+            return b""
+        try:
+            data = os.read(self.fd, 4096)
+        except BlockingIOError:
+            return b""
+        except OSError as exc:
+            raise InstallError(f"Der Zigbee-Stick ist nicht mehr erreichbar ({exc.strerror}) – steckt er noch?") from exc
+        if not data:
+            raise InstallError("Der Zigbee-Stick ist nicht mehr erreichbar – steckt er noch?")
+        return data
+
+    def quiet(self, gap: float = 0.3, limit: float = 3.0) -> bytes:
+        """Everything that comes until the line is quiet for gap seconds (at most limit seconds)."""
+        got, end = bytearray(), time.monotonic() + limit
+        while (left := end - time.monotonic()) > 0 and (chunk := self.read(min(gap, left))):
+            got += chunk
+        return bytes(got)
+
+    def close(self) -> None:
+        os.close(self.fd)
+
+
+def ash_mask(data: bytes) -> bytes:
+    """A DATA frame's data XORed with ASH's pseudo-random sequence 0x42, 0x21, 0xA8, … – the same both ways."""
+    out, rand = bytearray(len(data)), 0x42
+    for index, byte in enumerate(data):
+        out[index] = byte ^ rand
+        rand = rand >> 1 ^ 0xB8 if rand & 1 else rand >> 1
+    return bytes(out)
+
+
+def ash_frame(control: int, data: bytes = b"") -> bytes:
+    """A frame as it goes on the line: control byte, data, CRC (CCITT, from 0xFFFF), reserved bytes escaped, the flag."""
+    raw = bytes((control,)) + data
+    raw += binascii.crc_hqx(raw, 0xFFFF).to_bytes(2, "big")
+    out = bytearray()
+    for byte in raw:
+        out += bytes((ASH_ESCAPE, byte ^ 0x20)) if byte in ASH_RESERVED else bytes((byte,))
+    return bytes(out) + bytes((ASH_FLAG,))
+
+
+class AshLink:
+    """Just enough of ASH for a few EZSP frames: reset, a DATA frame out and the stick's DATA frames back (each one
+    acknowledged); lost frames go again."""
+
+    def __init__(self, line: SerialLine):
+        self.line = line
+        self._buf, self._escaped, self._bad = bytearray(), False, False
+        self._frames: list[bytes] = []   # received: unescaped, CRC checked – control byte and data
+        self.ours = self.theirs = 0      # the number of our next DATA frame – and of the stick's next one
+
+    def _feed(self, data: bytes) -> None:
+        for byte in data:
+            if byte in (0x11, 0x13):   # XON, XOFF: the stick's flow control, not part of a frame
+                continue
+            if byte == ASH_CANCEL:     # what came so far is void
+                self._buf.clear()
+                self._escaped = self._bad = False
+            elif byte == ASH_SUBSTITUTE:   # a byte the line got wrong: void up to the next flag
+                self._bad = True
+            elif byte == ASH_FLAG:
+                frame, bad = bytes(self._buf), self._bad
+                self._buf.clear()
+                self._escaped = self._bad = False
+                if not bad and len(frame) >= 3 and frame[-2:] == binascii.crc_hqx(frame[:-2], 0xFFFF).to_bytes(2, "big"):
+                    self._frames.append(frame[:-2])
+            elif byte == ASH_ESCAPE:
+                self._escaped = True
+            else:
+                self._buf.append(byte ^ 0x20 if self._escaped else byte)
+                self._escaped = False
+                if len(self._buf) > 300:   # no frame is that long: noise
+                    self._buf.clear()
+                    self._bad = True
+
+    def _frame(self, deadline: float) -> bytes | None:
+        while not self._frames:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            self._feed(self.line.read(left))
+        return self._frames.pop(0)
+
+    def reset(self, timeout: float) -> bool:
+        """RST until the stick answers with RSTACK – False if it does not within timeout seconds."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.line.write(bytes((ASH_CANCEL,)) + ash_frame(ASH_RST))
+            until = min(deadline, time.monotonic() + ASH_RESET_WAIT)
+            while (frame := self._frame(until)) is not None:
+                if frame[0] == ASH_RSTACK:
+                    self.ours = self.theirs = 0
+                    self._frames.clear()
+                    return True
+        return False
+
+    def exchange(self, data: bytes, match, timeout: float = 8.0, last: bool = False) -> bytes:
+        """data in a DATA frame; returns the data of the stick's DATA frame that match(data) accepts. last: the stick
+        starts anew right after its answer – it is not acknowledged and nothing goes again, as the stick's bootloader
+        would take it for input."""
+        control, payload = self.ours << 4 | self.theirs, ash_mask(data)
+        self.ours = (self.ours + 1) % 8
+        self.line.write(ash_frame(control, payload))
+        deadline = time.monotonic() + timeout
+        resend = deadline if last else time.monotonic() + ASH_RESEND
+        while True:
+            frame = self._frame(min(deadline, resend))
+            if frame is None:
+                if time.monotonic() >= deadline:
+                    raise InstallError("Der Zigbee-Stick antwortet nicht.")
+                self.line.write(ash_frame(control | 0x08, payload))   # again, marked as sent again
+                resend = time.monotonic() + ASH_RESEND
+                continue
+            kind = frame[0]
+            if kind & 0x80 == 0:   # DATA
+                fresh = kind >> 4 & 7 == self.theirs
+                if fresh:
+                    self.theirs = (self.theirs + 1) % 8
+                answer = ash_mask(frame[1:])
+                if fresh and last and match(answer):
+                    return answer
+                self.line.write(ash_frame(0x80 | self.theirs))   # ACK – again for one that came twice
+                if fresh and match(answer):
+                    return answer
+            elif kind & 0xE0 == 0xA0 and not last:   # NAK: our frame got lost
+                self.line.write(ash_frame(control | 0x08, payload))
+                resend = time.monotonic() + ASH_RESEND
+            elif kind == ASH_RSTACK:
+                raise InstallError("Der Zigbee-Stick hat sich zwischendurch neu gestartet.")
+            elif kind == ASH_ERROR:
+                raise InstallError(f"Der Zigbee-Stick meldet einen Fehler (ASH {frame[2:3].hex() or '?'}).")
+
+
+class Ezsp:
+    """The two EZSP commands needed here (UG100): the first „version“ after a reset in the old frame format, everything
+    after it in the stick's own – from EZSP 8 on with two bytes of frame control and two of frame ID."""
+
+    def __init__(self, link: AshLink):
+        self.link, self.seq, self.protocol = link, 0, None
+
+    def call(self, frame_id: int, params: bytes = b"", **options) -> bytes:
+        seq, self.seq = self.seq, (self.seq + 1) & 0xFF
+        legacy = self.protocol is None or self.protocol < 8
+        head = bytes((seq, 0x00, frame_id)) if legacy else bytes((seq, 0x00, 0x01)) + frame_id.to_bytes(2, "little")
+
+        def answer(data: bytes) -> bool:   # the answer to this command – not a message the stick sends by itself
+            return len(data) >= len(head) and data[0] == seq and bool(data[1] & 0x80) and (
+                data[2] == frame_id if legacy else int.from_bytes(data[3:5], "little") == frame_id)
+
+        return self.link.exchange(head + params, answer, **options)[len(head):]
+
+    def version(self) -> str:
+        """The first command after a reset; returns the stick's firmware, e.g. "7.4.5.0"."""
+        answer = self.call(EZSP_VERSION, bytes((EZSP_PROTOCOL,)))
+        if len(answer) >= 4 and answer[0] != EZSP_PROTOCOL and answer[0] >= 8:
+            self.protocol = answer[0]   # its own protocol, said again in its own format
+            answer = self.call(EZSP_VERSION, bytes((self.protocol,)))
+        if len(answer) < 4:
+            raise InstallError("Der Zigbee-Stick antwortet unverständlich.")
+        self.protocol = answer[0]
+        stack = int.from_bytes(answer[2:4], "little")
+        return ".".join(str(stack >> shift & 0xF) for shift in (12, 8, 4, 0))
+
+    def launch_bootloader(self) -> int | None:
+        """The stick starts its bootloader: it answers first, then starts anew as the bootloader. Returns its status
+        (0: it does) – None without an answer: it may have started anyway, the menu will tell."""
+        try:   # 1: STANDALONE_BOOTLOADER_NORMAL_MODE
+            answer = self.call(EZSP_LAUNCH_BOOTLOADER, bytes((1,)), timeout=3.0, last=True)
+        except InstallError:
+            return None
+        return int.from_bytes(answer[:4], "little") if answer else None   # one byte, from EZSP 14 on four
+
+
+class Bootloader:
+    """The stick's Gecko bootloader on the serial line: a menu – 1. upload gbl, 2. run, 3. ebl info – and XMODEM-CRC."""
+
+    VERSION = re.compile(rb"Bootloader v([0-9][0-9A-Za-z.]{0,20})")
+
+    def __init__(self, line: SerialLine):
+        self.line = line
+        self._got = bytearray()   # what came and is not used up yet
+        self._seen = b""          # what came up to the last text waited for
+
+    def _text(self, *wanted: bytes, timeout: float) -> bytes | None:
+        """Wait for one of the texts; returns it – what came up to it is used up. None after timeout seconds."""
+        deadline = time.monotonic() + timeout
+        while True:
+            for text in wanted:
+                if (at := self._got.find(text)) >= 0:
+                    self._seen = bytes(self._got[:at + len(text)])
+                    del self._got[:at + len(text)]
+                    return text
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            self._got += self.line.read(left)
+            del self._got[:-8000]
+
+    def menu(self, timeout: float) -> str | None:
+        """Ask for the menu until „BL >“ comes – a new line shows it, „3“ (ebl info) too. Returns the bootloader's
+        version ("?" if it gives none), None if it does not show."""
+        deadline, asked = time.monotonic() + timeout, 0
+        while (left := deadline - time.monotonic()) > 0:
+            self.line.write(b"\r\n" if asked % 2 == 0 else b"3")
+            asked += 1
+            if self._text(b"BL >", timeout=min(left, 1.5)):
+                found = self.VERSION.search(self._seen)
+                self.line.quiet()   # the menu once more for the second character
+                self._got.clear()
+                return found.group(1).decode() if found else "?"
+        return None
+
+    def upload(self, image: bytes, progress) -> None:
+        """„1“ and the file by XMODEM-CRC; progress(percent) now and then. Raises if the bootloader does not take it."""
+        self._got.clear()
+        self.line.write(b"1")
+        if not (self._text(b"begin upload", timeout=10) and self._text(b"C", timeout=10)):   # „C“: send, with CRC
+            raise InstallError("Der Flash-Modus des Sticks nimmt keine Datei an.")
+        self._got.clear()
+        self._seen = b""
+        padded = image + b"\xff" * (-len(image) % XMODEM_BLOCK)
+        count, shown = len(padded) // XMODEM_BLOCK, 0
+        for index in range(count):
+            block, number = padded[index * XMODEM_BLOCK:(index + 1) * XMODEM_BLOCK], (index + 1) & 0xFF
+            self._packet(bytes((XMODEM_SOH, number, 0xFF - number)) + block + binascii.crc_hqx(block, 0).to_bytes(2, "big"))
+            if (percent := (index + 1) * 100 // count) >= shown + 5:
+                shown = percent
+                progress(percent)
+        self._packet(bytes((XMODEM_EOT,)))
+        done = self._text(b"upload complete", b"upload aborted", timeout=30)
+        if done != b"upload complete":
+            raise InstallError("Der Stick hat die Datei nicht angenommen." if done else
+                               "Der Stick hat das Aufspielen nicht bestätigt.")
+        self._text(b"BL >", timeout=5)   # its menu again
+
+    def _packet(self, packet: bytes) -> None:
+        """One XMODEM packet until the bootloader takes it (ACK); NAK or no answer: again, up to 10 times."""
+        for _ in range(10):
+            self.line.write(packet)
+            answer = self._answer(time.monotonic() + 5.0)
+            if answer == XMODEM_ACK:
+                return
+            if answer == XMODEM_CAN or b"upload aborted" in self._seen:
+                raise InstallError("Der Stick hat das Aufspielen abgebrochen.")
+        raise InstallError("Der Stick nimmt die Datei nicht an (zu viele Fehler auf der Leitung).")
+
+    def _answer(self, deadline: float) -> int | None:
+        """The bootloader's answer to a packet: ACK, NAK or CAN. A „C“ (it still asks for the first block) and text
+        are skipped – the text is kept in _seen. None if no answer came."""
+        while True:
+            while self._got:
+                byte = self._got.pop(0)
+                if byte in (XMODEM_ACK, XMODEM_NAK, XMODEM_CAN):
+                    return byte
+                self._seen = (self._seen + bytes((byte,)))[-200:]
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            self._got += self.line.read(left)
+
+    def run(self) -> None:
+        self.line.write(b"2")
+
+
+def stick_back(line: SerialLine, boot: Bootloader) -> str:
+    """After an upload that did not work: „2“ (run). If the bootloader refused the file before it wrote anything, the
+    firmware that was on the stick starts and answers again – else the bootloader stays. Returns what to tell."""
+    boot.run()
+    time.sleep(1.0)
+    line.quiet()
+    if AshLink(line).reset(STICK_WAIT["reset"]):
+        say("• Der Stick läuft wieder mit seiner bisherigen Firmware")
+        return "Er läuft mit seiner bisherigen Firmware weiter."
+    return ("Er wartet jetzt in seinem Flash-Modus, so startet Zigbee2MQTT nicht. Bitte noch einmal „Stick-Firmware "
+            "aufspielen“ drücken.")
+
+
+def stick_flash(device: Path, image: bytes, wanted: str, phase) -> tuple[str | None, str]:
+    """Play the firmware image into the stick at device. Returns (its firmware before – None if it waited in its
+    bootloader –, its firmware now). The stick's answers lead every step; InstallError says which one did not come."""
+    line = SerialLine(device)
+    try:
+        boot, ezsp, before = Bootloader(line), Ezsp(AshLink(line)), None
+        phase("firmware-enter")
+        if ezsp.link.reset(STICK_WAIT["reset"]):
+            before = ezsp.version()
+            say(f"• Auf dem Stick: EmberZNet {before} (EZSP {ezsp.protocol})")
+            if firmware_parts(before) >= firmware_parts(wanted):
+                return before, before
+            status = ezsp.launch_bootloader()
+            if status not in (0, None):
+                raise InstallError(f"Der Zigbee-Stick wollte seinen Flash-Modus nicht öffnen (Status {status}).")
+            time.sleep(0.5)   # it answers first, then starts anew – as its bootloader
+            line.quiet()
+            version = boot.menu(STICK_WAIT["menu"])
+            if version is None:
+                raise InstallError("Der Zigbee-Stick hat seinen Flash-Modus nicht geöffnet. Bitte den Stick einmal ab- "
+                                   "und wieder anstecken – er startet dann mit der alten Firmware – und es noch einmal "
+                                   "versuchen.")
+        else:
+            version = boot.menu(STICK_WAIT["boot"])
+            if version is None:
+                raise InstallError("Der Zigbee-Stick antwortet nicht. Bitte ihn einmal ab- und wieder anstecken und es "
+                                   "dann noch einmal versuchen.")
+            say("• Der Stick wartet schon in seinem Bootloader – ein früherer Versuch kam nicht ans Ende")
+        say(f"• Gecko Bootloader v{version}: spiele die Firmware auf")
+        for attempt in (1, 2):   # a second time from the start – the bootloader shows its menu again
+            phase("firmware-write", 0)
+            try:
+                boot.upload(image, lambda percent: phase("firmware-write", percent))
+                break
+            except InstallError as exc:
+                if attempt == 2 or boot.menu(STICK_WAIT["boot"]) is None:
+                    raise InstallError(f"{exc} {stick_back(line, boot)}") from None
+                say(f"• {exc} Noch ein Versuch.")
+        phase("firmware-check")
+        boot.run()
+        time.sleep(1.0)
+        line.quiet()
+        ezsp = Ezsp(AshLink(line))
+        if not ezsp.link.reset(STICK_WAIT["again"]):
+            raise InstallError("Die neue Firmware meldet sich nicht – der Stick wartet in seinem Flash-Modus. Bitte noch "
+                               "einmal „Stick-Firmware aufspielen“ drücken.")
+        after = ezsp.version()
+        say(f"• Der Stick hat jetzt EmberZNet {after} (EZSP {ezsp.protocol})")
+        return before, after
+    finally:
+        line.close()
+
+
+def zigbee_firmware(system: System, root: Path, status: dict, report) -> str:
+    """„Stick-Firmware aufspielen“: the firmware for Zigbee2MQTT's stick – loaded and checked before anything stops –,
+    played in while Zigbee2MQTT is stopped. Zigbee2MQTT starts again afterwards if it is meant to run, also when it did
+    not work: with the old firmware it goes on as before."""
+    if not (root / ZIGBEE_SERVICE_UNIT.lstrip("/")).exists():
+        raise InstallError("Zigbee2MQTT ist noch nicht eingerichtet.")
+    port = zigbee2mqtt_unit_port(root)
+    offer = stick_offer(port)
+    if offer is None:
+        raise InstallError("Für diesen Zigbee-Stick hat HoLiTherm keine Firmware.")
+    if port not in [item["id"] for item in serial_ports(root)]:
+        raise InstallError("Der Zigbee-Stick steckt nicht (mehr) am Pi.")
+
+    def phase(name: str, progress: int | None = None) -> None:
+        status.update(phase=name, step=FIRMWARE_STEPS.index(name) + 1, steps=len(FIRMWARE_STEPS), progress=progress)
+        report()
+
+    phase("firmware-load")
+    tmp = Path(tempfile.mkdtemp(prefix=".download-", dir=root / ZIGBEE_DIR.lstrip("/")))
+    try:
+        path = tmp / "firmware.gbl"
+        fetch_file(offer["url"], path, lambda percent: phase("firmware-load", percent), limit=FIRMWARE_LIMIT)
+        check_digest(path, "sha256", offer["sha256"], offer["url"])
+        image = path.read_bytes()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    say(f"• Firmware {offer['version']} für den {offer['model']} geladen und geprüft")
+    phase("firmware-stop")
+    meant = system.ok("systemctl", "is-enabled", "--quiet", ZIGBEE_SERVICE)   # not stopped with „Anhalten“
+    system.run("systemctl", "stop", ZIGBEE_SERVICE, check=False)
+    try:
+        before, after = stick_flash(root / "dev/serial/by-id" / port, image, offer["version"], phase)
+    finally:
+        if meant:
+            phase("firmware-start")
+            system.run("systemctl", "reset-failed", ZIGBEE_SERVICE, check=False)
+            system.run("systemctl", "start", ZIGBEE_SERVICE, check=False)
+            say("• Zigbee2MQTT startet wieder")
+    again = " Zigbee2MQTT startet wieder." if meant else ""
+    if before == after:
+        return f"Der Zigbee-Stick hat die Firmware {firmware_text(after)} schon – es war nichts zu tun.{again}"
+    if firmware_parts(after)[:3] != firmware_parts(offer["version"])[:3]:
+        raise InstallError(f"Der Zigbee-Stick meldet danach die Firmware {firmware_text(after)} statt "
+                           f"{offer['version']}.")
+    was = f" (vorher {firmware_text(before)})" if before else ""
+    return f"Der Zigbee-Stick hat jetzt die Firmware {firmware_text(after)}{was}.{again}"
+
+
 def zigbee_from_app(args: argparse.Namespace, system: System) -> None:
     """Run by holitherm-zigbee.service when the app has placed a request. Progress and result go to
     zigbee-status.json – at the end always with the state of the programs."""
@@ -2798,6 +3284,8 @@ def zigbee_from_app(args: argparse.Namespace, system: System) -> None:
                         status["message"] = zigbee_setup(system, root, request)
                     elif action == "restart":
                         status["message"] = zigbee_restart(system, root)
+                    elif action == "firmware":
+                        status["message"] = zigbee_firmware(system, root, status, report)
                     else:
                         status["message"] = zigbee_switch(system, root, action == "start")
                 say(f"✓ {status['message']}")

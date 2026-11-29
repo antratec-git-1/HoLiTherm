@@ -2,9 +2,10 @@
 
 Beim Installieren legt install.py die Anmeldung der App bei Mosquitto in zigbee-mqtt.json ab (im Datenordner, nur für
 die App lesbar). Damit verbindet sich die App mit Mosquitto (nur auf diesem Pi) und liest, was Zigbee2MQTT meldet: ob
-es läuft (bridge/state), Version und Funkkanal (bridge/info), die angelernten Geräte (bridge/devices), was gerade
-passiert (bridge/event) und die Werte jedes Geräts (zigbee2mqtt/<IEEE-Adresse>). „Geräte suchen“ öffnet das Netz
-für 3 Minuten (bridge/request/permit_join), „Entfernen“ meldet ein Gerät ab (bridge/request/device/remove).
+es läuft (bridge/state), Version, Funkkanal und die Firmware des Sticks (bridge/info), die angelernten Geräte
+(bridge/devices), was gerade passiert (bridge/event) und die Werte jedes Geräts (zigbee2mqtt/<IEEE-Adresse>). „Geräte
+suchen“ öffnet das Netz für 3 Minuten (bridge/request/permit_join), „Entfernen“ meldet ein Gerät ab
+(bridge/request/device/remove).
 
 Von jedem Thermostat hält die App alle Werte, die sie braucht (THERMOSTAT_KEYS), von jeder Steckdose mit Strommessung
 die ihren (PLUG_KEYS) – und wann sich das Gerät zuletzt gemeldet hat. Befehle an ein Gerät gehen als
@@ -498,11 +499,17 @@ class ZigbeeNet:
             return
         network = data.get("network") if isinstance(data.get("network"), dict) else {}
         coordinator = data.get("coordinator") if isinstance(data.get("coordinator"), dict) else {}
+        meta = coordinator.get("meta") if isinstance(coordinator.get("meta"), dict) else {}
+        firmware = _text(meta.get("revision"), 40)   # the stick's, e.g. "7.4.5 [GA]" (EmberZNet) – else from its parts
+        if not firmware and all(isinstance(meta.get(k), int) and not isinstance(meta.get(k), bool)
+                                for k in ("major", "minor", "patch")):
+            firmware = f"{meta['major']}.{meta['minor']}.{meta['patch']}"
         end = _number(data.get("permit_join_end"), 0, 1e15)
         with self._lock:
             self._info = {"version": _text(data.get("version"), 40),
                           "channel": _number(network.get("channel"), 11, 26),
                           "coordinator": _text(coordinator.get("type"), 40),
+                          "firmware": firmware,
                           "restart_required": data.get("restart_required") is True}
             if data.get("permit_join") is True:
                 self._permit_end = end / 1000 if end else self._permit_end or time.time() + self.search_time

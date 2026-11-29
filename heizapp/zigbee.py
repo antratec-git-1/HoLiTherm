@@ -3,10 +3,10 @@
 Die Thermostate funken mit Zigbee. Dafür braucht der Pi drei Programme: Zigbee2MQTT (spricht über den USB-Stick mit
 den Thermostaten), Mosquitto (reicht die Nachrichten zwischen Zigbee2MQTT und dieser App weiter) und Node.js (darauf
 läuft Zigbee2MQTT). Die App darf am System nichts ändern. Sie legt nur zigbee-request.json in ihren Datenordner, darin
-steht eine Aktion (status, install, remove, setup, start, stop) – bei „setup“ dazu der Funkkanal und der Stick –, und
-holitherm-zigbee.path startet daraufhin als root „install.py --zigbee“. Welche Versionen das lädt, steht fest in
-install.py; jede Datei wird nach dem Laden geprüft. Fortschritt und Ergebnis schreibt es nach zigbee-status.json, am
-Ende immer mit dem Stand der Programme und des Dienstes von Zigbee2MQTT.
+steht eine Aktion (status, install, remove, setup, start, stop, restart, firmware) – bei „setup“ dazu der Funkkanal und
+der Stick –, und holitherm-zigbee.path startet daraufhin als root „install.py --zigbee“. Welche Versionen das lädt,
+steht fest in install.py; jede Datei wird nach dem Laden geprüft. Fortschritt und Ergebnis schreibt es nach
+zigbee-status.json, am Ende immer mit dem Stand der Programme und des Dienstes von Zigbee2MQTT.
 
 Läuft Zigbee2MQTT, redet die App über Mosquitto direkt mit ihm (heizapp.zigbee_net): Geräte suchen und entfernen.
 
@@ -16,6 +16,12 @@ tut das auch von selbst, wenn der Stick in einer Stunde viele Nachrichten als ve
 das nur einmal in der Stunde. Darum fragt die App ab 0.5.2 jede neu angelernte Lampe und Steckdose gleich nach der
 Suche einmal nach ihrem Zustand; antwortet sie zweimal nicht, startet Zigbee2MQTT sofort von selbst neu, und die App
 fragt danach noch einmal.
+
+„Stick-Firmware aufspielen“ (Aktion firmware, ab 0.5.3) bringt die Firmware des Zigbee-Sticks auf den Stand, den
+install.py für diesen Stick kennt (bisher nur den SONOFF Dongle Plus MG24): Der root-Dienst lädt sie und prüft sie, hält
+Zigbee2MQTT an, spielt sie über die serielle Leitung des Sticks auf und startet Zigbee2MQTT wieder – zwei bis drei
+Minuten, die Seite verfolgt das wie eine Installation. Die Firmware, die der Stick hat, nennt Zigbee2MQTT (bridge/info,
+heizapp.zigbee_net); die Seite vergleicht sie mit der, die install.py hat. Die angelernten Geräte bleiben im Netz.
 
 Den Reiter gibt es nur, wenn HoLiTherm mit install.py eingerichtet ist: dessen systemd-Unit setzt
 HEIZAPP_ZIGBEE_DIR.
@@ -38,10 +44,12 @@ from .zigbee_net import IEEE, ZigbeeNet
 log = logging.getLogger(__name__)
 REQUEST, STATUS = "zigbee-request.json", "zigbee-status.json"
 PARTS = ("node", "pnpm", "zigbee2mqtt")
-PHASES = ("check", "mosquitto", "node", "pnpm", "zigbee2mqtt", "dependencies", "build", "finish", "remove")
+PHASES = ("check", "mosquitto", "node", "pnpm", "zigbee2mqtt", "dependencies", "build", "finish", "remove",
+          "firmware-load", "firmware-stop", "firmware-enter", "firmware-write", "firmware-check", "firmware-start")
 PICKUP = 15.0              # seconds: by then the root service has taken the request (it starts within a second)
 ANSWER = 90.0              # seconds for „status“
-TIMES = {"install": 65 * 60.0, "remove": 10 * 60.0}   # systemd stops the root service after 60 minutes
+TIMES = {"install": 65 * 60.0, "remove": 10 * 60.0,   # systemd stops the root service after 60 minutes …
+         "firmware": 20 * 60.0}                        # … the stick's firmware takes two to three
 RESTART_WAIT = 120.0       # seconds Zigbee2MQTT has after „Zigbee neu starten“ to be back (it sets the stick back first)
 RESTART_GAP = 5 * 60.0     # seconds between two restarts asked for at the page – anyone there may ask, without PIN
 AUTO_GAP = 6 * 3600.0      # seconds at least between two restarts the app does by itself
@@ -59,10 +67,19 @@ BUSY = {"install": "Die Zigbee-Programme werden gerade installiert – das dauer
         "setup": "Zigbee wird gerade eingerichtet – einen Moment bitte.",
         "start": "Zigbee2MQTT wird gerade gestartet – einen Moment bitte.",
         "stop": "Zigbee2MQTT wird gerade angehalten – einen Moment bitte.",
-        "restart": "Zigbee startet gerade neu – einen Moment bitte."}
+        "restart": "Zigbee startet gerade neu – einen Moment bitte.",
+        "firmware": "Die Firmware des Zigbee-Sticks wird gerade aufgespielt – das dauert zwei bis drei Minuten. Bitte "
+                    "den Stick so lange nicht abziehen."}
 FAILED = {"status": "Das Nachsehen hat nicht geklappt.", "setup": "Das Einrichten hat nicht geklappt.",
           "start": "Das Starten hat nicht geklappt.", "stop": "Das Anhalten hat nicht geklappt.",
           "restart": "Der Neustart hat nicht geklappt."}
+WHAT = {"install": "Installation", "remove": "Entfernen", "firmware": "Stick-Firmware"}   # the jobs, for the log
+INTERRUPTED = {   # a job that was still running when the Pi started anew (or the power was gone)
+    "install": "Die Installation wurde unterbrochen (Neustart oder Strom weg?). Bitte noch einmal „Installieren“ "
+               "drücken.",
+    "remove": "Das Entfernen wurde unterbrochen. Bitte noch einmal „Entfernen“ drücken.",
+    "firmware": "Das Aufspielen der Stick-Firmware wurde unterbrochen (Neustart oder Strom weg?). Bitte noch einmal "
+                "„Stick-Firmware aufspielen“ drücken."}
 VERSION = re.compile(r"[0-9][0-9A-Za-z.+~:-]{0,40}")
 PORT = re.compile(r"[\w.:+-]{1,200}")
 # the stick's name under /dev/serial/by-id, e.g. usb-SONOFF_SONOFF_Dongle_Plus_MG24_…-if00-port0
@@ -119,6 +136,7 @@ def _programs(value) -> dict | None:
     want = {part: _version(wanted.get(part)) for part in PARTS}
     complete = value.get("complete") is True and all(have.values())
     mosquitto, service, network = obj(value.get("mosquitto")), obj(value.get("service")), obj(value.get("network"))
+    stick = obj(value.get("stick_firmware"))   # the firmware install.py has for Zigbee2MQTT's stick (from 0.5.3)
     port = network.get("port")
     ports = []
     for item in value.get("ports") if isinstance(value.get("ports"), list) else []:
@@ -138,7 +156,9 @@ def _programs(value) -> dict | None:
                         "channel": _number(network.get("channel"), 11, 26),
                         "port": port if isinstance(port, str) and PORT.fullmatch(port) else None,
                         "devices": _number(network.get("devices"), 0, 1 << 20) or 0},
-            "ports": ports[:8]}
+            "ports": ports[:8],
+            "stick_firmware": {"model": _text(stick.get("model"), 80), "version": _version(stick.get("version"))}
+            if _version(stick.get("version")) else None}
 
 
 class Zigbee:
@@ -241,6 +261,10 @@ class Zigbee:
         if not self._restart_lock.acquire(blocking=False):
             raise ActionError(BUSY["restart"], 409)
         try:
+            with self._lock:
+                doing = self._doing if self._doing != "status" else None
+            if doing:   # an installation, or the stick gets its firmware: Zigbee2MQTT is not to be touched now
+                raise ActionError(BUSY[doing], 409)
             problem = self.net.problem()
             if problem:
                 raise ActionError(f"{problem} Bitte unter Einrichtung › Verbindungen › Zigbee nachsehen.", 409)
@@ -423,6 +447,15 @@ class Zigbee:
     def remove(self) -> dict:
         return self._start("remove")
 
+    def firmware(self) -> dict:
+        """„Stick-Firmware aufspielen“ (Einrichtung › Verbindungen › Zigbee): the root service loads the firmware
+        install.py has for the stick, stops Zigbee2MQTT, plays it in and starts Zigbee2MQTT again. Answers at once, the
+        page follows the job. Not while devices are searched or one gets a firmware itself – that would break off."""
+        busy = self.net.busy()
+        if busy:
+            raise ActionError(f"{busy} Die Stick-Firmware bitte erst danach aufspielen.", 409)
+        return self._start("firmware")
+
     def _start(self, action: str) -> dict:
         self._require()
         with self._lock:
@@ -431,7 +464,7 @@ class Zigbee:
         rid = self._begin(action, job={"action": action, "state": "waiting", "phase": None, "step": None,
                                        "steps": None, "progress": None, "message": None, "details": None,
                                        "started": _now(), "finished": None})
-        log.info("Zigbee: %s angestoßen", "Installation" if action == "install" else "Entfernen")
+        log.info("Zigbee: %s angestoßen", WHAT[action])
         threading.Thread(target=self._follow, args=(rid, self.times[action]), name=f"zigbee-{action}", daemon=True).start()
         return {"zigbee": self.view()}
 
@@ -479,7 +512,8 @@ class Zigbee:
                 self._release(rid)
 
     def _follow(self, rid: str, limit: float) -> None:
-        """Background thread of an installation or removal: records how it ends, also when nobody picks it up."""
+        """Background thread of an installation, removal or stick firmware: records how it ends, also when nobody
+        picks it up."""
         message = None
         try:
             self._wait(rid, limit)   # _absorb() records the result in the job and frees the way
@@ -492,8 +526,7 @@ class Zigbee:
             job = self._job
             if message and job and job["id"] == rid and job["state"] in ("waiting", "running"):
                 job.update(state="failed", phase=None, progress=None, message=message, finished=_now())
-                log.warning("Zigbee: %s hat nicht geklappt – %s", "Installation" if job["action"] == "install"
-                            else "Entfernen", message)
+                log.warning("Zigbee: %s hat nicht geklappt – %s", WHAT[job["action"]], message)
             self._release(rid)
 
     def _wait(self, rid: str, limit: float) -> dict:
@@ -575,14 +608,12 @@ class Zigbee:
         self._job = {"id": rid, "action": action, "state": "waiting", "phase": None, "step": None, "steps": None,
                      "progress": None, "message": None, "details": None, "started": started, "finished": None}
         if state == "running" and _interrupted(started, self.times[action]):   # power cut or restart of the Pi
-            self._job.update(state="failed", finished=_text(status.get("at"), 40), message=(
-                "Die Installation wurde unterbrochen (Neustart oder Strom weg?). Bitte noch einmal „Installieren“ drücken."
-                if action == "install" else "Das Entfernen wurde unterbrochen. Bitte noch einmal „Entfernen“ drücken."))
+            self._job.update(state="failed", finished=_text(status.get("at"), 40), message=INTERRUPTED[action])
             return
         if state == "running":
             self._doing, self._owner, self._adopted = action, rid, True
         self._absorb(status, quiet=True)   # fills in the progress – or how it ended, with its message
-        log.info("Zigbee: zuletzt %s – %s%s", "Installation" if action == "install" else "Entfernen",
+        log.info("Zigbee: zuletzt %s – %s%s", WHAT[action],
                  {"running": "läuft noch", "done": "fertig", "failed": "fehlgeschlagen"}[state],
                  f" ({_text(status.get('message'), 300)})" if state != "running" and status.get("message") else "")
 
@@ -608,7 +639,7 @@ class Zigbee:
                            details=_text(status.get("details"), 4000),
                            finished=_text(status.get("finished"), 40) or at or _now())
                 if not quiet:
-                    what = "Installation" if job["action"] == "install" else "Entfernen"
+                    what = WHAT[job["action"]]
                     if state == "done":
                         log.info("Zigbee: %s fertig – %s", what, job["message"] or "ohne Meldung")
                     else:

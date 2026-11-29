@@ -538,6 +538,7 @@ class FakeZ2M:
     def __init__(self, broker: FakeBroker, channel: int = 25, join_after: float | None = 2.0, interview: float = 1.0):
         self.broker, self.channel, self.join_after, self.interview = broker, channel, join_after, interview
         self.version = "2.14.3"
+        self.firmware = "7.4.5 [GA]"         # the stick's, as Zigbee2MQTT names it (bridge/info)
         self.devices: list[dict] = []
         self.online = False
         self.permit_end: float | None = None
@@ -604,7 +605,7 @@ class FakeZ2M:
         with self.lock:
             end = self.permit_end if self.permit_end and self.permit_end > time.time() else None
             info = {"version": self.version, "commit": "3c841fdf", "coordinator": {
-                        "ieee_address": "0x00124b0000000001", "type": "EmberZNet", "meta": {"revision": "8.0.2"}},
+                        "ieee_address": "0x00124b0000000001", "type": "EmberZNet", "meta": {"revision": self.firmware}},
                     "network": {"pan_id": 0x2B47, "extended_pan_id": "0x1122334455667788", "channel": self.channel},
                     "log_level": "info", "permit_join": end is not None,
                     "permit_join_end": int(end * 1000) if end else None, "restart_required": False,
