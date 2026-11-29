@@ -5760,7 +5760,7 @@ function zigbeeRestartButton() {   // „Neu starten“ in Verbindungen › Zigb
 function zigbeeRestartedText(r) {   // the last „Zigbee neu starten“ – by hand or by itself
   const when = `${fmtTime(r.at)} Uhr`;
   if (!r.ok) return `${when} – ${r.message}`;
-  return r.auto ? `${when}, von selbst: Der Zigbee-Stick hatte viele Nachrichten verworfen.` : `${when}, von Hand.`;
+  return r.auto ? `${when}, von selbst: ${r.why || "Der Zigbee-Stick hatte viele Nachrichten verworfen."}` : `${when}, von Hand.`;
 }
 
 function zigbeeSignal(q) { return q == null ? "" : q >= 100 ? "Funk gut" : q >= 40 ? "Funk mittel" : "Funk schwach"; }

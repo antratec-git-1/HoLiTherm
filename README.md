@@ -619,6 +619,24 @@ Thermostat.
   Geräte gesucht werden oder eine Firmware eingespielt wird (dann in der nächsten Stunde, wenn es anhält). Das steht
   im Protokoll und unter *Verbindungen › Zigbee* („Zuletzt neu gestartet“). Nur simuliert geprüft – das Zählen mit
   den echten Zahlen vom 29.11.2026.
+- **Neues Gerät antwortet nicht** (ab 0.5.2): Die Zähler kommen nur einmal in der Stunde – darum fragt die App jede
+  neu angelernte Lampe und Steckdose nach ihrem Zustand, sobald die Suche vorbei ist (und 10 Sekunden nach dem letzten
+  Anlernen). Antwortet sie zweimal nicht (je 15 Sekunden), startet Zigbee2MQTT sofort von selbst neu – höchstens alle
+  5 Minuten –, danach fragt die App noch einmal. Antwortet das Gerät dann immer noch nicht, steht im Protokoll: einmal
+  Strom aus und wieder an, sonst neu anlernen. Unter *Verbindungen › Zigbee* steht dann „von selbst: Ein neues Gerät
+  hat nicht geantwortet.“ Thermostate, Fühler, Schalter und Bewegungsmelder fragt die App so nicht – sie schlafen, eine
+  Frage würde nichts sagen.
+- **Nach einem Neustart** (ab 0.5.2): Am 29.11.2026 meldete sich das Thermostat nach dem Neustart von Zigbee2MQTT gut
+  zwei Stunden lang nicht mehr (sonst mindestens alle 30 Minuten), bis jemand seine Taste drückte – die Fragen der App
+  kamen nicht bei ihm an. Darum achtet die App nach jedem Neustart von Zigbee2MQTT (von Hand, von selbst, nach einem
+  Stromausfall) 70 Minuten lang darauf, dass sich jedes Thermostat, jeder Zigbee-Raumfühler und jeder Bewegungsmelder
+  wieder meldet, der sich in den 70 Minuten davor gemeldet hatte. Fehlt eins, steht auf der Startseite zum Beispiel:
+  „Das Thermostat „Bad“ meldet sich seit dem Zigbee-Neustart um 08:15 nicht mehr – bitte einmal die mittlere Taste
+  am Thermostat drücken.“ (beim Raumfühler und Bewegungsmelder: „bitte kurz die Taste … drücken“). Der Hinweis geht,
+  sobald sich das Gerät meldet, oder mit „OK“. Lampen und Steckdosen hängen am Strom und finden von selbst zurück,
+  Schalter melden sich nur, wenn man sie drückt – auf sie achtet die App dabei nicht. 70 Minuten, weil sich Fühler und
+  Bewegungsmelder höchstens stündlich von selbst melden. Nach einem Neustart der App (etwa einem Update) gibt es den
+  Hinweis nicht mehr. Nur simuliert geprüft (`tests/test_aftercare.py`).
 - **Startet nicht:** Die Seite sagt es und zeigt die letzten Meldungen von Zigbee2MQTT (Passwörter und Schlüssel
   darin versteckt), daneben „Neu starten“. Meldungen: `journalctl -u holitherm-zigbee2mqtt`.
 
@@ -1208,7 +1226,12 @@ echter Melder sich verhält, prüfen die Tests nicht. Die Zigbee-Raumfühler pr�
 die `tests/fake_mqtt.py` wie einen SONOFF SNZB-02P und einen Aqara-Fühler nachbaut – Erkennen (ein Melder oder Schalter,
 der auch Temperatur misst, bleibt, was er ist), Messwerte für Raum, Verlauf und Kalibrierung, ein Fühler, der lange
 schweigt und wiederkommt, Batterie-Meldung, Entfernen, ein Fühler, der im Zigbee-Netz fehlt, und „Auf 0,2 °C stellen“ (wach, schlafend
-und ein Aqara, der es nicht kann); wie oft echte Fühler melden, prüfen die Tests nicht.
+und ein Aqara, der es nicht kann); wie oft echte Fühler melden, prüfen die Tests nicht. Was nach dem Anlernen und
+nach einem Neustart von Zigbee2MQTT passiert (ab 0.5.2), prüfen `tests/test_zigbee.py` (eine neue Lampe oder Steckdose,
+deren Antworten der nachgebaute Stick bis zum Neustart verwirft – auch eine, die danach noch schweigt) und
+`tests/test_aftercare.py` (ein Thermostat, das nach dem Neustart schweigt, bis seine Taste gedrückt wird; dazu ein
+Raumfühler, ein Bewegungsmelder, ein zweiter Neustart, „OK“ und ein entferntes Gerät); ob echte Geräte sich so
+verhalten, prüfen die Tests nicht.
 
 ## Ideen für später
 

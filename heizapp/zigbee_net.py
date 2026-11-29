@@ -24,6 +24,9 @@ Zigbee2MQTT beim Anlernen ein (bridge/devices: configured_reportings) – bei SO
 bittet Zigbee2MQTT, den Fühler schon ab 0,2 °C melden zu lassen (bridge/request/device/reporting/configure); das geht
 nur, solange er wach ist (ab 0.5.1).
 
+Nach dem Anlernen sagt die App heizapp.zigbee Bescheid (on_paired); dort fragt sie eine neue Lampe oder Steckdose
+einmal nach ihrem Zustand (answers) – ab 0.5.2.
+
 „Firmware einspielen“ bittet Zigbee2MQTT darum (bridge/request/device/ota_update/update). Zigbee2MQTT antwortet erst,
 wenn das Update vorbei ist – nach 10 bis 100 Minuten. Bis dahin meldet das Gerät alle 30 Sekunden, wie weit es ist
 (update.progress, update.remaining). Es gibt immer nur ein Update zur Zeit, wie Zigbee2MQTT es empfiehlt.
@@ -332,6 +335,7 @@ class ZigbeeNet:
         self.on_counters = None               # on_counters(numbers) – it must not wait (MQTT thread)
         self._online_at = 0.0                 # when Zigbee2MQTT last said „online“ while the app listened (time.time())
         self.on_online = None                 # on_online(): Zigbee2MQTT is back – it started (anew) (MQTT thread)
+        self.on_paired = None                 # on_paired(ieee): its interview just succeeded (MQTT thread – no waiting)
         # ieee -> firmware update: {transaction, started, firmware (before), seen (last progress report), progress,
         # result: None until it is over, then {ok, message, at}}
         self._ota: dict[str, dict] = {}
@@ -565,7 +569,7 @@ class ZigbeeNet:
         ieee = info.get("ieee_address")
         if not (isinstance(ieee, str) and IEEE.fullmatch(ieee)):
             return
-        said = None
+        said, paired = None, False
         with self._lock:
             device = self._devices.get(ieee)
             if kind in ("device_joined", "device_interview") and device is None and len(self._devices) < MAX_DEVICES:
@@ -583,6 +587,7 @@ class ZigbeeNet:
                 if status:
                     device["interview"] = status
                     _definition(info, device)
+                    paired = status == "done"
                     if status != "running":
                         what = " ".join(filter(None, (device["vendor"], device["model"]))) or "unbekanntes Modell"
                         said = (f"Gerät {ieee} angelernt – {what}" if status == "done"
@@ -596,6 +601,8 @@ class ZigbeeNet:
                 said = f"Gerät {ieee} hat das Netz verlassen"
         if said:
             log.info("Zigbee: %s", said)
+        if paired and self.on_paired:
+            self.on_paired(ieee)
 
     def _take_answer(self, data) -> None:
         if not isinstance(data, dict):
@@ -976,6 +983,38 @@ class ZigbeeNet:
                     "battery": _number(values.get("battery"), 0, 100), "signal": _number(values.get("linkquality"), 0, 255),
                     "caps": dict(caps), "step": device.get("climate_step"), "heard": state["heard"] or None,
                     "seq": state["seq"]}
+
+    def device(self, ieee: str) -> dict | None:
+        """The device as Zigbee2MQTT describes it (a copy: model, maker, what it is, interview) – None if it is not
+        (any more) in the network."""
+        with self._lock:
+            device = self._devices.get(ieee)
+            return dict(device) if device else None
+
+    def heard(self) -> dict[str, float]:
+        """ieee -> when each device last said something itself (time.time()). Its last_seen counts: what Zigbee2MQTT
+        sends again after its start, and a retained message, say when the device said it – not now."""
+        with self._lock:
+            return {ieee: state["heard"] for ieee, state in self._states.items() if state["heard"]}
+
+    def answers(self, ieee: str, timeout: float) -> bool | None:
+        """Does a lamp or a plug answer? The app asks it for its state (…/get) and waits for a word from the device
+        itself (its last_seen after the question). None: the question could not go out (no connection, Zigbee2MQTT
+        not running)."""
+        asked = time.time()
+        after = self.send(ieee, {"state": ""}, "get")
+        if after is None:
+            return None
+        deadline = time.monotonic() + timeout
+        with self._news:
+            while True:
+                state = self._states.get(ieee)
+                if state and state["seq"] > after and state["heard"] >= asked - 1:   # last_seen: in whole seconds
+                    return True
+                left = deadline - time.monotonic()
+                if left <= 0 or self._client is None:
+                    return False
+                self._news.wait(min(left, 1.0))
 
     def joined(self, ieee: str) -> float | None:
         """When the device joined the network (time.time()) – since the app runs; a switch that was reset joins anew."""

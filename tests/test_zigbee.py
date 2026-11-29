@@ -1021,7 +1021,7 @@ class ZigbeeApiTest(AppBase):
         service on the simulated Pi."""
         broker = FakeBroker()
         self.addCleanup(broker.close)
-        z2m = FakeZ2M(broker, channel=25)
+        z2m = self.z2m = FakeZ2M(broker, channel=25)
         self.zigbee.net.retry = (0.05,)
         self.zigbee.net.start()
         self.addCleanup(self.zigbee.net.stop)
@@ -1075,6 +1075,7 @@ class ZigbeeApiTest(AppBase):
         self.assertIn("530 Nachrichten als veraltet verworfen", "\n".join(said.output))
         self.assertEqual(turns, [False, True])
         self.assertTrue(self.zigbee.view()["restarted"]["auto"])
+        self.assertEqual(self.zigbee.view()["restarted"]["why"], "Der Zigbee-Stick hatte viele Nachrichten verworfen.")
         with self.assertLogs("heizapp", level="WARNING") as said:   # the next hour again: not again so soon
             counters(400)
             time.sleep(0.2)
@@ -1097,6 +1098,77 @@ class ZigbeeApiTest(AppBase):
         self.until(lambda: self.zigbee.net.problem())
         answer = self.call("POST", "/api/zigbee/restart", expect=409)   # stopped: „Starten“ is the button for that
         self.assertIn("läuft gerade nicht", answer["error"])
+
+    # 0.5.2: a new lamp or plug is asked once after the search – it does not answer: Zigbee2MQTT starts anew at once
+    def paired(self, kind="light", unheard=False, stays=False):
+        """A device joins during a search; unheard: the stick throws away what it says from its interview on (stays:
+        also after a restart)."""
+        broker, turns = self.running_z2m()
+        self.z2m.join_after, self.z2m.interview, self.z2m.join_kind = 0.1, 0.1, kind
+        self.z2m.unheard_new, self.z2m.unheard_stays = unheard, stays
+        self.zigbee.paired_settle, self.zigbee.paired_answer = 0.2, 0.3
+        self.call("POST", "/api/zigbee/search", {"on": True})
+        known = {d["ieee"] for d in self.zigbee.net.view()["devices"]}
+        ieee = self.until(lambda: next((d["ieee"] for d in self.zigbee.net.view()["devices"]
+                                        if d["interview"] == "done" and d["ieee"] not in known), None))
+        return turns, ieee
+
+    def asked(self, ieee):
+        return [c for c in self.z2m.commands if c[0] == ieee and c[1:] == ("get", {"state": ""})]
+
+    def test_a_new_lamp_that_does_not_answer_restarts_zigbee(self):
+        """29.11.2026: a lamp paired anew switched, but none of its answers came – until Zigbee2MQTT started anew."""
+        turns, lamp = self.paired(unheard=True)
+        time.sleep(0.5)
+        self.assertEqual(self.asked(lamp), [])   # not while the search goes on
+        with self.assertLogs("heizapp", level="INFO") as said:
+            self.call("POST", "/api/zigbee/search", {"on": False})
+            self.until(lambda: "antwortet nach dem Neustart" in "\n".join(said.output), seconds=10)
+        self.assertIn(f"Die neue Lampe IKEA L1529 ({lamp}) antwortet nach dem Anlernen nicht – Zigbee2MQTT startet von "
+                      "selbst neu.", "\n".join(said.output))
+        self.assertEqual(turns, [False, True])   # one restart
+        self.assertEqual(len(self.asked(lamp)), 3)   # twice before it, once after
+        restarted = self.zigbee.view()["restarted"]
+        self.assertEqual((restarted["auto"], restarted["ok"], restarted["why"]),
+                         (True, True, "Ein neues Gerät hat nicht geantwortet."))
+
+    def test_a_new_lamp_that_answers_needs_nothing(self):
+        turns, lamp = self.paired()
+        with self.assertLogs("heizapp", level="INFO") as said:
+            self.call("POST", "/api/zigbee/search", {"on": False})
+            self.until(lambda: f"({lamp}) antwortet" in "\n".join(said.output))
+        time.sleep(0.3)
+        self.assertEqual((turns, len(self.asked(lamp))), ([], 1))
+
+    def test_a_new_plug_is_asked_too_a_thermostat_not(self):
+        turns, plug = self.paired("plug", unheard=True)
+        self.call("POST", "/api/zigbee/search", {"on": False})
+        self.until(lambda: turns == [False, True], seconds=10)
+        self.until(lambda: len(self.asked(plug)) == 3)
+        self.z2m.join_kind = "thermostat"   # a thermostat sleeps – a question would tell nothing
+        self.call("POST", "/api/zigbee/search", {"on": True})
+        known = {d["ieee"] for d in self.zigbee.net.view()["devices"]}
+        trv = self.until(lambda: next((d["ieee"] for d in self.zigbee.net.view()["devices"]
+                                       if d["interview"] == "done" and d["ieee"] not in known), None))
+        self.call("POST", "/api/zigbee/search", {"on": False})
+        time.sleep(0.6)
+        self.assertEqual((self.asked(trv), turns), ([], [False, True]))
+
+    def test_still_silent_after_the_restart(self):
+        turns, lamp = self.paired(unheard=True, stays=True)
+        with self.assertLogs("heizapp", level="WARNING") as said:
+            self.call("POST", "/api/zigbee/search", {"on": False})
+            self.until(lambda: "auch nach dem Neustart nicht" in "\n".join(said.output), seconds=10)
+        self.assertIn("einmal Strom aus und wieder an, sonst neu anlernen", "\n".join(said.output))
+        self.assertEqual(turns, [False, True])
+        self.z2m.unheard_new = True   # one more such lamp at once: no second restart within minutes
+        with self.assertLogs("heizapp", level="WARNING") as said:
+            self.call("POST", "/api/zigbee/search", {"on": True})
+            self.until(lambda: len(self.zigbee.net.view()["devices"]) == 2
+                       and self.zigbee.net.view()["devices"][1]["interview"] == "done")
+            self.call("POST", "/api/zigbee/search", {"on": False})
+            self.until(lambda: "kein Neustart (vor kurzem schon neu gestartet)" in "\n".join(said.output))
+        self.assertEqual(turns, [False, True])
 
 
 if __name__ == "__main__":

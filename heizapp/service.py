@@ -74,6 +74,12 @@ LUX_KEEP = 2 * 3600       # seconds such a brightness stays valid
 DETECTOR_ANSWER = 10.0    # seconds a motion sensor has to confirm a setting (it sleeps between its looks for news)
 CLIMATE_SILENT = 2 * 3600   # seconds without a word after which a Zigbee room sensor counts as without connection – it
                             # reports by itself when something changes, else mostly at least hourly
+AFTERCARE = 70 * 60       # seconds: a thermostat, room sensor or motion sensor that spoke within this time before
+                          # Zigbee2MQTT started anew has to speak again within this time after – else it lost the
+                          # network (29.11.2026: the thermostat after the restart, until its button was pressed)
+CARE_HINT = {"thermostat": ("Das Thermostat", "bitte einmal die mittlere Taste am Thermostat drücken"),
+             "climate": ("Der Raumfühler", "bitte kurz die Taste am Fühler drücken"),
+             "detector": ("Der Bewegungsmelder", "bitte kurz die Taste am Bewegungsmelder drücken")}
 CLOCK = re.compile(r"([01]\d|2[0-3]):[0-5]\d")   # a time of day, 22:00
 # what data.json keeps of a plug, a lamp, a switch or a motion sensor, by its IEEE address – forgotten when it leaves
 # the Zigbee network
@@ -266,6 +272,11 @@ class Service:
         self._room_switched: dict[str, float] = {}   # room -> when the app switched its light (monotonic)
         self._group_failed: dict[tuple, tuple[float, int]] = {}   # (group, lamp, add) -> (when it failed last
                                                                     # (monotonic), how often in a row)
+        # after Zigbee2MQTT started anew (_aftercare_check): battery devices to speak again – ieee -> (when it started
+        # anew, time.time(), kind: thermostat | climate | detector) –, and those that did not by AFTERCARE (a notice)
+        self._care_lock = threading.Lock()
+        self._care_pending: dict[str, tuple[float, str]] = {}
+        self._care_lost: dict[str, tuple[float, str]] = {}
         self._motion_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="bewegung")   # motions and looks
         self._motion_ticking = False   # a look waits in the motion thread
         self._motion_pause: dict[str, float] = {}   # room -> until when (time.time()) the automation waits: switched
@@ -332,6 +343,8 @@ class Service:
                 self.poll_all()
                 self._heal()
                 self.poll_sensors()
+                if self.zigbee:
+                    self._aftercare_check()
                 self._record()
                 self._record_energy()
                 now = self.now()
@@ -383,9 +396,81 @@ class Service:
 
     def _zigbee_back(self) -> None:
         """Zigbee2MQTT started (anew) – e.g. after „Zigbee neu starten“ (MQTT thread: nothing here may wait): a lamp
-        that did not get into a switch's group is tried again at the next look (within a minute), not after minutes."""
+        that did not get into a switch's group is tried again at the next look (within a minute), not after minutes.
+        And every thermostat, room sensor and motion sensor that spoke within AFTERCARE seconds before has to speak again
+        within as long (_aftercare_check) – lamps and plugs hang on the power and find their way back by themselves, a
+        switch speaks only when pressed."""
         for key, (_, tries) in list(self._group_failed.items()):
             self._group_failed[key] = (float("-inf"), tries)
+        now, heard = time.time(), self.zigbee.heard()
+        with self._care_lock:
+            for ieee, kind in self._battery_devices().items():
+                said = heard.get(ieee, 0.0)
+                earlier = self._care_pending.get(ieee)
+                if ieee in self._care_lost or (earlier and said <= earlier[0]):
+                    continue   # silent since an earlier restart: that one counts
+                if now - said <= AFTERCARE:
+                    self._care_pending[ieee] = (now, kind)
+            watched = len(self._care_pending)
+        if watched:
+            log.info("Zigbee: Zigbee2MQTT ist neu gestartet – die App achtet %d Min. lang darauf, dass sich %d "
+                     "Batteriegerät(e) wieder melden", AFTERCARE // 60, watched)
+
+    def _battery_devices(self) -> dict[str, str]:
+        """ieee -> thermostat | climate | detector: the paired devices that sleep and speak by themselves."""
+        if self.zigbee is None:
+            return {}
+        return {**{x["ieee"]: "detector" for x in self.zigbee.detectors()},
+                **{x["ieee"]: "climate" for x in self.zigbee.climates()},
+                **{ieee: "thermostat" for ieee in self.zigbee.paired(trv.MODEL)}}
+
+    def _aftercare_check(self) -> None:
+        """After Zigbee2MQTT started anew (_zigbee_back): a battery device that has not spoken again within AFTERCARE
+        seconds lost the network – the start page says which and what to press there; the notice goes when the device
+        speaks again (or on „OK“). Every look of the poller."""
+        with self._care_lock:
+            if not (self._care_pending or self._care_lost):
+                return
+        now, heard, present = time.time(), self.zigbee.heard(), self._battery_devices()
+        back, lost = [], []
+        with self._care_lock:
+            for ieee, (at, kind) in list(self._care_pending.items()):
+                if ieee not in present or heard.get(ieee, 0.0) > at:
+                    del self._care_pending[ieee]
+                elif now - at >= AFTERCARE:
+                    del self._care_pending[ieee]
+                    self._care_lost[ieee] = (at, kind)
+                    lost.append((ieee, at, kind))
+            for ieee, (at, kind) in list(self._care_lost.items()):
+                if ieee not in present:
+                    del self._care_lost[ieee]
+                elif heard.get(ieee, 0.0) > at:
+                    del self._care_lost[ieee]
+                    back.append((ieee, at, kind))
+        if not (back or lost):
+            return
+        data = self.store.snapshot()
+        for ieee, at, kind in lost:
+            log.warning("Zigbee: %s meldet sich seit dem Neustart %s nicht mehr", self._care_name(ieee, kind, data),
+                        self._care_when(at))
+        for ieee, at, kind in back:
+            log.info("Zigbee: %s meldet sich wieder (still seit dem Neustart %s)", self._care_name(ieee, kind, data),
+                     self._care_when(at))
+
+    def _care_name(self, ieee: str, kind: str, data: dict) -> str:   # „Thermostat „Bad““ – for the log
+        return f"{CARE_HINT[kind][0].split()[-1]} „{self._care_title(ieee, kind, data)}“"
+
+    def _care_title(self, ieee: str, kind: str, data: dict) -> str:
+        if kind == "thermostat":
+            return data["heaters"].get(ieee, {}).get("name") or f"Thermostat {ieee[-4:].upper()}"
+        if kind == "climate":
+            return self._sensor_name(ieee, data)
+        return self._detector_name(ieee, data)
+
+    def _care_when(self, at: float) -> str:   # „um 11:49“, „gestern um 22:10“, „am 24.11. um 22:10“
+        words = self._since_text(at).split()
+        return f"um {words[0]}" if len(words) == 1 else (
+            f"gestern um {words[1]}" if words[0] == "gestern" else f"am {words[0]} um {words[1]}")
 
     def _sync_thermostats(self) -> None:
         """Every thermostat paired in Zigbee2MQTT is a heater of the app, after the AeroFlow heaters. One the app
@@ -4211,8 +4296,9 @@ class Service:
     def _notice_views(self, data: dict, plugs: list[dict], buttons: list[dict] = (),
                       detectors: list[dict] = (), sensors: list[dict] = ()) -> list[dict]:
         """The notices for the start page, „Die Waschmaschine ist fertig – seit 10:42.“ (heizapp.cycles) – only of
-        plugs that still have that device on them –, and „Die Batterie im Schalter … ist fast leer“ (in a motion sensor
-        and a Zigbee room sensor too)."""
+        plugs that still have that device on them –, „Die Batterie im Schalter … ist fast leer“ (in a motion sensor
+        and a Zigbee room sensor too), and „Das Thermostat … meldet sich seit dem Zigbee-Neustart um 11:49 nicht mehr“
+        (_aftercare_check)."""
         kinds = {p["id"]: p["appliance"] for p in plugs}
         alike = Counter(kinds.values())
         out = []
@@ -4242,6 +4328,13 @@ class Service:
                 out.append({"id": "batterie-" + x["id"], "sensor": x["id"], "at": None,
                             "text": f"Die Batterie im Raumfühler „{x['name']}“ ist fast leer ({x['battery']:.0f} %) – "
                                     "bitte bald wechseln."})
+        with self._care_lock:
+            lost = dict(self._care_lost)
+        for ieee, (at, kind) in lost.items():   # silent since Zigbee2MQTT started anew (_aftercare_check)
+            who, hint = CARE_HINT[kind]
+            out.append({"id": "neustart-" + ieee, "device": ieee, "at": self._iso(at),
+                        "text": f"{who} „{self._care_title(ieee, kind, data)}“ meldet sich seit dem Zigbee-Neustart "
+                                f"{self._care_when(at)} nicht mehr – {hint}."})
         return out
 
     def _since_text(self, t: float) -> str:   # „10:42“, „gestern 22:10“, „24.11. 22:10“
@@ -4252,6 +4345,11 @@ class Service:
 
     def notice_ok(self, notice_id: str) -> dict:
         """„OK“ on a notice of the start page – anyone may tap it, without PIN."""
+        if notice_id.startswith("neustart-"):   # silent since a restart of Zigbee2MQTT: gone until the next one
+            with self._care_lock:
+                if self._care_lost.pop(notice_id[len("neustart-"):], None) is None:
+                    raise ActionError("Diesen Hinweis gibt es nicht mehr.", 404)
+            return {}
         if notice_id.startswith("batterie-"):   # a switch's battery: not again until it had a new one
             bid = notice_id[len("batterie-"):]
             key = ("button_battery_ok" if any(b["ieee"] == bid for b in (self.zigbee.buttons() if self.zigbee else []))

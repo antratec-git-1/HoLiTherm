@@ -548,6 +548,10 @@ class FakeZ2M:
         self.plans: dict[str, dict] = {}    # ieee -> {group: {day: schedule}} – all three plans of the thermostat
         self.delay = 0.05                   # seconds until a command has reached the thermostat (real: about 2)
         self.asleep: set[str] = set()       # thermostats that answer nothing
+        self.unheard: set[str] = set()      # devices whose words the stick throws away – they still switch (29.11.2026:
+                                            # a lamp after its pairing) – until Zigbee2MQTT starts anew …
+        self.unheard_new = False            # … a device that joins is so from the end of its interview on …
+        self.unheard_stays = False          # … and stays so after a restart too
         self.unreported: dict[str, set[str]] = {}   # device -> values it has not said yet (an IKEA lamp its
                                                     # brightness): left out of its state until a …/get asks for them
         self.commands: list[tuple[str, str, dict]] = []   # (ieee, "set" | "get", payload) as they came
@@ -581,13 +585,15 @@ class FakeZ2M:
             if devices is not None:
                 self.devices = devices
             self.online = True
+            if not self.unheard_stays:
+                self.unheard.clear()   # a restart sets the stick back
         self.broker.publish(f"{self.BASE}/bridge/state", {"state": "online"}, retain=True)
         self._info()
         self._devices()
         self._groups()
         for device in self.devices:
             if device["interview_state"] == "SUCCESSFUL":
-                self._values(device["ieee_address"])
+                self._values(device["ieee_address"], cached=True)
 
     def stop(self) -> None:
         with self.lock:
@@ -634,12 +640,16 @@ class FakeZ2M:
     def _is_plug(self, ieee: str) -> bool:
         return self._model(ieee) == PLUG_MODEL
 
-    def _values(self, ieee: str, asked=()) -> None:
+    def _values(self, ieee: str, asked=(), cached: bool = False) -> None:
         """The device's whole state, retained – as after every message from it; what it has not said yet (unreported)
-        only once a …/get asked for it."""
+        only once a …/get asked for it. A device the stick does not hear (unheard) says nothing. cached: what
+        Zigbee2MQTT sends again after its start – with the time the device said it (last_seen), not now."""
         with self.lock:
+            if ieee in self.unheard and not cached:
+                return
             state = self.states.setdefault(ieee, self._fresh(ieee))
-            state["last_seen"] = datetime.now().astimezone().isoformat(timespec="seconds")
+            if not (cached and state.get("last_seen")):
+                state["last_seen"] = datetime.now().astimezone().isoformat(timespec="seconds")
             hidden = self.unreported.get(ieee, set())
             hidden.difference_update(asked)
             payload = {k: v for k, v in state.items() if k not in hidden}
@@ -1158,6 +1168,9 @@ class FakeZ2M:
                 if device not in self.devices:
                     return
                 self.devices[self.devices.index(device)] = finished
+            if self.unheard_new:
+                with self.lock:
+                    self.unheard.add(ieee)
             self._event("device_interview", {"friendly_name": ieee, "status": "successful", "ieee_address": ieee,
                                              "supported": True, "definition": finished["definition"]})
             self._devices()
