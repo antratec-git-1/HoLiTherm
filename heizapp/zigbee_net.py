@@ -52,7 +52,8 @@ IEEE = re.compile(r"0x[0-9a-f]{16}")
 BIND_WAIT = 30.0           # seconds Zigbee2MQTT has to couple a switch: it waits for the switch's answer
 MAX_GROUPS = 100
 TOPICS = [f"{BASE}/bridge/state", f"{BASE}/bridge/info", f"{BASE}/bridge/devices", f"{BASE}/bridge/groups",
-          f"{BASE}/bridge/event", f"{BASE}/bridge/response/#", f"{BASE}/+"]
+          f"{BASE}/bridge/event", f"{BASE}/bridge/response/#", f"{BASE}/bridge/logging", f"{BASE}/+"]
+COUNTERS = re.compile(r"\[NCP COUNTERS\] ?(\d+(?:,\d+){0,99})")   # the Zigbee stick's counters, hourly in the log
 INTERVIEW = {"PENDING": "pending", "IN_PROGRESS": "running", "SUCCESSFUL": "done", "FAILED": "failed"}
 # what the app keeps of a thermostat's state (the names of the TRV-ZBT in Zigbee2MQTT, see heizapp.trv)
 THERMOSTAT_KEYS = frozenset({
@@ -283,6 +284,12 @@ class ZigbeeNet:
         # brightness: the value changed – None: not known, e.g. from a retained message)}
         self._motion: dict[str, dict] = {}
         self.on_motion = None                 # on_motion(ieee, occupied): someone moves – or no longer (MQTT thread)
+        # the counters of the Zigbee stick (Ember: in the order of EmberCounterType), as Zigbee2MQTT logs them every hour
+        # – read and set back to 0 each time: (time.time(), [numbers]); on_counters(numbers) with every new line
+        self._counters: tuple[float, list[int]] | None = None
+        self.on_counters = None               # on_counters(numbers) – it must not wait (MQTT thread)
+        self._online_at = 0.0                 # when Zigbee2MQTT last said „online“ while the app listened (time.time())
+        self.on_online = None                 # on_online(): Zigbee2MQTT is back – it started (anew) (MQTT thread)
         # ieee -> firmware update: {transaction, started, firmware (before), seen (last progress report), progress,
         # result: None until it is over, then {ok, message, at}}
         self._ota: dict[str, dict] = {}
@@ -376,7 +383,7 @@ class ZigbeeNet:
         if name == "bridge/state":
             data = _json(payload)
             state = data.get("state") if isinstance(data, dict) else payload.decode("utf-8", "replace").strip()
-            self._take_state(state if state in ("online", "offline") else None)
+            self._take_state(state if state in ("online", "offline") else None, retained)
         elif name == "bridge/info":
             self._take_info(_json(payload))
         elif name == "bridge/devices":
@@ -387,16 +394,58 @@ class ZigbeeNet:
             self._take_event(_json(payload))
         elif name.startswith("bridge/response/"):
             self._take_answer(_json(payload))
+        elif name == "bridge/logging":
+            self._take_log(payload)
         elif "/" not in name and name != "bridge":
             self._take_values(name, _json(payload), retained)
 
-    def _take_state(self, state: str | None) -> None:
+    def _take_state(self, state: str | None, retained: bool = False) -> None:
         with self._lock:
             before, self._bridge = self._bridge, state
             if state != "online":
                 self._permit_end = None
+            elif not retained:   # said just now – not how it was when the app subscribed
+                self._online_at = time.time()
         if state != before and state:
             log.info("Zigbee: Zigbee2MQTT %s", "läuft" if state == "online" else "ist aus")
+            if state == "online" and not retained and self.on_online:
+                self.on_online()
+
+    def _take_log(self, payload: bytes) -> None:
+        """A line of Zigbee2MQTT's log (bridge/logging, every line but its debugging ones): only the counters of the
+        Zigbee stick matter here – „[NCP COUNTERS] 362,506,55,…“, every hour, for that hour (Ember sticks)."""
+        if b"[NCP COUNTERS]" not in payload:   # most lines: at once out
+            return
+        data = _json(payload)
+        text = data.get("message") if isinstance(data, dict) else None
+        found = COUNTERS.search(text) if isinstance(text, str) else None
+        if not found:
+            return
+        numbers = [int(x) for x in found.group(1).split(",")]
+        with self._lock:
+            self._counters = (time.time(), numbers)
+        if self.on_counters:
+            self.on_counters(numbers)
+
+    def counters(self) -> tuple[float, list[int]] | None:
+        """The stick's counters of the last hour Zigbee2MQTT logged: (when, numbers) – None: none yet."""
+        with self._lock:
+            return (self._counters[0], list(self._counters[1])) if self._counters else None
+
+    def online_at(self) -> float:
+        """When Zigbee2MQTT last said „online“ while the app listened (0: not since the app runs)."""
+        with self._lock:
+            return self._online_at
+
+    def busy(self) -> str | None:
+        """Why Zigbee2MQTT should not start anew just now, in words – None: nothing against it."""
+        with self._lock:
+            now = time.time()
+            if self._permit_end and self._permit_end > now and self._bridge == "online":
+                return "Gerade werden Geräte gesucht."
+            if self._updating(now):
+                return "Gerade wird eine Firmware eingespielt."
+        return None
 
     def _take_info(self, data) -> None:
         if not isinstance(data, dict):

@@ -87,7 +87,7 @@ ZIGBEE_PATH = f"/etc/systemd/system/{NAME}-zigbee.path"      # watches for the a
 ZIGBEE_REQUEST = "zigbee-request.json"   # in DATA_DIR: placed by the app (Einrichtung › Zigbee) – an action, for
                                          # „setup“ also the radio channel and the stick
 ZIGBEE_STATUS = "zigbee-status.json"     # in DATA_DIR: progress, result and what is installed, for the app
-ZIGBEE_ACTIONS = ("status", "install", "remove", "setup", "start", "stop")
+ZIGBEE_ACTIONS = ("status", "install", "remove", "setup", "start", "stop", "restart")
 ZIGBEE_DIR = f"/opt/{NAME}-zigbee"       # Node.js, pnpm and Zigbee2MQTT – belongs to root
 ZIGBEE_DATA = f"/var/lib/{NAME}-zigbee"  # Zigbee2MQTT's own data (network key, paired devices) – kept on removal
 ZIGBEE_USER = f"{NAME}-zigbee"           # builds and runs Zigbee2MQTT, may use the USB stick (group dialout)
@@ -2745,6 +2745,16 @@ def zigbee_switch(system: System, root: Path, on: bool) -> str:
     return "Zigbee2MQTT ist angehalten."
 
 
+def zigbee_restart(system: System, root: Path) -> str:
+    """„Zigbee neu starten“: Zigbee2MQTT anew, in one go – that sets the Zigbee stick back too (it helps when the stick
+    throws away what a device says). Only if it runs: one stopped with „Anhalten“ stays stopped; whether it starts with
+    the Pi stays as it is (unlike „Anhalten“ and „Starten“ one after the other)."""
+    if not (root / ZIGBEE_SERVICE_UNIT.lstrip("/")).exists():
+        raise InstallError("Zigbee2MQTT ist noch nicht eingerichtet.")
+    system.run("systemctl", "try-restart", ZIGBEE_SERVICE)
+    return "Zigbee2MQTT startet neu."
+
+
 def zigbee_from_app(args: argparse.Namespace, system: System) -> None:
     """Run by holitherm-zigbee.service when the app has placed a request. Progress and result go to
     zigbee-status.json – at the end always with the state of the programs."""
@@ -2786,6 +2796,8 @@ def zigbee_from_app(args: argparse.Namespace, system: System) -> None:
                         status["message"] = zigbee_remove(system, root, folder)
                     elif action == "setup":
                         status["message"] = zigbee_setup(system, root, request)
+                    elif action == "restart":
+                        status["message"] = zigbee_restart(system, root)
                     else:
                         status["message"] = zigbee_switch(system, root, action == "start")
                 say(f"✓ {status['message']}")

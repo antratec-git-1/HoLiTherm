@@ -336,6 +336,112 @@ class HandTest(Base):
         self.assertIsNotNone(self.motion()["pause_until"])
 
 
+class OthersOnTest(Base):
+    """2026-11-29 in a room with two lamps: one was on, the other off – a motion switched nothing."""
+
+    def test_one_lamp_on_the_other_goes_on(self):
+        self.on()
+        self.service.switch_light(FLOALT, {"on": True})   # by hand
+        before = len(self.sets(FLOALT))
+        self.move(SML)
+        self.assertEqual(self.lamps(), {FLOALT: "ON", INNR: "ON", HUE: "OFF"})
+        self.assertEqual(len(self.sets(FLOALT)), before)   # the one that is on stays as it is
+        self.assertEqual(self.sets(INNR)[-1], (INNR, {"state": "ON", "color_temp": 250, "brightness": 254}))
+        self.assertEqual(self.service.store.data["motion_auto"][self.flur]["lamps"], [INNR])
+        self.move(SML, False)
+        self.tick(11 * 60)
+        self.assertEqual((self.lamps()[FLOALT], self.lamps()[INNR]), ("ON", "OFF"))   # what it switched on goes off
+
+    def test_all_on_only_the_minutes_start_anew(self):
+        self.on()
+        self.service.switch_room_light(self.flur, {"on": True})
+        before = len(self.sets(FLOALT, INNR))
+        self.move(SML)
+        self.assertEqual(len(self.sets(FLOALT, INNR)), before)
+
+    def test_one_switched_off_by_hand_waits_its_pause(self):
+        self.on()
+        self.move(SML)   # both on by motion
+        self.service.switch_light(INNR, {"on": False})
+        self.assertEqual(self.service.store.data["motion_auto"][self.flur]["lamps"], [FLOALT])
+        self.move(SML, False)
+        self.move(SML)   # within the minute: it stays off – it was switched off on purpose
+        self.assertEqual(self.lamps()[INNR], "OFF")
+        self.service._motion_pause[self.flur] = time.time() - 1   # the minute is over
+        self.move(SML, False)
+        self.move(SML)
+        self.assertEqual(self.lamps()[INNR], "ON")
+        self.assertEqual(self.service.store.data["motion_auto"][self.flur]["lamps"], sorted([FLOALT, INNR]))
+
+    def test_one_switched_off_at_its_own_switch_waits_too(self):
+        self.on()
+        self.move(SML)
+        self.z2m.report(INNR, state="OFF")   # the app only hears of it
+        until(lambda: self.lamps()[INNR] == "OFF")
+        self.tick()
+        self.assertEqual(self.service.store.data["motion_auto"][self.flur]["lamps"], [FLOALT])
+        self.assertIsNotNone(self.motion()["pause_until"])
+        self.move(SML, False)
+        self.move(SML)
+        self.assertEqual(self.lamps()[INNR], "OFF")
+
+    def test_a_lamp_without_connection_is_not_tried_while_another_is_on(self):
+        self.on()
+        self.service.switch_light(FLOALT, {"on": True})
+        self.service._light_lost[INNR] = (self.net.light(INNR) or {}).get("seq") or 0   # did not answer last time
+        before = len(self.sets(INNR))
+        self.move(SML)
+        self.assertEqual(len(self.sets(INNR)), before)   # no use – and no waiting for its answer
+
+
+class PauseTest(Base):
+    def test_after_the_pause_a_motion_going_on_switches(self):
+        """Switched off by hand, someone moves on and on – the sensor says nothing new: once the pause is over the
+        light comes on all the same (2026-11-29 it stayed off)."""
+        self.on(pause=1)
+        self.move(SML)
+        self.service.switch_room_light(self.flur, {"on": False})
+        self.move(SML, False)
+        self.move(SML)   # within the minute – and it goes on
+        self.tick()
+        self.assertEqual(self.lamps()[FLOALT], "OFF")
+        self.tick(61)    # the minute is over, someone still moves
+        self.assertEqual(self.lamps(), {FLOALT: "ON", INNR: "ON", HUE: "OFF"})
+        self.assertTrue(self.motion()["auto"])
+        self.service.switch_room_light(self.flur, {"on": False})
+        self.move(SML, False)   # nobody there when this pause is over: it stays off
+        self.tick(61)
+        self.assertEqual(self.lamps()[FLOALT], "OFF")
+
+    def test_once_per_pause(self):
+        self.on(pause=1)
+        self.move(SML)
+        self.service.switch_room_light(self.flur, {"on": False})
+        self.tick(61)
+        self.assertEqual(self.lamps()[FLOALT], "ON")
+        self.service.switch_light(FLOALT, {"on": False})   # a new pause …
+        self.service._motion_pause[self.flur] = time.time() - 1   # … over at once
+        self.tick()
+        self.assertEqual(self.lamps()[FLOALT], "ON")
+        self.service.switch_light(FLOALT, {"on": False})
+        self.service._motion_pause[self.flur] = time.time() - 1
+        self.service._pause_over[self.flur] = self.service._motion_pause[self.flur]   # this one is seen already
+        self.tick()
+        self.assertEqual(self.lamps()[FLOALT], "OFF")
+
+    def test_without_a_pause_only_a_new_motion_switches(self):
+        """„sofort“: switched off by hand in the room, it stays off while the motion goes on – else nobody could switch
+        it off there; the next motion switches it on."""
+        self.on(pause=0)
+        self.move(SML)
+        self.service.switch_room_light(self.flur, {"on": False})
+        self.tick(5)
+        self.assertEqual(self.lamps()[FLOALT], "OFF")
+        self.move(SML, False)
+        self.move(SML)
+        self.assertEqual(self.lamps()[FLOALT], "ON")
+
+
 class DarkTest(Base):
     def test_only_when_dark(self):
         self.on(dark_only=True, lux=30)

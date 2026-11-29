@@ -620,6 +620,24 @@ class SetupTest(Base):
                                                                ("systemctl", "enable", "--now", install.ZIGBEE_SERVICE)])
         self.assertEqual((status["zigbee"]["service"]["enabled"], status["zigbee"]["service"]["active"]), (True, True))
 
+    def test_restart_in_one_go(self):
+        status = self.ask("restart")
+        self.assertEqual((status["state"], status["message"]), ("failed", "Zigbee2MQTT ist noch nicht eingerichtet."))
+        self.ask(self.setup_request(25))
+        seen = []
+        self.pi.on_z2m = seen.append
+        before = len(self.pi.commands)
+        status = self.ask("restart")
+        self.assertEqual((status["state"], status["message"]), ("done", "Zigbee2MQTT startet neu."))
+        self.assertEqual(seen, [False, True])   # stopped and started again – that sets the stick back too
+        self.assertIn(("systemctl", "try-restart", install.ZIGBEE_SERVICE), self.pi.commands[before:])
+        self.assertNotIn(("systemctl", "disable", "--now", install.ZIGBEE_SERVICE), self.pi.commands[before:])
+        self.assertEqual((status["zigbee"]["service"]["enabled"], status["zigbee"]["service"]["active"]), (True, True))
+        self.ask("stop")
+        seen.clear()
+        status = self.ask("restart")   # stopped with „Anhalten“: it stays stopped
+        self.assertEqual((status["state"], seen, status["zigbee"]["service"]["active"]), ("done", [], False))
+
     def test_a_failing_service_shows_its_messages_without_secrets(self):
         self.ask(self.setup_request(25))
         _, env = self.logins()
@@ -996,6 +1014,89 @@ class ZigbeeApiTest(AppBase):
         self.call("POST", "/api/zigbee/devices/0x8c65a3fffe1d0001/remove", {}, expect=404)
         self.call("POST", "/api/zigbee/search", {"on": "ja"}, expect=400)
         self.assertNotIn(login["password"], json.dumps(self.call("GET", "/api/zigbee")))
+
+
+    def running_z2m(self):
+        """Zigbee2MQTT set up and running, with a simulated Mosquitto and Zigbee2MQTT – starts and stops with its
+        service on the simulated Pi."""
+        broker = FakeBroker()
+        self.addCleanup(broker.close)
+        z2m = FakeZ2M(broker, channel=25)
+        self.zigbee.net.retry = (0.05,)
+        self.zigbee.net.start()
+        self.addCleanup(self.zigbee.net.stop)
+        turns = []
+        self.pi.on_z2m = lambda on: (turns.append(on), z2m.start() if on else z2m.stop())
+        with mock.patch.object(install, "MQTT_PORT", broker.port):
+            self.call("POST", "/api/zigbee/install")
+            self.until(lambda: self.call("GET", "/api/zigbee")["job"]["state"] == "done", seconds=10)
+        login = json.loads((self.data / install.ZIGBEE_LOGIN).read_text())
+        broker.users = {login["user"]: login["password"]}
+        broker.drop()
+        self.plug()
+        self.call("POST", "/api/zigbee/refresh")
+        self.call("POST", "/api/zigbee/setup", {"channel": 25})
+        self.until(lambda: self.zigbee.net.problem() is None)
+        turns.clear()
+        return broker, turns
+
+    def test_restart_from_the_page(self):
+        broker, turns = self.running_z2m()
+        self.call("PUT", "/api/setup/pin", {"pin": "4711"})
+        self.cookie = None   # the residents have no PIN – a lamp did not answer at the start page
+        answer = self.call("POST", "/api/zigbee/restart")
+        self.assertEqual(answer["message"], "Zigbee ist neu gestartet.")
+        self.assertEqual(turns, [False, True])   # stopped and started again, in one go
+        self.assertIsNone(self.zigbee.net.problem())
+        restarted = self.zigbee.view()["restarted"]
+        self.assertEqual((restarted["auto"], restarted["ok"]), (False, True))
+        programs = self.zigbee.view()["programs"]["service"]
+        self.assertEqual((programs["enabled"], programs["active"]), (True, True))   # it starts with the Pi as before
+        answer = self.call("POST", "/api/zigbee/restart", expect=409)   # not again at once
+        self.assertIn("eben erst neu gestartet", answer["error"])
+        self.assertEqual(turns, [False, True])
+
+    def test_restart_by_itself_when_the_stick_throws_away_messages(self):
+        broker, turns = self.running_z2m()
+
+        def counters(thrown):
+            numbers = [362, 506, 2959, 28, 1, 0, 3, 3, 24, 13, 0, 2, 66, 1, 0, 0, 0, 0, 0, 0, 0, thrown] + [0] * 20
+            broker.publish("zigbee2mqtt/bridge/logging", {"level": "info", "namespace": "zh:ember",
+                                                         "message": "[NCP COUNTERS] " + ",".join(map(str, numbers))})
+            self.until(lambda: (self.zigbee.net.counters() or (0, []))[1][21:22] == [thrown])
+
+        broker.publish("zigbee2mqtt/bridge/logging", {"level": "info", "message": "MQTT publish: topic 'x'"})
+        counters(3)   # a normal hour
+        time.sleep(0.2)
+        self.assertEqual(turns, [])
+        with self.assertLogs("heizapp", level="WARNING") as said:
+            counters(530)   # the hour after a lamp was paired anew (2026-11-29)
+            self.until(lambda: (self.zigbee.view()["restarted"] or {}).get("ok"), seconds=10)
+        self.assertIn("530 Nachrichten als veraltet verworfen", "\n".join(said.output))
+        self.assertEqual(turns, [False, True])
+        self.assertTrue(self.zigbee.view()["restarted"]["auto"])
+        with self.assertLogs("heizapp", level="WARNING") as said:   # the next hour again: not again so soon
+            counters(400)
+            time.sleep(0.2)
+        self.assertIn("kein Neustart (vor kurzem schon neu gestartet)", "\n".join(said.output))
+        self.assertEqual(turns, [False, True])
+
+    def test_no_restart_while_devices_are_searched(self):
+        broker, turns = self.running_z2m()
+        self.call("POST", "/api/zigbee/search", {"on": True})
+        self.until(lambda: self.zigbee.net.busy())
+        with self.assertLogs("heizapp", level="WARNING") as said:
+            broker.publish("zigbee2mqtt/bridge/logging", {"level": "info", "message": "[NCP COUNTERS] " + ",".join(
+                ["0"] * 21 + ["99"] + ["0"] * 5)})
+            self.until(lambda: self.zigbee.net.counters())
+            time.sleep(0.2)
+        self.assertIn("kein Neustart (Gerade werden Geräte gesucht)", "\n".join(said.output))
+        self.assertEqual(turns, [])
+        self.call("POST", "/api/zigbee/search", {"on": False})
+        self.call("POST", "/api/zigbee/service", {"on": False})
+        self.until(lambda: self.zigbee.net.problem())
+        answer = self.call("POST", "/api/zigbee/restart", expect=409)   # stopped: „Starten“ is the button for that
+        self.assertIn("läuft gerade nicht", answer["error"])
 
 
 if __name__ == "__main__":

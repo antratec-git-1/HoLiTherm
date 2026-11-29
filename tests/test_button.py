@@ -217,9 +217,32 @@ class CoupleTest(Base):
         self.couple(SMART, self.flur)
         self.assertEqual(self.z2m.groups[f"schalter-{SMART}"]["members"], [HUE])
         self.z2m.asleep.discard(INNR)
-        with mock.patch("heizapp.service.GROUP_RETRY", 0.0):
+        with mock.patch("heizapp.service.GROUP_RETRY", (0.0, 0.0)):
             self.tend()
         self.assertEqual(sorted(self.z2m.groups[f"schalter-{SMART}"]["members"]), [INNR, HUE])
+
+    def test_a_lamp_that_did_not_answer_is_tried_again_after_a_minute(self):
+        self.z2m.asleep.add(INNR)   # 2026-11-29: the stick threw away what the lamp said
+        self.couple(SMART, self.flur)
+        key = (f"schalter-{SMART}", INNR, True)
+        self.assertEqual(self.service._group_failed[key][1], 1)
+        self.assertEqual(self.buttons()[SMART]["missing"], ["Lampe 00F2"])   # the page says it at the switch
+        self.tend()   # within the minute: not yet
+        self.assertEqual(self.service._group_failed[key][1], 1)
+        self.service._group_failed[key] = (time.monotonic() - 61, 1)
+        self.tend()   # after a minute: again – it still does not answer
+        self.assertEqual(self.service._group_failed[key][1], 2)
+        self.service._group_failed[key] = (time.monotonic() - 61, 2)
+        self.tend()   # from now on every five minutes
+        self.assertEqual(self.service._group_failed[key][1], 2)
+        self.z2m.asleep.discard(INNR)
+        self.service._zigbee_back()   # Zigbee2MQTT started anew: tried at the next look
+        with self.assertLogs("heizapp", level="INFO") as said:
+            self.tend()
+        self.assertIn("Lampe 00F2 ist jetzt in der Gruppe von Schalter 00B2", "\n".join(said.output))
+        self.assertEqual(self.z2m.groups[f"schalter-{SMART}"]["members"], [INNR])
+        self.assertEqual(self.buttons()[SMART]["missing"], [])
+        self.assertEqual(self.buttons()[RODRET]["missing"], [])   # not coupled: nothing to say
 
     def test_a_removed_lamp(self):
         """Removed from the Zigbee network, a lamp is no longer asked to leave the switch's group (it would not answer)."""

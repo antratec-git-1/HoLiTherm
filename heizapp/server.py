@@ -137,6 +137,8 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support):
         ("POST", r"/api/zigbee/setup", lambda m, b, r: z.setup(b.get("channel"), b.get("port")), SETUP),
         ("POST", r"/api/zigbee/service", lambda m, b, r: z.service(b.get("on")), SETUP),
         ("POST", r"/api/zigbee/search", lambda m, b, r: z.search(b.get("on")), SETUP),
+        # „Zigbee neu starten“ – also at the start page, after a lamp did not answer: without PIN, every few minutes
+        ("POST", r"/api/zigbee/restart", lambda m, b, r: z.restart(), PUBLIC),
         ("POST", r"/api/zigbee/devices/(0x[0-9a-f]{16})/remove",   # a thermostat leaves the app, a plug its heater
          lambda m, b, r: s.forget_thermostat(m[1], z.remove_device(m[1], b.get("force"))),
          SETUP),
@@ -294,7 +296,7 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
                     else:
                         self._json(200, result if result is not None else {})
                 except ActionError as exc:
-                    self._json(exc.status, {"error": str(exc)})
+                    self._json(exc.status, {"error": str(exc), **({"fix": exc.fix} if exc.fix else {})})
                 except ValueError as exc:
                     self._json(400, {"error": f"ungültige Anfrage: {exc}"})
                 except Exception as exc:  # report, but keep the server alive

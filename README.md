@@ -536,8 +536,8 @@ Thermostat.
   einer neuen Installation noch verbunden sind. `--uninstall` nimmt die Programme mit; `--uninstall --purge` auch die
   Daten und den Benutzer.
 - **Wie es abgesichert ist:** wie beim Update-Knopf. Die App legt nur eine Anfrage in ihren Datenordner; der Dienst
-  `holitherm-zigbee` (root) kennt genau sechs Aktionen: nachsehen, installieren, entfernen, einrichten, starten,
-  anhalten. Was er lädt, kann die App nicht bestimmen; beim Einrichten nimmt er nur einen Funkkanal von 11 bis 26
+  `holitherm-zigbee` (root) kennt genau sieben Aktionen: nachsehen, installieren, entfernen, einrichten, starten,
+  anhalten und neu starten. Was er lädt, kann die App nicht bestimmen; beim Einrichten nimmt er nur einen Funkkanal von 11 bis 26
   und einen Stick, der wirklich am Pi steckt. Archive entpackt er selbst, ohne Pfade außerhalb des Programmordners.
   Meldungen: `journalctl -u holitherm-zigbee`.
 
@@ -555,6 +555,19 @@ Thermostat.
   (schreiben darf er nur in seinen Datenordner).
 - **Anhalten / Starten:** Angehalten bleibt Zigbee2MQTT auch nach einem Neustart des Pi aus, bis man „Starten“
   drückt. Die Thermostate behalten so lange ihre letzte Einstellung.
+- **Zigbee neu starten** (ab 0.4.30): startet Zigbee2MQTT in einem Zug neu, das setzt auch den Stick zurück – ob es
+  mit dem Pi startet, bleibt, wie es ist. Den Knopf gibt es unter *Verbindungen › Zigbee* („Neu starten“), in der
+  Meldung, wenn eine Lampe nicht geantwortet hat, und am Schalter, wenn er eine Lampe noch nicht direkt schaltet –
+  auch auf der Startseite ohne PIN, darum höchstens alle 5 Minuten. Die Seite wartet, bis Zigbee2MQTT wieder läuft
+  (etwa eine halbe Minute). Grund: Am 29.11.2026 kam nach dem neuen Anlernen einer Lampe nichts mehr von ihr an – sie
+  schaltete, aber ihre Antworten verwarf der Stick als veraltet (in einer Stunde 530 Mal, sonst 0 bis 4 Mal);
+  Anhalten und Starten half sofort.
+- **Von selbst neu starten** (ab 0.4.30): Zigbee2MQTT schreibt jede Stunde die Zähler des Sticks ins Protokoll
+  (`[NCP COUNTERS]`, Sticks mit EmberZNet wie der SONOFF MG24). Hat der Stick in einer Stunde 50 oder mehr Nachrichten
+  als veraltet verworfen, startet die App Zigbee2MQTT von selbst neu – höchstens alle 6 Stunden, nicht während
+  Geräte gesucht werden oder eine Firmware eingespielt wird (dann in der nächsten Stunde, wenn es anhält). Das steht
+  im Protokoll und unter *Verbindungen › Zigbee* („Zuletzt neu gestartet“). Nur simuliert geprüft – das Zählen mit
+  den echten Zahlen vom 29.11.2026.
 - **Startet nicht:** Die Seite sagt es und zeigt die letzten Meldungen von Zigbee2MQTT (Passwörter und Schlüssel
   darin versteckt), daneben „Neu starten“. Meldungen: `journalctl -u holitherm-zigbee2mqtt`.
 
@@ -887,9 +900,11 @@ einer Wechselschaltung.
 - **Koppeln:** Ein Schalter schläft, um Batterie zu sparen, und nimmt die Kopplung nur kurz nach einem Tastendruck an.
   Darum koppelt ihn die App beim nächsten Druck; bis dahin – und bei diesem Druck – schaltet die App das Licht. Ein
   anderer Raum oder „kein Licht“ gilt sofort, ohne Druck: Die App ändert nur, welche Lampen in seiner Gruppe sind, und
-  die Lampen haben immer Strom. Kommt eine Lampe in einen anderen Raum, wechselt sie mit; eine Lampe ohne Strom kommt
-  später dazu (die App schaut alle 5 Minuten nach). Wird ein Schalter zurückgesetzt und neu angelernt, koppelt ihn die
-  App beim nächsten Druck neu.
+  die Lampen haben immer Strom. Kommt eine Lampe in einen anderen Raum, wechselt sie mit; eine Lampe, die nicht
+  antwortet, kommt später dazu (ab 0.4.30 versucht es die App nach einer Minute wieder, dann alle 5 Minuten, und
+  gleich nach einem Neustart von Zigbee; bis dahin steht am Schalter, welche Lampe er noch nicht direkt schaltet –
+  mit „Zigbee neu starten“). Wird ein Schalter zurückgesetzt und neu angelernt, koppelt ihn die App beim nächsten
+  Druck neu.
 - **Abwechselnd an und aus:** Hue Smart Button und Hue Dimmschalter (2. Generation) senden beim Drücken abwechselnd
   „an“ und „aus“ – sie wissen nicht, ob das Licht gerade brennt. Hat inzwischen die App oder ein anderer Schalter
   geschaltet, geht ein Druck ins Leere. Läuft der Pi, merkt die App das und schaltet um, etwa eine Sekunde später
@@ -908,7 +923,8 @@ einer Wechselschaltung.
 - **Schnittstelle:** mit PIN `PUT /api/buttons/<IEEE-Adresse>/name` (`{"name": "…"}`, leer für keinen) und `…/room`
   (`{"room": "<Raum>"}`, `null` für keinen); ohne PIN `POST /api/notices/batterie-<IEEE-Adresse>/ok`. In `GET
   /api/state` steht `buttons`: je Schalter `id`, `name`, `model`, `kind`, `room`, `direct` (kann direkt gekoppelt
-  werden), `coupled`, `error`, `battery`, `pressed` und `heard`.
+  werden), `coupled`, `missing` (Namen der Lampen seines Raums, die noch nicht in seiner Gruppe sind), `error`,
+  `battery`, `pressed` und `heard`.
 
 ## Licht: Bewegungsmelder
 
@@ -936,14 +952,21 @@ wieder aus, wenn eine Weile nichts mehr los ist – auch mehrere Melder im selbe
   - **Licht, das jemand von Hand eingeschaltet hat,** bleibt an (ab Werk) oder geht auch aus. Schaltet jemand ein Licht
     von Hand ein, das die Bewegung eingeschaltet hatte, gilt es als von Hand eingeschaltet.
   - **Von Hand ausgeschaltet:** Schaltet jemand das Licht aus (Startseite, Einrichtung, Schalter oder ein Licht, das
-    plötzlich aus ist), schaltet die App es erst nach einer Pause wieder bei Bewegung ein (ab Werk 1 Minute, 0 bis 30).
+    plötzlich aus ist), schaltet die App es erst nach einer Pause wieder bei Bewegung ein (ab Werk 1 Minute, 0 bis 30)
+    – so kann man im Dunkeln hinausgehen. Ab 0.4.30 gilt das auch für eine einzelne Lampe, und bewegt sich nach der
+    Pause noch jemand, geht das Licht dann an (vorher erst bei der nächsten neuen Bewegung). Bei „sofort“ bleibt es
+    aus, solange die Bewegung andauert – sonst ließe es sich im Raum gar nicht ausschalten.
   - **Welche Lampen, welche Melder:** ab Werk alle des Raums – auch später dazugekommene; bei mehreren lassen sie
     sich einzeln wählen.
-- **Was nicht passiert:** Brennt schon ein Licht im Raum, ändert eine Bewegung nichts daran. Was die App eingeschaltet
-  hat, schaltet sie erst aus, wenn sich die eingestellte Zeit lang nichts bewegt hat. Sagt ein Melder „Bewegung“ und
+- **Eine Lampe brennt schon** (ab 0.4.30): Bei Bewegung gehen die Lampen an, die aus sind; eine, die schon brennt,
+  bleibt, wie sie ist. Bis 0.4.29 schaltete eine Bewegung dann gar nichts (gefunden am 29.11.2026 mit zwei Lampen in
+  einem Raum). Eine Lampe ohne Verbindung versucht die App dann nicht – nur, wenn alle aus sind.
+- **Was nicht passiert:** Was die App eingeschaltet hat, schaltet sie erst aus, wenn sich die eingestellte Zeit lang
+  nichts bewegt hat. Sagt ein Melder „Bewegung“ und
   schweigt dann über eine Stunde, zählt das nicht mehr als Bewegung – sonst bliebe das Licht an, wenn sein „vorbei“
   verloren geht. Welche Lampen die App eingeschaltet hat, merkt sie sich auch über einen Neustart.
-- **Einrichtung:** *Geräte › Licht* › „Bewegungsmelder“ – je Melder Name, Raum, wann zuletzt Bewegung, Helligkeit,
+- **Einrichtung:** *Geräte › Licht* › „Bewegungsmelder“ – je Melder Name, Raum, **Licht bei Bewegung** (an oder aus
+  in seinem Raum, ab 0.4.30 mit **Einstellen ›** direkt zu den Einstellungen dort), wann zuletzt Bewegung, Helligkeit,
   Temperatur, Batterie, **Empfindlichkeit** und **blinkt bei Bewegung** (nur, was er kann; er schläft zwischendurch –
   vorher einmal vor ihm bewegen) und **Entfernen …**. Meldet er sich 6 Stunden nicht, steht das rot dabei. Name, Raum
   und Einstellungen stehen nur in der App (`data.json`: `detector_names`, `detector_rooms`, `detector_battery_ok`,
@@ -951,9 +974,10 @@ wieder aus, wenn eine Weile nichts mehr los ist – auch mehrere Melder im selbe
 - **Nicht gebaut:** ein Sicherheitsnetz in der Lampe selbst („geht nach 30 Minuten von allein aus“, Zigbee
   `on_time`). Ein normales „an“ hebt es nicht sicher wieder auf – das Licht könnte ausgehen, während jemand da ist.
   Erst nach einem Test mit einer echten Lampe.
-- **Nur simuliert geprüft:** mit nachgebauten Meldern in `tests/fake_mqtt.py` (`tests/test_motion.py`) und in der Demo
-  (`uebergabe/demo_server.py … licht`). Mit einem echten Melder noch nicht – offen ist vor allem, wann der echte Hue
-  Melder „vorbei“ meldet und wie oft er die Helligkeit schickt.
+- **Geprüft:** mit nachgebauten Meldern in `tests/fake_mqtt.py` (`tests/test_motion.py`) und in der Demo
+  (`uebergabe/demo_server.py … licht`). Mit einem echten Hue Bewegungsmelder (SML001) am 29.11.2026: Seine Bewegung
+  kommt an, und sind alle Lampen aus, geht das Licht an. Was 0.4.30 ändert (eine Lampe brennt schon, nach der Pause),
+  ist nur simuliert geprüft; offen ist auch, wie lange der echte Melder nach der letzten Bewegung „Bewegung“ meldet.
 - **Schnittstelle:** mit PIN `PUT /api/detectors/<IEEE-Adresse>/name` (`{"name": "…"}`, leer für keinen), `…/room`
   (`{"room": "<Raum>"}`, `null` für keinen), `…/settings` (`{"sensitivity": "high"}` – einer der Werte in
   `sensitivities` – oder `{"led": true}`) und `PUT /api/rooms/<Raum>/motion` mit einem oder mehreren von `on`,

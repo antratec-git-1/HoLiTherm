@@ -205,13 +205,16 @@ class SwitchTest(Base):
         self.place(HUE, self.wohn)
         self.z2m.asleep.add(HUE)   # switched off at the wall: it hears nothing
         answer = self.service.switch_room_light(self.wohn, {"on": True})
-        self.assertEqual(answer, {"message": "Das Licht ist an – aber „Lampe 00F3“ hat nicht geantwortet.", "warning": True})
+        self.assertEqual(answer, {"message": "Das Licht ist an – aber „Lampe 00F3“ hat nicht geantwortet. Ist der "
+                                             "Lichtschalter an der Wand an? Wenn ja, hilft oft: Zigbee neu starten.",
+                                  "warning": True, "fix": "zigbee-restart"})
         self.assertEqual((self.lamps()[HUE]["lost"], self.lamps()[FLOALT]["lost"]), (True, False))
         self.z2m.asleep.add(FLOALT)
         with self.assertRaises(ActionError) as caught:
             self.service.switch_room_light(self.wohn, {"on": False})
-        self.assertEqual((str(caught.exception), caught.exception.status),
-                         ("Die Lampen haben nicht geantwortet. Ist der Lichtschalter an der Wand an?", 504))
+        self.assertEqual((str(caught.exception), caught.exception.status, caught.exception.fix),
+                         ("Die Lampen haben nicht geantwortet. Ist der Lichtschalter an der Wand an? Wenn ja, hilft "
+                          "oft: Zigbee neu starten.", 504, "zigbee-restart"))
         self.z2m.asleep.discard(HUE)   # it has power again: the app asks it, it answers
         until(lambda: not self.lamps()[HUE]["lost"])
         self.assertTrue(self.lamps()[FLOALT]["lost"])   # still without power: it hears the question, but says nothing
@@ -407,6 +410,15 @@ class ApiTest(Base):
         lamp = next(x for x in self.call("GET", "/api/state")["lights"] if x["id"] == INNR)
         self.assertEqual((lamp["room"], lamp["state"]), (self.flur, "OFF"))
         self.call("POST", "/api/lights/0x8c65a3fffe1d0bad/switch", {"on": True}, expect=404)
+
+    @mock.patch("heizapp.service.LIGHT_ANSWER", 0.3)
+    def test_no_answer_offers_the_restart(self):
+        self.call("PUT", f"/api/lights/{INNR}/room", {"room": self.flur})
+        self.z2m.asleep.add(INNR)   # the stick throws away what it says – or it has no power
+        answer = self.call("POST", f"/api/rooms/{self.flur}/light", {"on": True}, expect=504)
+        self.assertEqual(answer["fix"], "zigbee-restart")   # the page shows the button „Zigbee neu starten“ with it
+        self.assertIn("Wenn ja, hilft oft: Zigbee neu starten.", answer["error"])
+        self.assertNotIn("fix", self.call("POST", f"/api/rooms/{self.flur}/light/dim", {"step": 1}, expect=409))
 
     def test_switching_says_nothing_in_the_service_log(self):
         self.call("PUT", f"/api/lights/{INNR}/room", {"room": self.flur})

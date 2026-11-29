@@ -612,6 +612,8 @@ button.danger-solid { background: var(--danger-fill); border-color: var(--danger
          background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 12px; max-width: min(92vw, 560px);
          box-shadow: 0 6px 24px rgba(0,0,0,.25); z-index: 20; font-size: 14px; }
 #toast.error { background: var(--danger-fill); color: #fff; }
+#toast button { margin: 6px 0 0 6px; background: var(--card); border-color: var(--card); color: var(--text); font-weight: 600; }
+.view-home #toast button { font-size: 16px; padding: 6px 12px; }
 
 /* app name: small label above "Heizung" and footer of the setup */
 .brand { margin: 0 0 2px; font-size: 13px; font-weight: 600; letter-spacing: .06em; color: var(--accent); }

@@ -10,6 +10,10 @@ Ende immer mit dem Stand der Programme und des Dienstes von Zigbee2MQTT.
 
 Läuft Zigbee2MQTT, redet die App über Mosquitto direkt mit ihm (heizapp.zigbee_net): Geräte suchen und entfernen.
 
+„Zigbee neu starten“ (Aktion restart) startet Zigbee2MQTT in einem Zug neu – das setzt auch den Stick zurück. Die App
+tut das auch von selbst, wenn der Stick in einer Stunde viele Nachrichten als veraltet verworfen hat: So war es am
+29.11.2026, nachdem eine Lampe neu angelernt war – sie schaltete, aber ihre Antworten kamen nie an.
+
 Den Reiter gibt es nur, wenn HoLiTherm mit install.py eingerichtet ist: dessen systemd-Unit setzt
 HEIZAPP_ZIGBEE_DIR.
 """
@@ -35,15 +39,22 @@ PHASES = ("check", "mosquitto", "node", "pnpm", "zigbee2mqtt", "dependencies", "
 PICKUP = 15.0              # seconds: by then the root service has taken the request (it starts within a second)
 ANSWER = 90.0              # seconds for „status“
 TIMES = {"install": 65 * 60.0, "remove": 10 * 60.0}   # systemd stops the root service after 60 minutes
+RESTART_WAIT = 120.0       # seconds Zigbee2MQTT has after „Zigbee neu starten“ to be back (it sets the stick back first)
+RESTART_GAP = 5 * 60.0     # seconds between two restarts asked for at the page – anyone there may ask, without PIN
+AUTO_GAP = 6 * 3600.0      # seconds at least between two restarts the app does by itself
+FRAME_COUNTER = 21         # the stick's counter of messages it threw away as old (Ember: NWK_FRAME_COUNTER_FAILURE) …
+FRAME_FAILURES = 50        # … this many in one hour (else 0 to a few): the app starts Zigbee2MQTT anew by itself
 MAX_STATUS = 1 << 20
 BUSY = {"install": "Die Zigbee-Programme werden gerade installiert – das dauert eine Weile.",
         "remove": "Die Zigbee-Programme werden gerade entfernt – bitte einen Moment warten.",
         "status": "Einen Moment bitte – der Pi wird gerade gefragt.",
         "setup": "Zigbee wird gerade eingerichtet – einen Moment bitte.",
         "start": "Zigbee2MQTT wird gerade gestartet – einen Moment bitte.",
-        "stop": "Zigbee2MQTT wird gerade angehalten – einen Moment bitte."}
+        "stop": "Zigbee2MQTT wird gerade angehalten – einen Moment bitte.",
+        "restart": "Zigbee startet gerade neu – einen Moment bitte."}
 FAILED = {"status": "Das Nachsehen hat nicht geklappt.", "setup": "Das Einrichten hat nicht geklappt.",
-          "start": "Das Starten hat nicht geklappt.", "stop": "Das Anhalten hat nicht geklappt."}
+          "start": "Das Starten hat nicht geklappt.", "stop": "Das Anhalten hat nicht geklappt.",
+          "restart": "Der Neustart hat nicht geklappt."}
 VERSION = re.compile(r"[0-9][0-9A-Za-z.+~:-]{0,40}")
 PORT = re.compile(r"[\w.:+-]{1,200}")
 # the stick's name under /dev/serial/by-id, e.g. usb-SONOFF_SONOFF_Dongle_Plus_MG24_…-if00-port0
@@ -135,7 +146,13 @@ class Zigbee:
         self._at: str | None = None      # … at this time
         self._error: str | None = None   # why the last look at the Pi failed
         self._adopted = False            # a job from before a restart of the app is followed by start()
+        self.restart_wait = RESTART_WAIT
+        self._restart_lock = threading.Lock()   # one „Zigbee neu starten“ at a time
+        self._asked_restart: float | None = None   # when the last restart asked for at the page began (monotonic) …
+        self._auto_restart: float | None = None    # … and the last one the app did by itself
+        self._restarted: dict | None = None        # how the last restart went: {at, auto, ok, message}
         self.net = ZigbeeNet(self.folder)   # Zigbee2MQTT itself, over Mosquitto
+        self.net.on_counters = self._counters
         if self.folder:
             status = self._read_status()
             if status:
@@ -171,7 +188,8 @@ class Zigbee:
             self._absorb(status)
         with self._lock:
             result = {"supported": True, "programs": dict(self._info) if self._info else None, "at": self._at,
-                      "job": dict(self._job) if self._job else None, "busy": self._doing, "error": self._error}
+                      "job": dict(self._job) if self._job else None, "busy": self._doing, "error": self._error,
+                      "restarted": dict(self._restarted) if self._restarted else None}
         result["net"] = self.net.view()
         return result
 
@@ -193,6 +211,79 @@ class Zigbee:
         if not isinstance(on, bool):
             raise ActionError("Ungültige Anfrage.", 400)
         return self._quick("start" if on else "stop")
+
+    def restart(self) -> dict:
+        """„Zigbee neu starten“ (after a lamp did not answer, and in Einrichtung › Verbindungen › Zigbee): Zigbee2MQTT
+        anew in one go – that sets the Zigbee stick back too –, and the page waits until it is back. Anyone at the page
+        may ask for it, at the start page too – so only every few minutes."""
+        self._require()
+        with self._lock:
+            began = self._asked_restart
+        if began is not None and time.monotonic() - began < RESTART_GAP:
+            raise ActionError("Zigbee wurde eben erst neu gestartet – bitte in ein paar Minuten noch einmal.", 409)
+        return self._restart(None)
+
+    def _restart(self, why: str | None) -> dict:
+        """Zigbee2MQTT anew and wait until it says „online“ again; why: the app does it by itself, for this reason."""
+        if not self._restart_lock.acquire(blocking=False):
+            raise ActionError(BUSY["restart"], 409)
+        try:
+            problem = self.net.problem()
+            if problem:
+                raise ActionError(f"{problem} Bitte unter Einrichtung › Verbindungen › Zigbee nachsehen.", 409)
+            with self._lock:
+                if why:
+                    self._auto_restart = time.monotonic()
+                else:
+                    self._asked_restart = time.monotonic()
+            (log.warning if why else log.info)("Zigbee: %s", why or "Neustart, von der Seite aus")
+            began = time.time()
+            self._quick("restart")
+            deadline = time.monotonic() + self.restart_wait
+            while not (self.net.online_at() > began and self.net.problem() is None):
+                if time.monotonic() >= deadline:
+                    message = ("Zigbee2MQTT ist nach dem Neustart noch nicht wieder da – bitte in einer Minute unter "
+                               "Einrichtung › Verbindungen › Zigbee nachsehen.")
+                    self._note_restart(why, False, message)
+                    log.warning("Zigbee: %s", message)
+                    raise ActionError(message, 504)
+                time.sleep(self.poll)
+            self._note_restart(why, True, "Zigbee ist neu gestartet.")
+            log.info("Zigbee: Zigbee2MQTT ist nach dem Neustart wieder da")
+            return {"zigbee": self.view(), "message": "Zigbee ist neu gestartet."}
+        finally:
+            self._restart_lock.release()
+
+    def _note_restart(self, why: str | None, ok: bool, message: str) -> None:
+        with self._lock:
+            self._restarted = {"at": _now(), "auto": bool(why), "ok": ok, "message": message}
+
+    def _counters(self, numbers: list[int]) -> None:
+        """The stick's counters of the last hour (MQTT thread – nothing here may wait). Did it throw away many messages
+        as old ones – after a device was paired anew it may go on doing so until it starts anew: the device switches,
+        but its answers never come –, Zigbee2MQTT starts anew by itself: at most every few hours, and not while devices
+        are searched or a firmware is played in (the next hour says it again, if it goes on)."""
+        thrown = numbers[FRAME_COUNTER] if len(numbers) > FRAME_COUNTER else 0
+        if thrown < FRAME_FAILURES:
+            return
+        said = f"Der Zigbee-Stick hat in der letzten Stunde {thrown} Nachrichten als veraltet verworfen"
+        with self._lock:
+            last = self._auto_restart
+        recent = last is not None and time.monotonic() - last < AUTO_GAP
+        busy = "vor kurzem schon neu gestartet" if recent else self.net.busy()
+        if busy:
+            log.warning("Zigbee: %s – kein Neustart (%s).", said, busy.rstrip("."))
+            return
+        threading.Thread(target=self._restart_alone, args=(f"{said} – Zigbee2MQTT startet von selbst neu.",),
+                         name="zigbee-restart", daemon=True).start()
+
+    def _restart_alone(self, why: str) -> None:
+        try:
+            self._restart(why)
+        except ActionError as exc:
+            log.warning("Zigbee: Der Neustart von selbst hat nicht geklappt – %s", exc)
+        except Exception:
+            log.exception("Fehler beim Neustart von Zigbee2MQTT")
 
     def search(self, on) -> dict:
         """„Geräte suchen“: the network is open for new devices for 3 minutes (on=False closes it again)."""

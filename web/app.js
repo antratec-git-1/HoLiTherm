@@ -95,18 +95,44 @@ async function api(method, url, body, retried = false) {
     if (await unlockSetup(true)) return api(method, url, body, true);
     throw new Error("Abgebrochen – ohne PIN lässt sich die Einrichtung nicht ändern.");
   }
-  if (!res.ok) throw Object.assign(new Error(data.error || `Fehler ${res.status}`), { status: res.status });
+  if (!res.ok) throw Object.assign(new Error(data.error || `Fehler ${res.status}`), { status: res.status, fix: data.fix });
   return data;
 }
 
 let toastTimer = null;
-function toast(msg, error = false) {
+function toast(msg, error = false, fix = null) {   // fix "zigbee-restart": with the button „Zigbee neu starten“
   const el = document.getElementById("toast");
   el.textContent = msg;
+  if (fix === "zigbee-restart") {
+    const button = document.createElement("button");
+    button.className = "small";
+    button.dataset.action = "zigbee-restart";
+    button.textContent = "Zigbee neu starten";
+    el.append(" ", button);
+  }
   el.className = error ? "error" : "";
   el.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (el.hidden = true), error ? 9000 : 4000);
+  toastTimer = setTimeout(() => (el.hidden = true), fix ? 20000 : error ? 9000 : 4000);
+}
+
+async function restartZigbee() {   // „Zigbee neu starten“: after a lamp did not answer, at a switch, in Verbindungen
+  if (busy.has("zigbee-restart")) return;
+  busy.add("zigbee-restart");
+  render();
+  toast("Zigbee startet neu – das dauert etwa eine halbe Minute …");
+  clearTimeout(toastTimer);   // it stays until the answer
+  try {
+    const res = await api("POST", "api/zigbee/restart");
+    toast(res.message || "Zigbee ist neu gestartet.");
+    if (res.zigbee) zigbee = res.zigbee;
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    busy.delete("zigbee-restart");
+    invalidate();
+    await refresh();
+  }
 }
 
 function report(title, data) {
@@ -120,7 +146,7 @@ function report(title, data) {
 async function act(cardKey, fn) {
   if (cardKey) busy.add(cardKey);
   render();
-  try { await fn(); } catch (e) { toast(e.message, true); invalidate(); }
+  try { await fn(); } catch (e) { toast(e.message, true, e.fix); invalidate(); }
   finally { if (cardKey) busy.delete(cardKey); await refresh(); }
 }
 
@@ -1093,7 +1119,7 @@ function lightRoom(g, on) {   // „Licht einschalten“ / „Licht ausschalten�
   if (!g) return;
   act("light:" + g.id, async () => {
     const res = await api("POST", `api/rooms/${encodeURIComponent(g.id)}/light`, { on });
-    toast(`${g.name}: ${res.message}`, !!res.warning);
+    toast(`${g.name}: ${res.message}`, !!res.warning, res.fix);
   });
 }
 
@@ -1101,7 +1127,7 @@ function lightDim(g, step) {   // „heller“ / „dunkler“: the number on th
   if (!g) return;
   act("light:" + g.id, async () => {
     const res = await api("POST", `api/rooms/${encodeURIComponent(g.id)}/light/dim`, { step });
-    if (res.warning || !/^Helligkeit/.test(res.message)) toast(`${g.name}: ${res.message}`, !!res.warning);
+    if (res.warning || !/^Helligkeit/.test(res.message)) toast(`${g.name}: ${res.message}`, !!res.warning, res.fix);
   });
 }
 
@@ -1109,7 +1135,7 @@ function lightOne(id, on) {   // one lamp on its own – on the tile (several la
   if (!id) return;
   act("lamp:" + id, async () => {
     const res = await api("POST", `api/lights/${encodeURIComponent(id)}/switch`, { on });
-    toast(res.message, !!res.warning);
+    toast(res.message, !!res.warning, res.fix);
   });
 }
 
@@ -1117,7 +1143,7 @@ function lampSet(id, body) {   // „Einstellen“: the lamp's new value shows a
   if (!id) return;
   act("lamp:" + id, async () => {
     const res = await api("POST", `api/lights/${encodeURIComponent(id)}/set`, body);
-    if (res.warning || /geht es nicht/.test(res.message)) toast(res.message, !!res.warning);
+    if (res.warning || /geht es nicht/.test(res.message)) toast(res.message, !!res.warning, res.fix);
   });
 }
 
@@ -3259,8 +3285,9 @@ function detectorsCardHTML() {
   if (!sensors.length && !(state.lights || []).length) return "";
   return `<article class="card"><div class="card-head"><h2>Bewegungsmelder</h2></div>
     <p class="hint">Ein Bewegungsmelder merkt, wenn sich im Raum jemand bewegt. Dann schaltet die App dort das Licht ein –
-      und wieder aus, wenn eine Weile nichts mehr los ist. Wie, stellst du im Raum bei „Licht bei Bewegung“ ein. Das
-      schaltet die App, also nur, wenn der Pi läuft.</p>
+      und wieder aus, wenn eine Weile nichts mehr los ist. Wie lange, wie hell und in welcher Lichtfarbe – tagsüber und
+      nachts –, stellst du beim Melder mit „Einstellen ›“ ein; das gilt für seinen ganzen Raum. Das schaltet die App,
+      also nur, wenn der Pi läuft.</p>
     ${sensors.map(detectorTileHTML).join("")}
     ${sensors.length ? "" : '<p class="empty">Noch kein Bewegungsmelder in der App. Einen neuen lernst du mit „+ Gerät hinzufügen“ an.</p>'}
   </article>`;
@@ -3283,6 +3310,7 @@ function detectorTileHTML(x) {
       <dt>Raum</dt><dd><select data-action="detector-room-set" aria-label="Raum von ${esc(x.name)}" ${
         busy.has("detectorroom:" + x.id) ? "disabled" : ""}>${plugRoomOptions(x.room)}</select>${x.room ? ""
         : ' <span class="muted">– ohne Raum schaltet er kein Licht</span>'}</dd>
+      <dt>Licht bei Bewegung</dt><dd>${detectorMotionHTML(x)}</dd>
       <dt>Bewegung</dt><dd>${esc(x.moving ? "gerade" : x.moved ? agoText(x.moved) : "seit dem Start der App noch keine")}${
         x.silent ? `<br><span class="error-text">Meldet sich seit Stunden nicht mehr. Ist die Batterie leer, oder ist er
         zu weit vom Pi weg?</span>` : ""}</dd>
@@ -3297,6 +3325,25 @@ function detectorTileHTML(x) {
       <dt>Gerät</dt><dd>${esc([x.model, z && zigbeeSignal(z.signal)].filter(Boolean).join(" · ") || "–")}</dd>
       <dt>Zigbee-Adresse</dt><dd>${esc(x.id)}</dd>
     </dl></div>`;
+}
+
+function detectorMotionHTML(x) {   // at a motion sensor: „Licht bei Bewegung“ of its room – and the way there
+  const r = x.room && state.rooms.find(y => y.id === x.room);
+  if (!r) return '<span class="muted">– erst einen Raum wählen</span>';
+  return `${r.motion && r.motion.on ? "an" : "aus"} im Raum „${esc(r.name)}“ <button class="small" data-action="motion-go"
+    data-room="${esc(r.id)}">Einstellen ›</button>`;
+}
+
+function goToMotion(id) {   // from a motion sensor to „Licht bei Bewegung“ of its room: the room, its part „Licht“ open
+  if (roomSections.light === false) {
+    roomSections.light = true;
+    localStorage.setItem("heizung.roomSections", JSON.stringify(roomSections));
+  }
+  goToRoom(id);
+  setTimeout(() => {
+    const el = document.querySelector(`[data-motion-room="${CSS.escape(id)}"]`);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, 60);
 }
 
 async function setDetectorRoom(id, room, quiet = false) {   // the room of a motion sensor – true when saved
@@ -3480,7 +3527,11 @@ function buttonTileHTML(b) {
       <dt>Schaltet das Licht im Raum</dt><dd><select data-action="button-room-set" aria-label="Licht für ${esc(b.name)}" ${
         busy.has("buttonroom:" + b.id) ? "disabled" : ""}>${buttonRoomOptions(b.room)}</select></dd>
       <dt>Zustand</dt><dd>${esc(words)}${b.error && b.room && !b.coupled ? `<br><span class="error-text">Koppeln hat
-        nicht geklappt: ${esc(b.error)} Am besten nah am Pi noch einmal eine Taste drücken.</span>` : ""}</dd>
+        nicht geklappt: ${esc(b.error)} Am besten nah am Pi noch einmal eine Taste drücken.</span>` : ""}${
+        b.coupled && (b.missing || []).length ? `<br><span class="error-text">${b.missing.length === 1 ? "Diese Lampe schaltet"
+        : "Diese Lampen schaltet"} er noch nicht direkt: ${esc(b.missing.map(n => `„${n}“`).join(", "))}. Die App versucht es
+        weiter. Hilft das nach ein paar Minuten nicht:</span> <button class="small" data-action="zigbee-restart">Zigbee neu
+        starten</button>` : ""}</dd>
       <dt>Batterie</dt><dd>${b.battery == null ? "–" : low ? `<span class="error-text">${Math.round(b.battery)} % – bitte bald
         wechseln</span>` : `${Math.round(b.battery)} %`}</dd>
       <dt>Zuletzt gedrückt</dt><dd>${b.pressed ? esc(fmtTime(b.pressed)) + " Uhr" : "–"}</dd>
@@ -5572,13 +5623,15 @@ function zigbeeNetHTML(z) {
     const online = net.bridge === "online", count = online ? (net.devices || []).length : n.devices;
     const stickIn = !n.port || p.ports.some(x => x.id === n.port);
     const buttons = s.failed ? b("start", "Neu starten", "primary") + b("stop", "Anhalten")
-      : s.enabled || s.active ? b("stop", "Anhalten") : b("start", "Starten", "primary");
+      : s.enabled || s.active ? (online ? zigbeeRestartButton() : "") + b("stop", "Anhalten")
+      : b("start", "Starten", "primary");
     body = `<ul class="net-list"><li><span class="dot ${dot}"></span><span class="hname"><b>${esc(words)}</b></span></li></ul>
       <dl class="about-facts">
         <dt>Funkkanal</dt><dd>${esc(String(n.channel || net.channel || "–"))}</dd>
         <dt>Stick</dt><dd>${n.port ? esc(zigbeePortName(n.port)) : "–"}${stickIn ? "" : ` <span class="tag bad">steckt nicht</span>`}</dd>
         <dt>Angelernt</dt><dd>${count === 1 ? "1 Gerät" : `${count} Geräte`}</dd>
         ${net.version ? `<dt>Zigbee2MQTT</dt><dd>${esc(net.version)}</dd>` : ""}
+        ${z.restarted ? `<dt>Zuletzt neu gestartet</dt><dd>${esc(zigbeeRestartedText(z.restarted))}</dd>` : ""}
       </dl>
       ${online ? `<p class="hint">Die Geräte stehen unter „Geräte“. Ein neues Thermostat oder eine neue Steckdose lernst du dort
         mit „+ Gerät hinzufügen“ an.</p>` : ""}
@@ -5589,6 +5642,17 @@ function zigbeeNetHTML(z) {
       <div class="row">${buttons}${count === 0 && !s.failed ? b("setup", "Funkkanal ändern …") : ""}</div>`;
   }
   return `<div class="card zigbee-net"><div class="card-head"><h2>Zigbee-Netz</h2></div>${body}</div>`;
+}
+
+function zigbeeRestartButton() {   // „Neu starten“ in Verbindungen › Zigbee – the same as at a lamp that did not answer
+  const going = busy.has("zigbee-restart");
+  return `<button data-action="zigbee-restart" ${going ? "disabled" : ""}>${going ? "startet neu …" : "Neu starten"}</button>`;
+}
+
+function zigbeeRestartedText(r) {   // the last „Zigbee neu starten“ – by hand or by itself
+  const when = `${fmtTime(r.at)} Uhr`;
+  if (!r.ok) return `${when} – ${r.message}`;
+  return r.auto ? `${when}, von selbst: Der Zigbee-Stick hatte viele Nachrichten verworfen.` : `${when}, von Hand.`;
 }
 
 function zigbeeSignal(q) { return q == null ? "" : q >= 100 ? "Funk gut" : q >= 40 ? "Funk mittel" : "Funk schwach"; }
@@ -5751,6 +5815,7 @@ document.addEventListener("click", e => {
     case "room-open": return openRoom(t.dataset.room);
     case "room-back": closeRoom(); return render();
     case "room-go": return goToRoom(t.dataset.room);
+    case "motion-go": return goToMotion(t.dataset.room);
     case "room-sec": return toggleRoomSection(t.dataset.sec);
     case "room-cancel": roomForm = null; return render();
     case "room-color":   // Safari leaves the focus in the name field – the form would not be drawn again
@@ -5840,6 +5905,7 @@ document.addEventListener("click", e => {
     case "zigbee-setup": return zigbeeSetup();
     case "zigbee-start": return zigbeeDo("start", { path: "service", body: { on: true } });
     case "zigbee-stop": return zigbeeStop();
+    case "zigbee-restart": return restartZigbee();
     case "zigbee-unsearch": return zigbeeSearch(false);
     case "zigbee-forget": return zigbeeForget(t.closest("[data-ieee]").dataset.ieee);
     case "logs-email": return logsEmailSave();
