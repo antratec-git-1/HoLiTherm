@@ -1189,8 +1189,13 @@ function lampPanelHTML(l) {   // one lamp in „Einstellen“: on and off, then 
     ${l.dim ? `<div class="lamp-row"><span class="lamp-label">Helligkeit</span>${lampBrightnessHTML(l)}</div>` : ""}
     ${l.kelvins ? `<div class="lamp-row"><span class="lamp-label">Lichtfarbe</span>${lampWhiteHTML(l)}</div>` : ""}
     ${l.hues ? `<div class="lamp-row"><span class="lamp-label">Farbe</span>${lampHueHTML(l)}</div>` : ""}
-    ${l.lost ? '<p class="tile-note">Die Lampe antwortet nicht. Ist der Lichtschalter an der Wand an?</p>' : ""}
+    ${l.lost ? `<p class="tile-note">${esc(lampLostText(l))}</p>` : ""}
   </section>`;
+}
+
+function lampLostText(l) {   // a lamp without connection – no power, or it did not answer the last command
+  const ago = l.heard ? agoText(l.heard) : "";
+  return `Die Lampe antwortet nicht${ago ? ` (zuletzt gemeldet ${ago})` : ""}. Ist der Lichtschalter an der Wand an?`;
 }
 
 function lampBrightnessHTML(l) {   // „dunkler“ and „heller“ in steps of 10 %, the slider for anything in between
@@ -3259,8 +3264,7 @@ function lightTileHTML(l) {
       <dt>Beim Einschalten</dt><dd>${lampDefaultsHTML(l)}</dd>
       <dt>Gerät</dt><dd>${esc([l.model, z && zigbeeSignal(z.signal)].filter(Boolean).join(" · ") || "–")}</dd>
       <dt>Zigbee-Adresse</dt><dd>${esc(l.id)}</dd>
-      ${l.lost ? '<dt>Zustand</dt><dd><span class="error-text">Hat beim letzten Schalten nicht geantwortet. Ist der ' +
-        "Lichtschalter an der Wand an?</span></dd>" : ""}
+      ${l.lost ? `<dt>Zustand</dt><dd><span class="error-text">${esc(lampLostText(l))}</span></dd>` : ""}
     </dl></div>`;
 }
 

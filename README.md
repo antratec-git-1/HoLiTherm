@@ -958,10 +958,20 @@ bleibt an, geschaltet wird in der App.
 - **Keine Antwort:** Hat eine Lampe keinen Strom (Lichtschalter an der Wand aus), antwortet sie nicht. Die App sagt
   das, und die Lampe steht auf „keine Verbindung“, bis sie sich wieder meldet; „heller“ und „dunkler“ lassen sie so
   lange aus. Antwortet keine Lampe des Raums, kommt eine Fehlermeldung.
+- **Ohne Strom erkennen** (ab 0.5.6): Hat eine Lampe 10 Minuten nichts gesagt, fragt die App sie nach ihrem Zustand,
+  bei keiner Antwort gleich noch einmal (je bis zu 6 Sekunden). Antwortet sie beide Male nicht, hat sie keinen Strom
+  (Lichtschalter an der Wand aus) oder keine Verbindung: Sie steht auf „keine Verbindung“ statt auf ihrem letzten
+  Zustand, bis sie sich wieder meldet – bekommt sie wieder Strom, meldet sie sich von selbst. Unter *Einstellen ›* und
+  *Geräte › Licht* steht dann „Die Lampe antwortet nicht (zuletzt gemeldet …). Ist der Lichtschalter an der Wand
+  an?“, und [Licht bei Bewegung](#licht-bewegungsmelder) hält sie nicht mehr für eingeschaltet. Nicht gefragt wird,
+  solange Zigbee2MQTT nicht läuft, Geräte gesucht werden oder eine Firmware eingespielt wird. Grund: Bis 0.5.5 stand
+  eine Lampe ohne Strom auf ihrem letzten Zustand – auf dem echten Pi gut zwei Wochen lang auf „an“ (18.12.2026).
 - **Schalter:** ab 0.4.23, siehe [Licht: Schalter](#licht-schalter). **Bewegungsmelder:** ab 0.4.24, siehe
   [Licht: Bewegungsmelder](#licht-bewegungsmelder).
 - **Protokoll:** Wann jemand das Licht schaltet, steht nur im
-  [ausführlichen Protokoll](#protokoll-wenn-etwas-schiefgeht); wenn eine Lampe nicht antwortet, steht es immer drin.
+  [ausführlichen Protokoll](#protokoll-wenn-etwas-schiefgeht); wenn eine Lampe nicht antwortet, steht es immer drin –
+  ab 0.5.6 einmal, bis sie sich wieder meldet, etwa „Licht: … antwortet nicht, still seit 21:05 – ohne Strom
+  (Lichtschalter an der Wand aus)?“.
 - **Nur simuliert geprüft:** mit nachgebauten Lampen in `tests/fake_mqtt.py` (`tests/test_light.py`) und in der Demo
   (`uebergabe/demo_server.py … licht`). Mit echten Lampen noch nicht.
 - **Schnittstelle:** ohne PIN `POST /api/rooms/<Raum>/light` (`{"on": true}` oder `false`), `POST

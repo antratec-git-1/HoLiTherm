@@ -331,6 +331,74 @@ class AskTest(Base):
         self.assertEqual(self.service.dim_room_light(self.wohn, {"step": 1})["brightness"], 60)
 
 
+class QuietTest(Base):
+    """0.5.6 (18.12.2026): A real lamp without power – the light switch at the wall off – stood for days on „an“, its
+    last state, and „Licht bei Bewegung“ took it for on. Now the app asks a lamp that has said nothing for LIGHT_QUIET
+    seconds; one that does not answer twice counts as without connection until it says something again."""
+
+    def setUp(self):
+        super().setUp()
+        for name, value in (("LIGHT_QUIET", 2.0), ("LIGHT_ANSWER", 0.3)):
+            patcher = mock.patch(f"heizapp.service.{name}", value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def gets(self, ieee) -> list[dict]:
+        return [body for i, kind, body in self.z2m.commands if i == ieee and kind == "get"]
+
+    def look(self):   # what the poller does at every look – and wait until the questions are over
+        self.service._lamps_look()
+        until(lambda: not self.service._lamps_asking)
+
+    def seen(self) -> dict:   # the lamps as the app sees them – without asking them anything (the page asks)
+        return {x["id"]: (x["state"], x["lost"]) for x in self.service._light_list(self.service.store.snapshot())}
+
+    def test_a_lamp_without_power_is_found(self):
+        self.z2m.report(HUE, state="ON")
+        until(lambda: self.seen()[HUE] == ("ON", False))
+        self.z2m.asleep.add(HUE)   # switched off at the wall: it hears nothing
+        self.look()   # all said something just now: none is asked
+        self.assertEqual([self.gets(x) for x in (FLOALT, INNR, HUE)], [[], [], []])
+        time.sleep(3.0)   # last_seen counts in whole seconds
+        with self.assertLogs("heizapp.service", level=logging.INFO) as said:
+            self.look()
+        self.assertEqual([self.gets(x) for x in (FLOALT, INNR, HUE)],
+                         [[{"state": ""}], [{"state": ""}], [{"state": ""}, {"state": ""}]])   # HUE a second time
+        self.assertEqual(len(said.records), 1)
+        self.assertRegex(said.records[0].getMessage(), r"^Licht: Lampe 00F3 antwortet nicht, still seit (gestern )?"
+                                                       r"\d\d:\d\d – ohne Strom \(Lichtschalter an der Wand aus\)\?$")
+        self.assertEqual(self.seen(), {FLOALT: ("ON", False), INNR: ("OFF", False), HUE: ("ON", True)})
+        self.look()   # the others answered just now, HUE counts as without connection: none is asked again
+        self.assertEqual([len(self.gets(x)) for x in (FLOALT, INNR, HUE)], [1, 1, 2])
+        self.z2m.asleep.discard(HUE)
+        self.z2m.report(HUE, state="ON")   # power again: it says something by itself (Zigbee2MQTT asks it, really)
+        until(lambda: self.seen()[HUE] == ("ON", False))
+
+    def test_the_protocol_says_it_once(self):
+        self.place(FLOALT, self.wohn)
+        self.place(HUE, self.wohn)
+        self.z2m.asleep.add(HUE)
+        with self.assertLogs("heizapp.service", level=logging.INFO) as said:
+            self.service.switch_room_light(self.wohn, {"on": True})
+            self.service.switch_room_light(self.wohn, {"on": False})   # still without connection: no second line
+            time.sleep(3.0)
+            self.look()   # without connection already: not asked
+        self.assertEqual([r.getMessage() for r in said.records], ["Licht: Lampe 00F3 hat nicht geantwortet"])
+        self.assertEqual(self.gets(HUE), [])
+
+    def test_not_while_zigbee_is_busy(self):
+        self.z2m.asleep.add(HUE)
+        time.sleep(3.0)
+        with mock.patch.object(self.net, "busy", return_value="Gerade werden Geräte gesucht."):
+            self.service._lamps_look()
+        self.z2m.stop()   # Zigbee2MQTT does not run
+        until(lambda: self.net.problem())
+        self.service._lamps_look()
+        self.assertFalse(self.service._lamps_asking)
+        self.assertEqual([body for _, kind, body in self.z2m.commands if kind == "get"], [])
+        self.assertEqual(self.seen()[HUE], ("OFF", False))
+
+
 class SetupTest(Base):
     def test_name_and_room(self):
         self.assertEqual(self.service.rename_light(FLOALT, {"name": "  Decke\n Wohnzimmer "}),

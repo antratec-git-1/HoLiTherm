@@ -53,6 +53,8 @@ LIGHT_ANSWER = 6.0      # seconds the lamps have to confirm a command, all toget
 LIGHT_STEP = 10         # per cent „heller“ and „dunkler“ change the brightness …
 LIGHT_MIN = 10          # … down to this: „dunkler“ never switches the light off
 LIGHT_ASK = 60.0        # seconds before the app asks a lamp again for what it has not said (twice as long each time)
+LIGHT_QUIET = 10 * 60   # seconds a lamp may say nothing before the app asks it whether it is there – one without power
+                        # (the light switch at the wall off) answers nothing: „keine Verbindung“, not its last state
 NOT_SAID = "Die Lampe hat ihre Helligkeit noch nicht gemeldet – bitte gleich noch einmal versuchen."
 GROUP_PREFIX = "schalter-"   # the Zigbee group of a switch, with the lamps of its room: schalter-<its address>
 GROUP_RETRY = (60.0, 300.0)   # seconds before the app tries again to put a lamp into a group or take it out (it did
@@ -262,6 +264,7 @@ class Service:
         self._light_lost: dict[str, int] = {}   # lamp -> number of its last message when it did not answer
         self._light_asked: dict[str, tuple[int, float]] = {}   # lamp -> (times asked, when last: monotonic)
         self._light_hue: dict[str, str] = {}   # lamp -> the colour (LIGHT_HUES) the app gave it last
+        self._lamps_asking = False   # _ask_quiet is asking the lamps that said nothing for a while, just now
         self._buttons = ThreadPoolExecutor(max_workers=1, thread_name_prefix="schalter")   # one press after the other
         self._coupler = ThreadPoolExecutor(max_workers=1, thread_name_prefix="koppeln")   # groups and couplings, in turn
         self._coupling: set[str] = set()   # switches waiting there to be coupled
@@ -345,6 +348,7 @@ class Service:
                 self.poll_sensors()
                 if self.zigbee:
                     self._aftercare_check()
+                    self._lamps_look()
                 self._record()
                 self._record_energy()
                 now = self.now()
@@ -2980,8 +2984,8 @@ class Service:
         """Every lamp in the Zigbee network, for the start page and Geräte › Licht: what it reports (brightness in
         per cent, colour temperature in kelvin – None while it shows a colour), what it can (dim, kelvins: its range,
         colors: the colours of light in it, hues: colours), its room, what the app sets when it switches it on (color,
-        level) – and lost: it did not answer the last command and has not reported since. ask: ask the lamps for what
-        they have not said."""
+        level) – and lost: it did not answer the last command, or the question after it had said nothing for a while
+        (_ask_quiet), and has not reported since. ask: ask the lamps for what they have not said."""
         out = []
         for item in self.zigbee.lights() if self.zigbee else []:
             lid = item["ieee"]
@@ -2993,7 +2997,8 @@ class Service:
             level = (data.get("light_levels") or {}).get(lid)
             lost = self._light_lost.get(lid)
             if lost is not None and (v.get("seq") or 0) > lost:   # it has reported since: it is back
-                self._light_lost.pop(lid, None)
+                if self._light_lost.pop(lid, None) is not None:
+                    log.debug("Licht: %s meldet sich wieder", self._light_name(lid, data))
                 lost = None
             if ask:
                 self._ask_light(lid, v, caps, lost is not None)
@@ -3026,6 +3031,50 @@ class Service:
             return
         if self.zigbee.send(lid, want, "get") is not None:
             self._light_asked[lid] = (times + 1, now)
+
+    def _lamps_look(self) -> None:
+        """Every look of the poller: a lamp that has said nothing for LIGHT_QUIET seconds is asked whether it is still
+        there (_ask_quiet, in the background) – not while Zigbee2MQTT does not run, devices are searched or a firmware
+        goes in, and not one that counts as without connection already: with power again it says something by
+        itself (Zigbee2MQTT asks a lamp that comes back for its state), and the app sees it."""
+        if self._lamps_asking or self.zigbee is None or self.zigbee.problem() or self.zigbee.busy():
+            return
+        now = time.time()
+        quiet = [item["ieee"] for item in self.zigbee.lights() if item["ieee"] not in self._light_lost
+                 and now - ((self.zigbee.light(item["ieee"]) or {}).get("heard") or 0.0) >= LIGHT_QUIET]
+        if not quiet:
+            return
+        self._lamps_asking = True
+        try:
+            self._pool.submit(self._ask_quiet, quiet)
+        except RuntimeError:   # the app is ending
+            self._lamps_asking = False
+
+    def _ask_quiet(self, lamps: list[str]) -> None:
+        """Ask each of these lamps for its state – once more if it does not answer within LIGHT_ANSWER seconds (it may
+        have been busy just then). One that does not answer has no power (the light switch at the wall is off) or no
+        connection: it counts as without connection, as after a command it did not answer, until it says something
+        again – the start page shows „keine Verbindung“ instead of its last state, and „Licht bei Bewegung“ no longer
+        takes it for on. The protocol says it once."""
+        try:
+            for lid in lamps:
+                if lid in self._light_lost:
+                    continue
+                answer = self.zigbee.answers(lid, LIGHT_ANSWER)
+                if answer is False:
+                    answer = self.zigbee.answers(lid, LIGHT_ANSWER)
+                if answer is None:   # the question could not go out (Zigbee2MQTT stopped meanwhile): the next look
+                    return
+                if not answer:
+                    v = self.zigbee.light(lid) or {}
+                    self._light_lost[lid] = v.get("seq") or 0
+                    log.info("Licht: %s antwortet nicht%s – ohne Strom (Lichtschalter an der Wand aus)?",
+                             self._light_name(lid), f", still seit {self._since_text(v['heard'])}" if v.get("heard")
+                             else "")
+        except Exception:  # a background look must never take the app down
+            log.exception("Fehler beim Nachfragen bei den Lampen")
+        finally:
+            self._lamps_asking = False
 
     def _find_light(self, lid: str, data: dict) -> dict:
         lamp = next((x for x in self._light_list(data) if x["id"] == lid), None)
@@ -3066,16 +3115,19 @@ class Service:
                         and (payload.get("brightness") is None
                              or (isinstance(level, (int, float)) and abs(level - payload["brightness"]) <= 3)))
             return check
-        deadline, missed = time.monotonic() + LIGHT_ANSWER, []
+        deadline, missed, known = time.monotonic() + LIGHT_ANSWER, [], set(self._light_lost)
         for lid, after in sent.items():
             if self.zigbee.wait(lid, after, done(wanted[lid]), max(0.0, deadline - time.monotonic())) is None:
                 missed.append(lid)
                 self._light_lost[lid] = (self.zigbee.light(lid) or {}).get("seq") or 0
             else:
                 self._light_lost.pop(lid, None)
-        if missed:
-            log.warning("Licht: %s %s nicht geantwortet", " und ".join(self._light_name(x) for x in missed),
-                        "hat" if len(missed) == 1 else "haben")
+        fresh = [lid for lid in missed if lid not in known]   # one without connection before: the protocol knows it
+        if fresh:
+            log.warning("Licht: %s %s nicht geantwortet", " und ".join(self._light_name(x) for x in fresh),
+                        "hat" if len(fresh) == 1 else "haben")
+        elif missed:
+            log.debug("Licht: %s weiter ohne Verbindung", " und ".join(self._light_name(x) for x in missed))
         return missed
 
     @staticmethod
