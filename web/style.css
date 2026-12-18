@@ -84,6 +84,10 @@ input[type="number"] { width: 72px; }
 .segmented button.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .segmented button.active:disabled { opacity: 1; }
 .segmented-text { font-size: 13px; margin-top: 4px; }
+/* „Regelung“ has four buttons: on a narrow phone they wrap into two lines instead of reaching out of the card */
+.segmented.fit { flex-wrap: wrap; max-width: 100%; gap: 1px; background: var(--line); }
+.segmented.fit button { flex: 1 1 auto; }
+.segmented.fit button + button { border-left: 0; }
 
 .plan-row { display: flex; gap: 8px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
 .plan-row select { flex: 1; min-width: 140px; }
@@ -449,8 +453,9 @@ dd { margin: 0; word-break: break-word; }
 /* „Verlauf“ of a room (opened from its tile or its card in the setup) and „Strom und Kosten“.
    Chart colours checked for colour blindness and 3:1 against the card, light and dark: heating warm, window open blue;
    no values hatched grey (texture, named in the legend and the tooltip). */
-:root { --chart-heat: #8a3412; --chart-win: #2f7fc0; --chart-power: #0d5960; }
-@media (prefers-color-scheme: dark) { :root { --chart-heat: #c8743e; --chart-win: #4a9ad6; --chart-power: #5fb8bf; } }
+:root { --chart-heat: #8a3412; --chart-win: #2f7fc0; --chart-power: #0d5960; --chart-valve: #5b4a9e; }
+@media (prefers-color-scheme: dark) { :root { --chart-heat: #c8743e; --chart-win: #4a9ad6; --chart-power: #5fb8bf;
+  --chart-valve: #b3a1e6; } }
 .tile-history { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 52px;
                 padding: 8px 14px; border: 0; border-radius: 14px; background: var(--pill); font-size: 17px; text-align: left;
                 touch-action: manipulation; }
@@ -525,6 +530,8 @@ body.sheet-open { overflow: hidden; }
 .hist-svg .soll { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 5 4; }
 .hist-svg .heat { fill: var(--chart-heat); }
 .hist-svg .win { fill: var(--chart-win); }
+.hist-svg .valve { fill: var(--chart-valve); fill-opacity: 0.22; }
+.hist-svg .valve-line { fill: none; stroke: var(--chart-valve); stroke-width: 2; stroke-linejoin: round; }
 .hist-svg .qbar { fill: var(--chart-power); }   /* not .bar: that one is the plan bar, 16 px high */
 .hist-svg .gap { fill: url(#hist-hatch); }
 .hist-svg .gap-line { stroke: var(--off); stroke-width: 2; }
@@ -542,6 +549,7 @@ body.sheet-open { overflow: hidden; }
 .key.soll { height: 0; border-radius: 0; border-top: 2px dashed var(--muted); }
 .key.heat { background: var(--chart-heat); }
 .key.win { background: var(--chart-win); }
+.key.valve { background: var(--chart-valve); }
 .key.power { background: var(--chart-power); }
 .key.gap { background: repeating-linear-gradient(45deg, var(--off) 0 2px, transparent 2px 5px); box-shadow: inset 0 0 0 1px var(--off); }
 .hist-devices { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 16px; }

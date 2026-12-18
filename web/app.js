@@ -1535,7 +1535,8 @@ function historyBodyHTML(d, from) {
   if (costs && d.eur != null) stats.push(["Kosten", "etwa " + euroText(d.eur)]);
   if (win >= 60) stats.push(["Fenster offen", durText(win)]);
   const legend = [["ist", "im Raum"], ["soll", "eingestellt"], ["heat", "heizt"]]
-    .concat(m.hasWin ? [["win", "Fenster offen"]] : [], m.gaps.length ? [["gap", "keine Werte"]] : []);
+    .concat(m.hasWin ? [["win", "Fenster offen"]] : [], m.hasValve ? [["valve", "Ventil offen"]] : [],
+      m.gaps.length ? [["gap", "keine Werte"]] : []);
   const devices = d.devices.length > 1 || setup ? `<ul class="hist-devices">${d.devices.map(x => `<li>${
     deviceIcon({ kind: x.kind, online: true })}<span>${esc(x.name)}</span><span class="dval">${esc(durText(x.heat_s))}${
     costs && x.kwh != null ? ` · etwa ${esc(kwhText(x.kwh))}` : ""}${
@@ -1551,6 +1552,8 @@ function historyBodyHTML(d, from) {
     notes.push(`Ohne Leistung kein Strom: ${d.power_missing.join(", ")}. Eintragen unter „Strom“ › „Strom und Kosten“.`);
   if (setup && d.kwh != null && d.price_ct == null) notes.push("Ohne Strompreis keine Kosten. Eintragen unter „Strom“ › „Strom und Kosten“.");
   if (costs && d.devices.some(x => x.kind === "zigbee")) notes.push("Thermostate zählen nur die Heizdauer, die Wärme kommt vom Heizkessel.");
+  if (m.hasValve) notes.push("Ventil: so weit war es im Schnitt offen – nach den Werten, die das Thermostat bekommen hat. " +
+    "Es meldet das nicht selbst.");
   return `<dl class="hist-stats">${stats.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>
     <div class="hist-chart" id="hist-chart"></div>
     <ul class="hist-legend">${legend.map(([k, label]) => `<li><span class="key ${k}" aria-hidden="true"></span>${label}</li>`).join("")}</ul>
@@ -1709,7 +1712,7 @@ function histModel(d) {  // the day in five-minute steps: points by time, the st
   }
   if (d.now != null && gaps.length && gaps[gaps.length - 1][1] === until && !byT.has(until - d.slot))
     gaps[gaps.length - 1][1] = Math.min(until, Math.max(gaps[gaps.length - 1][0], d.now));   // not past „jetzt“
-  return { byT, gaps, until, hasWin: d.points.some(p => p.fenster > 0) };
+  return { byT, gaps, until, hasWin: d.points.some(p => p.fenster > 0), hasValve: d.points.some(p => p.ventil != null) };
 }
 
 function runs(points, slot, test) {  // neighbouring five minutes that pass test(), as lists
@@ -1728,8 +1731,10 @@ function drawHistoryChart() {
   if (!box || !d) return;
   const m = histModel(d), n = v => v.toFixed(1);
   const W = Math.max(280, Math.round(box.clientWidth || 600));
-  const left = 42, right = 12, top = 22, plotH = W < 520 ? 170 : 220, laneH = 22;
-  const laneTop = top + plotH + 10, laneBase = laneTop + laneH, axisY = laneBase + 20, H = axisY + 6;
+  const left = 42, right = 12, top = 22, plotH = W < 520 ? 170 : 220, laneH = 22, valveH = 36;
+  const laneTop = top + plotH + 10, laneBase = laneTop + laneH;
+  const valveTop = laneBase + 12, valveBase = m.hasValve ? valveTop + valveH : laneBase;   // „Ventil“: 0 … 100 %
+  const axisY = valveBase + 20, H = axisY + 6;
   const x0 = left, x1 = W - right, span = d.end - d.start;
   const X = t => x0 + (t - d.start) / span * (x1 - x0);
   // temperature scale around what the room measured; a setpoint far below (switched off) sits on the bottom edge
@@ -1751,7 +1756,7 @@ function drawHistoryChart() {
       `<text class="ylab" x="${x0 - 8}" y="${n(Y(v) + 4)}">${v}°</text>`);
   for (const tick of d.ticks) {
     const x = X(tick.t), anchor = tick.t <= d.start ? "start" : tick.t >= d.end ? "end" : "middle";
-    if (tick.t > d.start && tick.t < d.end) parts.push(`<line class="grid" x1="${n(x)}" x2="${n(x)}" y1="${top}" y2="${laneBase}"/>`);
+    if (tick.t > d.start && tick.t < d.end) parts.push(`<line class="grid" x1="${n(x)}" x2="${n(x)}" y1="${top}" y2="${valveBase}"/>`);
     parts.push(`<text class="xlab" x="${n(x)}" y="${axisY}" text-anchor="${anchor}">${esc(tick.label)}</text>`);
   }
   // heating strip: every five minutes as high as it heated in them; window open in blue behind it
@@ -1764,6 +1769,18 @@ function drawHistoryChart() {
   }
   parts.push(`<line class="lane-base" x1="${x0}" x2="${x1}" y1="${laneBase}" y2="${laneBase}"/>` +
     `<text class="ylab" x="${x0 - 8}" y="${laneBase - 6}">heizt</text>`);
+  if (m.hasValve) {   // how far the valve was open: a step line over its area, 0 … 100 %
+    const VY = v => valveBase - valveH * Math.max(0, Math.min(100, v)) / 100;
+    for (const r of runs(d.points, d.slot, p => p.ventil != null)) {
+      let line = "";
+      for (const p of r) line += `${line ? "V" : "M" + n(X(p.t)) + " "}${n(VY(p.ventil))}H${n(X(p.t + d.slot))}`;
+      parts.push(`<path class="valve" d="${line}V${valveBase}H${n(X(r[0].t))}Z"/><path class="valve-line" d="${line}"/>`);
+    }
+    parts.push(`<line class="grid" x1="${x0}" x2="${x1}" y1="${valveTop}" y2="${valveTop}"/>` +
+      `<line class="lane-base" x1="${x0}" x2="${x1}" y1="${valveBase}" y2="${valveBase}"/>` +
+      `<text class="ylab" x="${x0 - 8}" y="${valveTop + 4}">100%</text>` +
+      `<text class="ylab" x="${x0 - 8}" y="${valveBase - 4}">Ventil</text>`);
+  }
   // setpoint as steps (dashed) and room temperature as a line – both broken where values are missing
   let sollPath = "", istPath = "", before = null;
   for (const p of d.points) {
@@ -1780,12 +1797,13 @@ function drawHistoryChart() {
       parts.push(`<circle class="ist-dot" cx="${n(X(p.t + d.slot / 2))}" cy="${n(Y(p.ist))}" r="2.5"/>`);
   if (d.now != null && d.now < d.end) {
     const x = X(d.now);
-    parts.push(`<line class="now" x1="${n(x)}" x2="${n(x)}" y1="${top - 4}" y2="${laneBase}"/>` +
+    parts.push(`<line class="now" x1="${n(x)}" x2="${n(x)}" y1="${top - 4}" y2="${valveBase}"/>` +
       `<text class="now-lab" x="${n(x)}" y="${top - 8}" text-anchor="${x > x1 - 24 ? "end" : x < x0 + 24 ? "start" : "middle"}">jetzt</text>`);
   }
-  parts.push(`<g class="cross" visibility="hidden"><line y1="${top}" y2="${laneBase}"/><circle r="5"/></g>`);
+  parts.push(`<g class="cross" visibility="hidden"><line y1="${top}" y2="${valveBase}"/><circle r="5"/></g>`);
   box.innerHTML = `<svg class="hist-svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${
-    esc(`Temperatur im Raum und Heizzeiten, ${d.label}`)}">${parts.join("")}</svg><div class="hist-tip" hidden></div>`;
+    esc(`Temperatur im Raum und Heizzeiten${m.hasValve ? " und Ventilöffnung" : ""}, ${d.label}`)}">${
+    parts.join("")}</svg><div class="hist-tip" hidden></div>`;
   box._geo = { d, m, X, Y, x0, x1, top, W };
   box.onpointermove = box.onpointerdown = ev => {
     const t = histSlotAt(ev);
@@ -1823,6 +1841,7 @@ function showHistHover() {  // crosshair and the values of the five minutes at h
     if (p.soll != null) lines.push(`eingestellt ${degShort(p.soll)}`);
     if (p.da === 0) lines.push("keine Verbindung");
     else if (p.da != null) lines.push(p.heizt >= 30 ? `heizt ${durText(p.heizt)}` : "heizt nicht");
+    if (p.ventil != null) lines.push(`Ventil ${p.ventil} % offen`);
     if (p.fenster >= 30) lines.push("Fenster offen");
   }
   tip.innerHTML = lines.map(l => `<span>${l}</span>`).join("");
@@ -1836,20 +1855,23 @@ function hourTableHTML(d) {  // „Stunde für Stunde“: the same day as a tabl
   const rows = new Map();
   for (const p of d.points) {
     const hour = Number(histClock(p.t, d).slice(0, 2));
-    const r = rows.get(hour) || { hour, ist: [], soll: null, heat: 0, win: 0 };
+    const r = rows.get(hour) || { hour, ist: [], soll: null, heat: 0, win: 0, valve: [] };
     if (p.ist != null) r.ist.push(p.ist);
     if (p.soll != null) r.soll = p.soll;
+    if (p.ventil != null) r.valve.push(p.ventil);
     r.heat += p.heizt || 0;
     r.win += p.fenster || 0;
     rows.set(hour, r);
   }
   const list = [...rows.values()].sort((a, b) => a.hour - b.hour);
   if (!list.length) return "";
-  const anyWin = list.some(r => r.win >= 60);
+  const anyWin = list.some(r => r.win >= 60), anyValve = list.some(r => r.valve.length);
   return `<details class="hist-table" ${hist && hist.table ? "open" : ""}><summary>Stunde für Stunde</summary><table>
-    <thead><tr><th>Uhrzeit</th><th>im Raum</th><th>eingestellt</th><th>geheizt</th>${anyWin ? "<th>Fenster offen</th>" : ""}</tr></thead>
+    <thead><tr><th>Uhrzeit</th><th>im Raum</th><th>eingestellt</th><th>geheizt</th>${
+      anyValve ? "<th>Ventil</th>" : ""}${anyWin ? "<th>Fenster offen</th>" : ""}</tr></thead>
     <tbody>${list.map(r => `<tr><td>${r.hour} Uhr</td><td>${r.ist.length ? deg(avg(r.ist)) : "–"}</td><td>${
       r.soll == null ? "–" : degShort(r.soll)}</td><td>${durText(r.heat)}</td>${
+      anyValve ? `<td>${r.valve.length ? Math.round(avg(r.valve)) + " %" : "–"}</td>` : ""}${
       anyWin ? `<td>${r.win >= 60 ? durText(r.win) : "–"}</td>` : ""}</tr>`).join("")}</tbody></table></details>`;
 }
 
@@ -4115,16 +4137,20 @@ function regulationHTML(h) {
   const r = h.regulation || {}, sending = busy.has("regulation:" + h.id);
   const button = (active, data, label) => `<button class="${active ? "active" : ""}" data-action="trv-regulation" ${data}
     aria-pressed="${active}" ${h.online && !sending ? "" : "disabled"}>${label}</button>`;
-  const row = (label, buttons, text) => `<dt>${label}</dt><dd><div class="segmented" role="group" aria-label="${label}">${
-    buttons}</div>${text ? `<div class="segmented-text muted">${esc(text)}</div>` : ""}</dd>`;
+  const row = (label, buttons, text, fit) => `<dt>${label}</dt><dd><div class="segmented${fit ? " fit" : ""}" role="group"
+    aria-label="${label}">${buttons}</div>${text ? `<div class="segmented-text muted">${esc(text)}</div>` : ""}</dd>`;
   const comma = x => String(x).replace(".", ",");
   const text = sending ? "wird gesendet …"
     : r.mode === "werk" ? "Ganz auf, bis es warm ist, dann ganz zu."
-    : r.mode === "sanft" ? "Öffnet das Ventil nur so weit wie nötig – wie ein normaler Thermostatkopf."
+    : r.mode === "sanft" ? "Öffnet das Ventil nur so weit wie nötig – wie ein normaler Thermostatkopf. Wie weit, meldet es nicht."
     : r.mode === "stufen" ? "Auf und zu wie ab Werk, aber sanfter. Die passenden Werte zeigt das Ausprobieren."
+    : r.mode === "gleich" ? "Die App hält das Ventil fast gleich weit offen und stellt es nach jeder Stunde ein wenig nach. " +
+      "Wie weit es offen war, steht im Verlauf."
     : "Das Thermostat hat noch nicht gemeldet, wie es regelt.";
-  let html = row("Regelung", [["werk", "Ab Werk"], ["sanft", "Sanft"], ["stufen", "Stufen"]]
-    .map(([mode, label]) => button(r.mode === mode, `data-mode="${mode}"`, label)).join(""), text);
+  let html = row("Regelung", [["werk", "Ab Werk"], ["sanft", "Sanft"], ["stufen", "Stufen"], ["gleich", "Gleichmäßig"]]
+    .map(([mode, label]) => button(r.mode === mode, `data-mode="${mode}"`, label)).join(""), text, true);
+  if (r.mode === "gleich") html += steadyHTML(h, r);
+  else if (h.valve != null) html += `<dt>Ventil</dt><dd>jetzt ${h.valve} % offen <span class="muted">· laut Einstellung</span></dd>`;
   if (r.mode === "stufen") {
     html += row("Stufe", STUFEN.map((p, i) => button(r.heat === p, `data-heat="${p}"`, i + 1)).join(""),
         r.heat == null ? "" : `Beim Heizen höchstens ${r.heat} % offen.`)
@@ -4134,6 +4160,18 @@ function regulationHTML(h) {
         r.spielraum == null ? "" : `Heizt wieder, sobald es ${comma(r.spielraum)} °C kälter ist als eingestellt.`);
   }
   return html;
+}
+
+function steadyHTML(h, r) {
+  // „Gleichmäßig“ (heizapp.valve): what the valve does now and what the app has learned per setpoint
+  const now = h.valve != null ? ` Jetzt ${h.valve} % offen.` : "";
+  const state = r.phase === "auf" ? `Heizt gerade auf: beim Heizen ganz auf, bis es fast warm ist. Danach ${r.p} %.`
+    : r.phase === "zu" ? ({ warm: "Gerade zu warm", aus: "Ausgeschaltet", fenster: "Fenster offen" }[r.why] || "Gerade zu") +
+      `: in den Pausen zu, beim Heizen ${r.heat} %.`
+    : `Beim Heizen ${r.heat} %, in den Pausen ${r.idle} %.`;
+  const learned = (r.learned || []).map(([t, p]) => `${p} % bei ${degShort(t)}`).join(" · ");
+  return `<dt>Ventil</dt><dd>${esc(state + now)}</dd>` +
+    (learned ? `<dt>Gelernt</dt><dd>${esc(learned)}</dd>` : "");
 }
 
 const OTA_BATTERY = 70;   // per cent the battery needs for a firmware update (heizapp.trv.OTA_BATTERY)
@@ -4166,7 +4204,8 @@ function firmwareHTML(h) {  // the firmware and its update: start, progress (rep
 }
 
 async function setRegulation(heaterId, data) {
-  // data: the button's data-mode („werk“, „sanft“, „stufen“) – or in Stufen one of data-heat, data-idle, data-spielraum
+  // data: the button's data-mode („werk“, „sanft“, „stufen“, „gleich“) – or in Stufen one of data-heat, data-idle,
+  // data-spielraum
   const key = "regulation:" + heaterId;
   if (busy.has(key)) return;
   const body = { mode: data.mode || "stufen" };

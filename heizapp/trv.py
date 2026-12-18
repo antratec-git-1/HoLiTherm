@@ -31,7 +31,11 @@ gelesen am 25.11.2026):
 Die Regelung hat drei Arten (regulation): „Ab Werk“, „Sanft“ und „Stufen“ – auf und zu wie ab Werk, aber nur so weit,
 wie die Stufe sagt, in den Pausen einen Spalt offen und schon kurz unter dem Sollwert wieder heizend. Welche Werte
 passen, zeigt erst das Ausprobieren am echten Heizkörper. Hat das Thermostat noch nicht gesagt, wie es regelt, fragt
-die App es einmal danach (…/get, höchstens alle 30 Minuten).
+die App es einmal danach (…/get, höchstens alle 30 Minuten). Die vierte Art, „Gleichmäßig“ (ab 0.5.7), ist eine der
+App (heizapp.valve): das Thermostat regelt dabei wie bei „Stufen“, die App stellt die beiden Werte (set_valve).
+Wie weit das Ventil offen ist, meldet das Thermostat nicht (in Zigbee2MQTT gibt es dafür keinen Wert, 18.12.2026);
+ohne „sanft“ weiß die App es aber aus den Werten, die es hat: beim Heizen heating_valve_position, sonst
+idle_valve_position (opening).
 Eine neue Firmware spielt heizapp.zigbee_net ein; die App verlangt dafür mindestens 70 % Batterie (Rat von
 Zigbee2MQTT: ein Update braucht viel Strom). Nach dem Update (1.1.0 → 1.1.3 am 25.11.2026) hatte das echte Thermostat
 „sanft“ vergessen und stand auf Aus. Deshalb merkt sich die App vorher, was eingestellt ist (keep_settings, KEEP), nimmt
@@ -397,6 +401,35 @@ class Thermostat:
 
     def ensure(self, name: str, value) -> None:
         self.set(name, value)   # set() sends nothing if the thermostat has the value already
+
+    def valve(self) -> dict:
+        """What the thermostat reports of its valve: smart („ON“ / „OFF“ / None), heat and idle (per cent),
+        spielraum (°C) – None for what it has not said."""
+        v = (self.net.thermostat(self.ieee) or {}).get("values") or {}
+        heat, idle, accuracy = (_number(v.get(k)) for k in VALVE)
+        return {"smart": v.get(SMART), "heat": None if heat is None else round(heat),
+                "idle": None if idle is None else round(idle),
+                "spielraum": None if accuracy is None else round(-accuracy, 1), "heating": v.get("running_state") == "heat"}
+
+    def opening(self) -> int | None:
+        """How far the valve is open now (per cent), from the positions it was given – the thermostat does not say it:
+        while it heats the one for heating, else the one for the pauses. None with „sanft“ (it finds the opening
+        itself) or while it has not said its positions."""
+        v = self.valve()
+        if v["smart"] != "OFF" or v["heat"] is None or v["idle"] is None:
+            return None
+        return v["heat"] if v["heating"] else v["idle"]
+
+    def set_valve(self, heat: int, idle: int, spielraum: float) -> None:
+        """„Gleichmäßig“ (heizapp.valve): the positions the app wants – per cent while heating and in the pauses, °C
+        below the setpoint at which it heats again. „Sanft“ goes off first: with it on, they do not count. ValueError
+        for what the thermostat does not take."""
+        if not (isinstance(heat, int) and isinstance(idle, int) and 0 <= idle < heat <= 100) \
+                or not any(abs(spielraum - x) < 0.01 for x in SPANS):
+            raise ValueError(f"Ventil {heat} % / {idle} % / {spielraum} °C geht nicht")
+        if self.valve()["smart"] != "OFF":
+            self._send({SMART: "OFF"})
+        self._send({HEAT: heat, IDLE: idle, ACCURACY: -round(spielraum, 1)})
 
     def set_regulation(self, mode: str, heat: int | None = None, idle: int | None = None,
                        spielraum: float | None = None) -> None:

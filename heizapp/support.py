@@ -101,10 +101,16 @@ def _ota_text(ota) -> str:
 
 
 def _regulation_text(r) -> str:
-    """How a thermostat regulates, for the overview (see trv.regulation): „regelt sanft“, „regelt in Stufe 3 (…)“."""
+    """How a thermostat regulates, for the overview (see trv.regulation): „regelt sanft“, „regelt in Stufe 3 (…)“,
+    „regelt gleichmäßig (…)“ (heizapp.valve)."""
     r = r if isinstance(r, dict) else {}
     if r.get("mode") == "stufen":
         return "regelt in " + trv.stufen_text(r.get("heat"), r.get("idle"), r.get("spielraum"))
+    if r.get("mode") == "gleich":
+        state = {"auf": "heizt gerade auf", "zu": "in den Pausen gerade zu"}.get(r.get("phase"), "gleichmäßig")
+        learned = ", ".join(f"{p} % bei {t:g} °C".replace(".", ",") for t, p in r.get("learned") or [])
+        return (f"regelt gleichmäßig ({state}: Ventil {r.get('heat')} %, in den Pausen {r.get('idle')} %"
+                + (f"; gelernt: {learned}" if learned else "") + ")")
     return {"sanft": "regelt sanft", "werk": "regelt ab Werk (ganz auf, ganz zu)"}.get(r.get("mode"), "Regelung ?")
 
 
@@ -443,7 +449,8 @@ class Support:
             where = f"{h['name']} ({h['hostname']}) · {h['host']}" + (f" · Raum {room}" if room else " · ohne Raum")
             if h["online"]:
                 what = (f"{_deg(h['room_temp'])}, Soll {_deg(h['setpoint'])}, {MODE_WORDS.get(h['mode'], h['mode'] or '?')}"
-                        + (", heizt" if h["heating"] else "") + (", Fenster offen" if h["window_open"] else ""))
+                        + (", heizt" if h["heating"] else "") + (", Fenster offen" if h["window_open"] else "")
+                        + (f", Ventil {h['valve']} %" if h.get("valve") is not None else ""))
             else:
                 what = "NICHT ERREICHBAR" + (f" seit {_when(h.get('offline_since'))}" if h.get("offline_since") else "")
             add(f"- {where} · {what}")

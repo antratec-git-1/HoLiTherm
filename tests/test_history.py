@@ -28,12 +28,14 @@ BERLIN = ZoneInfo("Europe/Berlin")
 HEADER = ",".join(history.FIELDS)
 
 
-def heater(ident="h1", online=True, temp=205, soll=210, heating=False, window=False):
-    return {"id": ident, "online": online, "temp": temp, "soll": soll, "heating": heating, "window": window}
+def heater(ident="h1", online=True, temp=205, soll=210, heating=False, window=False, valve=None):
+    return {"id": ident, "online": online, "temp": temp, "soll": soll, "heating": heating, "window": window,
+            "valve": valve}
 
 
-def row(t, ident, ist=None, soll=None, heizt=None, fenster=None, da=None, feuchte=None):
-    return {"t": t, "id": ident, "ist": ist, "soll": soll, "heizt": heizt, "fenster": fenster, "da": da, "feuchte": feuchte}
+def row(t, ident, ist=None, soll=None, heizt=None, fenster=None, da=None, feuchte=None, ventil=None):
+    return {"t": t, "id": ident, "ist": ist, "soll": soll, "heizt": heizt, "fenster": fenster, "da": da, "feuchte": feuchte,
+            "ventil": ventil}
 
 
 class RecordingTest(unittest.TestCase):
@@ -94,7 +96,7 @@ class RecordingTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.folder))   # not yet: the memory card is spared
         self.mono[0] = history.FLUSH_EVERY
         self.h.sample(self.t0 + 600, [heater()], [])     # the third five minutes begin, the first two are written
-        self.assertEqual(self.lines(), [HEADER, f"{self.t0},h1,205,210,290,0,290,", f"{self.t0 + 300},h1,205,210,300,0,300,"])
+        self.assertEqual(self.lines(), [HEADER, f"{self.t0},h1,205,210,290,0,290,,", f"{self.t0 + 300},h1,205,210,300,0,300,,"])
         again = history.History(self.folder, BERLIN)
         self.assertEqual(again.first_day(), self.day)
         rows = again.day_rows(self.day)["h1"]
@@ -134,6 +136,27 @@ class RecordingTest(unittest.TestCase):
         later = history.History(self.folder, BERLIN)     # after a restart, before its first poll
         self.assertIsNone(later.day_rows(self.day, files=False))   # not known yet, rather than „nothing heated“
         self.assertEqual(sorted(later.day_rows(self.day)["h1"]), [self.t0, self.t0 + 300])
+
+    def test_how_far_the_valve_was_open(self):   # ab 0.5.7: a thermostat that knows it (heizapp.trv: not „sanft“)
+        for k in range(0, 300, 10):
+            self.h.sample(self.t0 + k, [heater(valve=25 if k < 200 else 20, heating=k < 200)], [])
+        self.polls(self.t0 + 300, 300)   # an AeroFlow, or a thermostat that regulates „sanft“: not known
+        self.mono[0] = history.FLUSH_EVERY
+        self.h.sample(self.t0 + 600, [heater()], [])
+        rows = self.h.day_rows(self.day)["h1"]
+        self.assertEqual((rows[self.t0]["ventil"], rows[self.t0 + 300]["ventil"]), (23, None))   # weighted by time
+        self.assertEqual(self.lines()[1:], [f"{self.t0},h1,205,210,190,0,290,,23", f"{self.t0 + 300},h1,205,210,0,0,300,,"])
+        again = history.History(self.folder, BERLIN).day_rows(self.day)["h1"]
+        self.assertEqual((again[self.t0]["ventil"], again[self.t0 + 300]["ventil"]), (23, None))
+
+    def test_lines_from_before_the_valve_are_read_too(self):   # written by 0.5.6 and earlier: one column less
+        os.makedirs(self.folder)
+        Path(self.folder, "2026-11.csv").write_text(
+            "t,id,ist,soll,heizt,fenster,da,feuchte\n"
+            f"{self.t0},h1,205,210,300,0,300,\n{self.t0 + 300},h1,206,210,0,0,300,,20\n{self.t0 + 300},h1,204,210,0,0,300,,30\n")
+        rows = history.History(self.folder, BERLIN).day_rows(self.day)["h1"]
+        self.assertEqual((rows[self.t0]["ist"], rows[self.t0]["ventil"]), (205, None))
+        self.assertEqual((rows[self.t0 + 300]["ist"], rows[self.t0 + 300]["ventil"]), (205, 25))   # twice: averaged
 
     def test_a_line_cut_off_by_a_power_cut_is_skipped(self):
         os.makedirs(self.folder)
@@ -187,10 +210,20 @@ class ReckoningTest(unittest.TestCase):
                 "s": {t + 300: row(t + 300, "s", 195, feuchte=480)}}
         points = history.series(rows, ["a", "b"], ["s"])
         # heaters that answered, the setpoint of the first one, the longest one heated (they heat side by side)
-        self.assertEqual(points[0], {"t": t, "ist": 20.5, "soll": 21.5, "heizt": 250, "fenster": 30, "da": 300})
+        self.assertEqual(points[0], {"t": t, "ist": 20.5, "soll": 21.5, "heizt": 250, "fenster": 30, "da": 300,
+                                     "ventil": None})
         # no heater answered: the sensor still gives the temperature
-        self.assertEqual(points[1], {"t": t + 300, "ist": 19.5, "soll": None, "heizt": 0, "fenster": 0, "da": 0})
+        self.assertEqual(points[1], {"t": t + 300, "ist": 19.5, "soll": None, "heizt": 0, "fenster": 0, "da": 0,
+                                     "ventil": None})
         self.assertIsNone(history.series(rows, [], ["s"])[0]["da"])   # only a sensor: nothing known about heating
+
+    def test_the_widest_valve_of_the_room(self):
+        t = self.T
+        rows = {"a": {t: row(t, "a", 210, 215, 100, 0, 300)},             # an AeroFlow: no valve
+                "z": {t: row(t, "z", 205, 215, 300, 0, 300, ventil=25)},
+                "y": {t: row(t, "y", 205, 215, 300, 0, 300, ventil=40)}}
+        self.assertEqual(history.series(rows, ["a", "z", "y"], [])[0]["ventil"], 40)
+        self.assertIsNone(history.series(rows, ["a"], [])[0]["ventil"])
 
     def test_energy_only_with_a_power_costs_only_with_a_price(self):
         rows = {"a": {self.T + 300 * k: row(self.T + 300 * k, "a", 200, 210, 300, 0, 300) for k in range(12)},

@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from typing import Callable
 
-from . import coap, cycles, discovery, energy, history, plans, shelly, trv
+from . import coap, cycles, discovery, energy, history, plans, shelly, trv, valve
 from .device import FAST_FIELDS, IDENTITY_FIELDS, MODES, SLOW_FIELDS, TIME_FORMAT, DeviceError, Heater
 from .store import DataStore, HeaterConfig, load_config, new_id
 
@@ -38,6 +38,8 @@ MODE_WORDS = {0: "Manuell", 1: "Automatik", 2: "Boost", 3: "Urlaub", 4: "Standby
               trv.OFF: "Aus"}   # operating_mode, for the log
 VIEW_MODES = {**MODES, trv.OFF: "off"}   # operating_mode -> mode on the page; „off“ only from a thermostat
 REGULATION_WORDS = {"werk": "regelt jetzt wie ab Werk (ganz auf, ganz zu)", "sanft": "regelt jetzt sanft"}   # „Regelung“
+REGULATIONS = (*trv.REGULATIONS, "gleich")   # „Gleichmäßig“: the app's own (heizapp.valve)
+STEADY_RETRY = 5 * 60   # seconds before the app tries again to give a thermostat its positions in „Gleichmäßig“
 SUMMARY_EVERY = 15 * 60   # seconds between two lines „Stand: …“ in the log
 RESTORE_SETTLE = 60       # seconds after a firmware update until the app writes the thermostat's settings back …
 RESTORE_RETRY = 5 * 60    # … and between attempts while it does not confirm them
@@ -219,6 +221,7 @@ class ThermostatState(HeaterState):
     def __init__(self, ieee: str, net):
         super().__init__(HeaterConfig("zigbee", 0, None, 0), trv.Thermostat(ieee, net))
         self.key = ieee
+        self.valve_lock = threading.Lock()   # one change of how it regulates at a time: the page's or „Gleichmäßig“'s
 
     @property
     def label(self) -> str:
@@ -254,6 +257,8 @@ class Service:
         self._sensors_polled = self._sensors_saved = self._sensors_searched = 0.0
         self._last_heal = 0.0
         self._restore: dict[str, dict] = {}   # thermostat -> its settings coming back after a firmware update
+        self._steady: dict[str, valve.Steady] = {}   # thermostat -> „Gleichmäßig“ (heizapp.valve), as data.json says
+        self._steady_lock = threading.Lock()
         self._plug_samples: dict[str, deque] = {}   # AeroFlow -> watts its plug measured while it heated (in memory)
         self._plugs_failed = False   # a failing measurement is said once in the protocol, not every 10 s
         self._wifi_plugs: dict[str, dict] = {}    # WLAN plug id -> its last reading {on, power, energy_today, mono …}
@@ -349,6 +354,7 @@ class Service:
                 if self.zigbee:
                     self._aftercare_check()
                     self._lamps_look()
+                    self._steady_tick()
                 self._record()
                 self._record_energy()
                 now = self.now()
@@ -371,9 +377,11 @@ class Service:
             if not e.online:
                 parts.append(f"{self._name(e)} nicht erreichbar seit {_since(e.offline_since)}{self._plug_words(e)}")
                 continue
+            opening = e.device.opening() if e.zigbee else None
             parts.append(f"{self._name(e)} {_deg10(v.get('room_temp'))} (Soll {_deg10(v.get('setpoint'))}, "
                          f"{MODE_WORDS.get(v.get('operating_mode'), '?')}"
                          + (", heizt" if v.get("heater_state") == 1 else "")
+                         + (f", Ventil {opening} %" if opening is not None else "")
                          + (", Fenster offen" if v.get("open_window") == 1 else "") + self._plug_words(e) + ")")
         data = self.store.snapshot()
         for sid in data["sensors"]:
@@ -549,6 +557,8 @@ class Service:
             log.info("%s (%s) gehört zu keiner Heizung mehr", plug_name, ieee)
         with self._restore_lock:
             self._restore.pop(ieee, None)
+        with self._steady_lock:
+            self._steady.pop(ieee, None)
         self._sync_thermostats()
         return result if result is not None else {}
 
@@ -563,30 +573,173 @@ class Service:
         reached, then closed, as from the factory; „sanft“ – its own smart control opens the valve only as far as
         needed, like a normal thermostatic head; „stufen“ – open and closed, but only as far as the Stufe says (heat,
         per cent), a gap open in the pauses (idle, per cent) and heating again sooner (spielraum, °C below the
-        setpoint). What is not given stays."""
+        setpoint). What is not given stays. „gleich“ – the app holds the valve almost steady (heizapp.valve)."""
         e = self._thermostat(heater_id)
         body = body if isinstance(body, dict) else {}
         mode, heat, idle, span = (body.get(k) for k in ("mode", "heat", "idle", "spielraum"))
         whole = lambda x, low, high: isinstance(x, int) and not isinstance(x, bool) and low <= x <= high   # noqa: E731
-        if mode not in trv.REGULATIONS or (mode != "stufen" and (heat, idle, span) != (None, None, None)) \
+        if mode not in REGULATIONS or (mode != "stufen" and (heat, idle, span) != (None, None, None)) \
                 or not (heat is None or whole(heat, 1, 100)) or not (idle is None or whole(idle, 0, 99)) \
                 or not (span is None or (isinstance(span, (int, float)) and not isinstance(span, bool)
                                          and any(abs(span - s) < 0.01 for s in trv.SPANS))):
             raise ActionError("Ungültige Anfrage.")
         if not e.online:
             raise ActionError("Das Thermostat ist gerade nicht erreichbar.", 409)
-        try:
-            e.device.set_regulation(mode, heat=heat, idle=idle, spielraum=None if span is None else round(span, 1))
-        except ValueError as exc:
-            raise ActionError(str(exc)) from None
-        except (DeviceError, coap.CoapError) as exc:
-            raise ActionError(f"Nicht übernommen: {exc}", 502) from None
+        with e.valve_lock:   # „Gleichmäßig“ writes nothing meanwhile – and nothing after it, once it is off
+            if mode == "gleich":
+                return self._start_steady(e)
+            was = self._steady_switch(e, False)   # the app stops before the new way goes out
+            try:
+                e.device.set_regulation(mode, heat=heat, idle=idle, spielraum=None if span is None else round(span, 1))
+            except Exception as exc:
+                if was:   # the thermostat has the positions of „Gleichmäßig“ still: the app goes on with them
+                    self._steady_switch(e, True)
+                if isinstance(exc, ValueError):
+                    raise ActionError(str(exc)) from None
+                if isinstance(exc, (DeviceError, coap.CoapError)):
+                    raise ActionError(f"Nicht übernommen: {exc}", 502) from None
+                raise
         r = e.device.info()["regulation"]
         words = (f"regelt jetzt in {trv.stufen_text(r['heat'], r['idle'], r['spielraum'])}" if r["mode"] == "stufen"
                  else REGULATION_WORDS.get(r["mode"], "hat die neue Regelung bekommen"))
         log.info("Thermostat %s %s", self._who(e), words)
         self.refresh(e, full=True)
         return {"message": f"{self._name(e)} {words}."}
+
+    # ------------------------------------------------------------------ „Gleichmäßig“ (heizapp.valve)
+    def _start_steady(self, e: HeaterState) -> dict:
+        """„Gleichmäßig“ on: the positions for now go out at once; from then on _steady_tick looks after them. What
+        was learned before stays; without it the app starts with the opening the thermostat had on average in the
+        last hours (_steady_start). Called with e.valve_lock held."""
+        g = self.store.data["heaters"].get(e.id, {}).get("gleich")
+        g = g if isinstance(g, dict) else {}
+        s = valve.Steady(g.get("auf"), self._steady_start(e))
+        v, mode = e.values, e.values.get("operating_mode")
+        said = s.look(time.time(), v.get("room_temp"), v.get("setpoint"), v.get("heater_state") == 1,
+                      window=v.get("open_window") == 1, off=mode == trv.OFF, boost=mode == 2)
+        heat, idle = s.want()
+        try:
+            e.device.set_valve(heat, idle, valve.SPIELRAUM)
+        except ValueError as exc:
+            raise ActionError(str(exc)) from None
+        except (DeviceError, coap.CoapError) as exc:
+            raise ActionError(f"Nicht übernommen: {exc}", 502) from None
+        with self.store.edit() as d:
+            meta = d["heaters"].setdefault(e.id, self._new_meta(e))
+            meta["gleich"] = {"on": True, "auf": {str(k): x for k, x in s.learned.items()}, "start": s.start}
+        s.changed = False
+        with self._steady_lock:
+            self._steady[e.id] = s
+        log.info("Thermostat %s regelt jetzt gleichmäßig: Ventil %d %%, in den Pausen %d %%%s", self._who(e), heat, idle,
+                 f" – {said}" if said else f" (Öffnung für {_deg10(s.setpoint)}: {s.p()} %)")
+        self.refresh(e, full=True)
+        words = (f"heizt erst auf (ganz auf) und hält das Ventil dann bei etwa {s.p()} %" if s.phase == "auf"
+                 else f"hält das Ventil bei etwa {s.p()} %")
+        return {"message": f"{self._name(e)} regelt jetzt gleichmäßig: es {words}. Die Öffnung steht im Verlauf."}
+
+    def _steady_start(self, e: HeaterState) -> int:
+        """The opening „Gleichmäßig“ starts with: as far as the valve was open on average in the last three hours
+        (from the Verlauf and the positions it has now) – valve.START with „sanft“ or less than an hour of values."""
+        v = e.device.valve()
+        if v["smart"] != "OFF":
+            return valve.START
+        since = time.time() - 3 * 3600
+        rows = (self.history.day_rows(self.now().date(), {e.id}, files=False) or {}).get(e.id, {})
+        recent = [r for t, r in rows.items() if t >= since]
+        answered, heated = sum(r["da"] or 0 for r in recent), sum(r["heizt"] or 0 for r in recent)
+        return valve.start_from(heated / answered if answered >= 3600 else None, v["heat"], v["idle"])
+
+    def _steady_switch(self, e: HeaterState, on: bool) -> bool:
+        """„Gleichmäßig“ on or off in data.json – what was learned stays. Returns whether it was on."""
+        g = self.store.data["heaters"].get(e.id, {}).get("gleich")
+        was = isinstance(g, dict) and bool(g.get("on"))
+        if isinstance(g, dict) and was != on:
+            with self.store.edit() as d:
+                d["heaters"][e.id]["gleich"]["on"] = on
+        if not on:
+            with self._steady_lock:
+                self._steady.pop(e.id, None)
+        return was
+
+    def _steady_tick(self, now: float | None = None) -> None:
+        """„Gleichmäßig“: a look at every thermostat the app regulates – at every poll. New positions go out in the pool;
+        while a firmware update runs or its settings come back, they wait."""
+        now = time.time() if now is None else now
+        heaters = self.store.data["heaters"]
+        for e in [x for x in self.entries if x.zigbee]:
+            g = heaters.get(e.id, {}).get("gleich")
+            with self._steady_lock:
+                s = self._steady.get(e.id)
+                if not (isinstance(g, dict) and g.get("on")):
+                    self._steady.pop(e.id, None)
+                    continue
+                if s is None:
+                    s = self._steady[e.id] = valve.Steady(g.get("auf"), g.get("start", valve.START))
+            with self._restore_lock:
+                job = self._restore.get(e.id)
+            if not e.online or (job and job["state"] in ("waiting", "busy")) \
+                    or (self.zigbee.firmware_job(e.id) or {}).get("state") == "running":
+                continue   # during a firmware update and while its settings come back the app does not look
+            have = e.device.valve()
+            if have["smart"] == "ON":   # „sanft“ came from elsewhere (the page of Zigbee2MQTT): the app leaves it so
+                self._steady_switch(e, False)
+                log.info("Thermostat %s regelt sanft – „Gleichmäßig“ ist damit aus", self._who(e))
+                continue
+            v, mode = e.values, e.values.get("operating_mode")
+            said = s.look(now, v.get("room_temp"), v.get("setpoint"), v.get("heater_state") == 1,
+                          window=v.get("open_window") == 1, off=mode == trv.OFF, boost=mode == 2)
+            if said:
+                s.said = said   # said with the new positions, once the thermostat has them
+            if s.changed:
+                s.changed = False
+                with self.store.edit() as d:
+                    if isinstance((d["heaters"].get(e.id) or {}).get("gleich"), dict):
+                        d["heaters"][e.id]["gleich"]["auf"] = {str(k): x for k, x in s.learned.items()}
+            want = s.want()
+            if want == (have["heat"], have["idle"]) and have["spielraum"] == valve.SPIELRAUM:
+                s.said = None
+                continue
+            if s.busy or now < s.retry:
+                continue
+            s.busy = True
+            self._pool.submit(self._steady_write, e, s, want)
+
+    def _steady_write(self, e: HeaterState, s: valve.Steady, want: tuple[int, int]) -> None:
+        """New positions of „Gleichmäßig“ to the thermostat – in the pool: it may take 20 seconds. Not once the app has
+        stopped it (the page chose another way meanwhile)."""
+        heat, idle = want
+        try:
+            with e.valve_lock:
+                with self._steady_lock:
+                    active = self._steady.get(e.id) is s
+                if active:
+                    e.device.set_valve(heat, idle, valve.SPIELRAUM)
+            if active:
+                s.failed, said, s.said = False, s.said, None
+                log.info("Thermostat %s gleichmäßig: Ventil %d %%, in den Pausen %d %%%s", self._who(e), heat, idle,
+                         f" – {said}" if said else "")
+        except Exception as exc:   # not confirmed (or something unexpected): again in 5 minutes
+            s.retry = time.time() + STEADY_RETRY
+            if not s.failed:
+                s.failed = True
+                reason = str(exc) if isinstance(exc, (DeviceError, coap.CoapError)) else f"{type(exc).__name__}: {exc}"
+                log.warning("Thermostat %s gleichmäßig: Ventil %d %%, in den Pausen %d %% nicht übernommen (%s) – "
+                            "nächster Versuch in %d Minuten", self._who(e), heat, idle, reason, STEADY_RETRY // 60)
+        finally:
+            s.busy = False   # after the log line: whoever waits for the write sees it said
+
+    def _steady_view(self, e: HeaterState, meta: dict, regulation: dict) -> dict:
+        """How the thermostat regulates, for the page: with „Gleichmäßig“ on (and the thermostat not „sanft“) mode
+        „gleich“ with the state, the opening for now (p) and what was learned (heizapp.valve.Steady.view)."""
+        g = meta.get("gleich")
+        if not (isinstance(g, dict) and g.get("on")) or regulation.get("mode") not in ("werk", "stufen"):
+            return regulation
+        with self._steady_lock:
+            s = self._steady.get(e.id)
+        if s is None:   # not looked at yet (just after the start)
+            s, setpoint = valve.Steady(g.get("auf"), g.get("start", valve.START)), e.values.get("setpoint")
+            s.setpoint = setpoint if isinstance(setpoint, int) and not isinstance(setpoint, bool) else None
+        return {**regulation, "mode": "gleich", **s.view()}
 
     def update_firmware(self, heater_id: str) -> dict:
         """„Firmware einspielen“: start the update of a thermostat's firmware. It runs 10 to 100 minutes; the page shows
@@ -2199,7 +2352,8 @@ class Service:
         try:   # the Verlauf must never hold up the rest of the loop (clocks, protocol)
             devices = [{"id": e.id, "online": e.online, "temp": e.values.get("room_temp"),
                         "soll": e.values.get("setpoint"), "heating": e.values.get("heater_state") == 1,
-                        "window": e.values.get("open_window") == 1} for e in list(self.entries)]
+                        "window": e.values.get("open_window") == 1,
+                        "valve": e.device.opening() if e.zigbee and e.online else None} for e in list(self.entries)]
             sensors = [{"id": sid, "at": r.get("at"), "temp": r.get("temp"), "humidity": r.get("humidity")}
                        for sid, r in list(self._sensor_live.items())]
             self.history.sample(time.time() if now is None else now, devices, sensors)
@@ -4540,6 +4694,8 @@ class Service:
             view.update(host="Zigbee", hostname=info.pop("model"), mac=None,
                         last_seen=self._iso(info.pop("heard")) or view["last_seen"], restore=self._restore_view(e.id),
                         **info)
+            view["regulation"] = self._steady_view(e, meta, view["regulation"])
+            view["valve"] = e.device.opening() if e.online else None   # per cent, from its positions (None: „sanft“)
         return view
 
 

@@ -8,12 +8,15 @@ without battery clock would file the readings under the wrong time (the service 
 
 One line per device and five minutes, temperatures in 0.1 °C:
 
-    t,id,ist,soll,heizt,fenster,da,feuchte
+    t,id,ist,soll,heizt,fenster,da,feuchte,ventil
 
 t is the start of the five minutes (seconds since 1970, so summer and winter time cannot mix it up); heizt, fenster
 and da are the seconds the device heated, had its window open and answered. A sensor has only ist and feuchte
-(humidity in 0.1 %). Energy and costs are not stored: they are heating seconds × the power set for the heater × the
-price, reckoned when shown – a corrected power or price counts for the past days as well.
+(humidity in 0.1 %). ventil (ab 0.5.7): how far the valve of a thermostat was open on average, in per cent – from the
+positions it was given (it does not say it itself, see heizapp.trv.Thermostat.opening); empty for an AeroFlow, a
+thermostat that regulates „sanft“ and in the lines of the versions before (they have one column less). Energy and
+costs are not stored: they are heating seconds × the power set for the heater × the price, reckoned when shown – a
+corrected power or price counts for the past days as well.
 """
 from __future__ import annotations
 
@@ -31,8 +34,8 @@ log = logging.getLogger(__name__)
 SLOT = 300            # seconds per entry
 FLUSH_EVERY = 900     # seconds between two writes to the memory card
 MAX_STEP = 30         # seconds one poll counts for at most: a stalled loop or a gap adds no heating time
-FIELDS = ("t", "id", "ist", "soll", "heizt", "fenster", "da", "feuchte")
-NUMBERS = ("ist", "soll", "heizt", "fenster", "da", "feuchte")
+FIELDS = ("t", "id", "ist", "soll", "heizt", "fenster", "da", "feuchte", "ventil")
+NUMBERS = ("ist", "soll", "heizt", "fenster", "da", "feuchte", "ventil")
 MAX_WAITING = 20000   # entries kept while the file cannot be written (about two days of four devices), then dropped
 FILE_NAME = re.compile(r"(\d{4})-(\d{2})\.csv")
 DAY_NAMES = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
@@ -83,8 +86,9 @@ class History:
 
     # ------------------------------------------------------------------ recording
     def sample(self, now: float, devices: list[dict], sensors: list[dict]) -> None:
-        """One poll: devices = [{id, online, temp, soll (0.1 °C), heating, window}], sensors = [{id, at, temp,
-        humidity}] with the latest reading of each (counted once, however often it is handed in)."""
+        """One poll: devices = [{id, online, temp, soll (0.1 °C), heating, window, valve (per cent or None)}],
+        sensors = [{id, at, temp, humidity}] with the latest reading of each (counted once, however often it is
+        handed in)."""
         with self._lock:
             step = 0.0 if self._last is None else max(0.0, min(MAX_STEP, now - self._last))
             self._last = now
@@ -104,6 +108,9 @@ class History:
                     entry["heizt"] += step
                 if d.get("window"):
                     entry["fenster"] += step
+                if _tenths(d.get("valve")) is not None:
+                    entry["vsum"] += d["valve"] * step
+                    entry["vn"] += step
             for s in sensors:
                 if not s.get("at") or s["at"] == self._seen.get(s["id"]) or not isinstance(s.get("temp"), (int, float)):
                     continue
@@ -123,7 +130,8 @@ class History:
             if entry is not None:
                 self._finish(entry)
             entry = self._open[ident] = {"t": slot, "id": ident, "sensor": sensor, "sum": 0, "n": 0, "soll": None,
-                                         "heizt": 0.0, "fenster": 0.0, "da": 0.0, "hsum": 0, "hn": 0}
+                                         "heizt": 0.0, "fenster": 0.0, "da": 0.0, "hsum": 0, "hn": 0,
+                                         "vsum": 0.0, "vn": 0.0}
         return entry
 
     def _close(self, slot: int) -> None:
@@ -251,17 +259,19 @@ def _row(entry: dict) -> dict | None:
         if not entry["n"]:
             return None
         return {"t": entry["t"], "id": entry["id"], "ist": round(entry["sum"] / entry["n"]), "soll": None, "heizt": None,
-                "fenster": None, "da": None, "feuchte": round(entry["hsum"] / entry["hn"]) if entry["hn"] else None}
+                "fenster": None, "da": None, "feuchte": round(entry["hsum"] / entry["hn"]) if entry["hn"] else None,
+                "ventil": None}
     return {"t": entry["t"], "id": entry["id"], "ist": round(entry["sum"] / entry["n"]) if entry["n"] else None,
             "soll": entry["soll"], "heizt": round(entry["heizt"]), "fenster": round(entry["fenster"]),
-            "da": round(entry["da"]), "feuchte": None}
+            "da": round(entry["da"]), "feuchte": None,
+            "ventil": round(entry["vsum"] / entry["vn"]) if entry["vn"] else None}
 
 
 def _parse(line: list[str]) -> dict | None:
-    if len(line) != len(FIELDS) or not line[0].isdigit():
-        return None   # the header, or a line cut off by a power cut
+    if len(line) not in (len(FIELDS) - 1, len(FIELDS)) or not line[0].isdigit():
+        return None   # the header, or a line cut off by a power cut (one column less: written before 0.5.7)
     try:
-        row = {"t": int(line[0]), "id": line[1]}
+        row = {"t": int(line[0]), "id": line[1], "ventil": None}
         row.update({f: int(v) if v != "" else None for f, v in zip(NUMBERS, line[2:])})
     except ValueError:
         return None
@@ -278,9 +288,9 @@ def _merge(by_t: dict[int, dict], row: dict) -> None:
     for f in ("heizt", "fenster", "da"):
         if row[f] is not None:
             new[f] = min(SLOT, (old[f] or 0) + row[f])
-    for f in ("ist", "feuchte"):
-        if row[f] is not None:
-            new[f] = row[f] if old[f] is None else round((old[f] + row[f]) / 2)
+    for f in ("ist", "feuchte", "ventil"):
+        if row.get(f) is not None:
+            new[f] = row[f] if old.get(f) is None else round((old[f] + row[f]) / 2)
     if row["soll"] is not None:
         new["soll"] = row["soll"]
     by_t[row["t"]] = new
@@ -289,8 +299,9 @@ def _merge(by_t: dict[int, dict], row: dict) -> None:
 # ---------------------------------------------------------------------- what a room or heater shows
 def series(rows: dict[str, dict[int, dict]], heaters: list[str], sensors: list[str]) -> list[dict]:
     """One point per five minutes, as the home page shows the room: the temperature of its sensors when one
-    measured, else of its heaters that answered; the setpoint of the first heater that answered; and – like „heizt“ on
-    the page – the longest any heater heated (heaters side by side heat mostly at the same time)."""
+    measured, else of its heaters that answered; the setpoint of the first heater that answered; – like „heizt“ on
+    the page – the longest any heater heated (heaters side by side heat mostly at the same time); and how far the
+    valve of its thermostats was open (the widest; None without one that knows it)."""
     points = []
     for t in sorted({t for i in heaters + sensors for t in rows.get(i, {})}):
         own = [rows[i][t] for i in heaters if t in rows.get(i, {})]
@@ -302,7 +313,8 @@ def series(rows: dict[str, dict[int, dict]], heaters: list[str], sensors: list[s
                        "soll": soll / 10 if soll is not None else None,
                        "heizt": max((r["heizt"] or 0 for r in own), default=0),
                        "fenster": max((r["fenster"] or 0 for r in own), default=0),
-                       "da": max((r["da"] or 0 for r in own), default=0) if own else None})
+                       "da": max((r["da"] or 0 for r in own), default=0) if own else None,
+                       "ventil": max((r["ventil"] for r in own if r.get("ventil") is not None), default=None)})
     return points
 
 

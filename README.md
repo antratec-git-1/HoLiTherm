@@ -187,8 +187,8 @@ App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener 
 - **Zigbee** (in Arbeit): unter „Verbindungen“ → „Zigbee-Funk“ die Programme für SONOFF-Zigbee-Thermostate
   installieren, aktualisieren und entfernen und Zigbee mit einem Funkkanal einrichten; Thermostate unter „Geräte“
   anlernen und wieder entfernen. Angelernte Thermostate sind Heizungen der App wie die AeroFlow: Raum, Temperatur,
-  Ein/Aus, Boost, Heizplan, Kalibrierung, dazu drei Arten zu regeln (Ab Werk, Sanft, Stufen) und neue Firmware per
-  Knopf – siehe [Zigbee-Thermostate](#zigbee-thermostate-in-arbeit).
+  Ein/Aus, Boost, Heizplan, Kalibrierung, dazu vier Arten zu regeln (Ab Werk, Sanft, Stufen, Gleichmäßig) und neue
+  Firmware per Knopf – siehe [Zigbee-Thermostate](#zigbee-thermostate-in-arbeit).
 - **Protokoll** (Tab „Über“): die E-Mail-Adresse des Helfers eintragen, das ausführliche Protokoll für 24 Stunden
   einschalten, selbst ein Protokoll speichern – siehe [Protokoll](#protokoll-wenn-etwas-schiefgeht).
 - **IP-Adressen** (ab 0.4.17): Jede angezeigte IP-Adresse ist ein Link und öffnet die Seite des Geräts (Shelly, Pill,
@@ -554,7 +554,8 @@ Dongle Plus MG24**) gesteuert werden – in der App genauso wie die AeroFlow-Hei
 *Einrichtung › Zigbee* (ab 0.4.15 *Verbindungen › Zigbee-Funk*) die Zusatzprogramme dafür auf Knopfdruck; ab 0.4.6 richtet die App Zigbee ein und lernt
 Thermostate an; ab 0.4.8 sind angelernte Thermostate Heizungen der App (*Thermostate steuern*, unten); ab 0.4.9
 regeln sie auf Wunsch sanft und bekommen neue Firmware per Knopf; ab 0.4.10 stellt die App danach ihre Einstellungen
-wieder ein; ab 0.4.11 gibt es als dritte Art zu regeln die „Stufen“. Noch nicht dabei: Heizpläne aus einem Thermostat auslesen und die Shelly Pill als Fühler für ein
+wieder ein; ab 0.4.11 gibt es als dritte Art zu regeln die „Stufen“, ab 0.5.7 als vierte „Gleichmäßig“ mit der
+Ventilöffnung im Verlauf. Noch nicht dabei: Heizpläne aus einem Thermostat auslesen und die Shelly Pill als Fühler für ein
 Thermostat.
 
 - **Was der Pi lädt:**
@@ -707,7 +708,8 @@ Thermostat.
 - **Erreichbar** ist ein Thermostat, solange es sich in den letzten 2 Stunden gemeldet hat. Nach 30 Minuten Stille
   fragt die App einmal nach seiner Temperatur. Schweigt es länger, hilft meist ein Druck auf die mittlere Taste.
 - Die Uhr der Thermostate stellt Zigbee2MQTT.
-- **Regelung** (*Einrichtung › Geräte*, Zeile „Regelung“ mit den Knöpfen „Ab Werk“, „Sanft“ und „Stufen“). Hat das
+- **Regelung** (*Einrichtung › Geräte*, Zeile „Regelung“ mit den Knöpfen „Ab Werk“, „Sanft“, „Stufen“ und
+  „Gleichmäßig“). Hat das
   Thermostat noch nicht gesagt, wie es regelt, fragt die App es danach (höchstens alle 30 Minuten).
   - **Ab Werk:** Das Thermostat öffnet das Ventil ganz, bis die Temperatur erreicht ist, und schließt es dann ganz.
   - **Sanft** (ab 0.4.9) schaltet seine eigene „smarte Regelung“ ein: Es öffnet das Ventil nur so weit wie nötig – wie
@@ -719,6 +721,24 @@ Thermostat.
     oder 0,2 °C. Beim ersten Mal stellt die App Stufe 3 (60 %), Pausen 5 % und Spielraum 0,4 °C ein. Welche Werte am
     besten passen, muss man ausprobieren. Mit „Sanft“ gelten die Stufen nicht; wer danach wieder „Stufen“ drückt,
     bekommt die zuletzt eingestellten Werte. „Ab Werk“ stellt 100 %, zu und 1 °C wieder her.
+  - **Gleichmäßig** (ab 0.5.7): wie ein normaler Thermostatkopf, der sein Ventil fast gleich weit offen hält. Die App
+    stellt beide Werte dicht beieinander – zum Beispiel 25 % beim Heizen und 20 % in den Pausen, Spielraum 0,2 °C –,
+    damit der Heizkörper gleichmäßig warm bleibt, statt zwischen weit auf und fast zu zu wechseln. Nach jeder ruhigen
+    Stunde schaut sie nach: War es im Schnitt zu kühl, geht das Ventil 5 % weiter auf, war es zu warm, 5 % weiter zu;
+    rutscht die Temperatur trotz gleichmäßigem Ventil deutlich weg, stellt sie auch früher nach. Ist es 1 °C zu kalt
+    (etwa morgens), geht das Ventil beim Heizen ganz auf, bis es fast warm ist; ist es 1 °C zu warm, ausgeschaltet
+    oder das Fenster offen, ist es in den Pausen zu. Die passende Öffnung merkt sich die App je eingestellter
+    Temperatur (bis zu 12) und nimmt für eine neue die der nächsten. Beim ersten Mal beginnt sie mit der Öffnung, die
+    das Thermostat in den letzten drei Stunden im Schnitt hatte, sonst mit 25 %. Unter „Ventil“ und „Gelernt“ steht,
+    was das Ventil gerade bekommt und was die App gelernt hat; das Protokoll nennt jede Änderung mit ihrem Grund.
+    Fällt der Pi aus, behält das Thermostat die zuletzt gesendeten Werte und regelt in diesem engen Bereich weiter.
+    Eine andere Regelung beendet „Gleichmäßig“ (auch „sanft“ auf der Seite von Zigbee2MQTT); das Gelernte bleibt für
+    das nächste Mal. Während eines Firmware-Updates und solange die App danach zurückstellt, schickt sie nichts.
+    Geprüft ist das nur mit einem gerechneten Raum und dem nachgespielten Thermostat – welche Werte am echten
+    Heizkörper passen, zeigt erst der Betrieb.
+- **Ventil** (ab 0.5.7, Zeile „Ventil“ und im [Verlauf](#verlauf-und-kosten)): wie weit das Ventil gerade offen ist.
+  Das Thermostat meldet das nicht selbst; die App nimmt die Werte, die es bekommen hat: beim Heizen die Öffnung fürs
+  Heizen, sonst die für die Pausen. Bei „Sanft“ findet das Thermostat die Öffnung selbst – dann steht dort nichts.
 - **Firmware einspielen** (ab 0.4.9, Zeile „Firmware“): Liegt bei Zigbee2MQTT eine neue Firmware bereit, spielt der
   Knopf sie über Funk ein. Das dauert 10 bis 100 Minuten; das Thermostat heizt dabei weiter und startet am Ende kurz
   neu. Die Seite zeigt, wie weit es ist. Es geht immer nur ein Thermostat zur Zeit und nur mit mindestens 70 %
@@ -1098,7 +1118,8 @@ Heizungen werden dafür nicht öfter gefragt.
 
 - **Was:** je Heizung, Thermostat und Fühler und je fünf Minuten die Raumtemperatur (Mittel), die eingestellte
   Temperatur und wie viele Sekunden das Gerät geheizt hat, „Fenster offen“ hatte und erreichbar war; bei Fühlern
-  Temperatur und Luftfeuchte.
+  Temperatur und Luftfeuchte; bei Thermostaten ab 0.5.7, wie weit das Ventil im Schnitt offen war (laut Einstellung,
+  siehe [Ventil](#zigbee-thermostate-in-arbeit) – Zeilen von vorher haben die Spalte nicht und bleiben lesbar).
 - **Wo:** `history/JJJJ-MM.csv` neben `data.json` (auf dem Pi in `/var/lib/holitherm/data/history/`), eine Datei je
   Monat, etwa 40 KB am Tag bei vier Geräten. Die App sammelt im Speicher und schreibt alle 15 Minuten – das schont
   die Speicherkarte; bei Stromausfall fehlen höchstens die letzten 15 Minuten. Aufgezeichnet wird erst, wenn die
@@ -1273,7 +1294,12 @@ Herstellers: die neueste passende Firmware aus einer Liste mit Einträgen für a
 Firmware-Arten, Beta- und zu neuen Versionen und kaputten Einträgen; eine Liste, die nicht erreichbar oder unlesbar ist;
 das Nachsehen zweimal am Tag; und SONOFFs echten Eintrag für den MG24. Die Rahmen auf der Leitung vergleichen die Tests
 mit Rahmen aus Protokollen echter Sticks; ob der echte SONOFF-Stick die echte Datei so annimmt, prüfen sie nicht – das
-hat der echte Stick am 29.11.2026 gezeigt (7.4.5 → 9.1.1).
+hat der echte Stick am 29.11.2026 gezeigt (7.4.5 → 9.1.1). „Gleichmäßig“ (ab 0.5.7) prüft `tests/test_valve.py`: die
+Regeln mit erfundenen Temperaturen, dazu ein gerechneter Raum (Heizkörper, Wände, Nacht und Morgen), in dem die
+Öffnung gleichmäßig bleibt statt zwischen 5 und 60 % zu springen, auch mit einem zu starken Heizkörper; in der App
+mit dem nachgespielten Thermostat – Ein und Aus, ein Thermostat, das nicht antwortet, „sanft“ von anderswo, die Zeit
+nach einem Update, ein Neustart und der Verlauf. Wie sich ein echter Raum mit echtem Heizkörper verhält, prüfen die
+Tests nicht.
 
 ## Ideen für später
 
