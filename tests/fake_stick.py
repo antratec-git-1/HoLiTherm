@@ -1,13 +1,17 @@
-"""A Zigbee stick on a pseudo terminal, for the tests of „Stick-Firmware aufspielen“ (install.py --zigbee, firmware).
+"""A Zigbee stick on a pseudo terminal, for the tests of „Stick-Firmware aufspielen“ (install.py --zigbee, firmware)
+and of „Als Thread-Stick einrichten“ (thread).
 
-FakeStick plays a SONOFF Dongle Plus MG24 with its two faces on the serial line, as Silicon Labs describes them:
+FakeStick plays a SONOFF Dongle Plus MG24 with its faces on the serial line, as Silicon Labs describes them:
 EmberZNet, which speaks ASH (UG101) and answers two EZSP commands (UG100: version, launchStandaloneBootloader) – and the
-Gecko bootloader with its menu (1. upload gbl, 2. run, 3. ebl info) and XMODEM-CRC. It is written apart from install.py's
-own code; only the CRC comes from Python's binascii there as here. Nothing real is reached – how a real stick times its
-answers, and whether it takes SONOFF's real file, is not checked by this.
+Gecko bootloader with its menu (1. upload gbl, 2. run, 3. ebl info) and XMODEM-CRC. From 0.5.8 also OpenThread's radio
+firmware (RCP), which speaks Spinel in HDLC-lite frames (as OpenThread's spinel.h and hdlc.cpp describe them): it
+answers PROP_VALUE_GET NCP_VERSION and RESET – into its bootloader if spinel_boot. It is written apart from install.py's
+own code; only the CRC of ASH and XMODEM comes from Python's binascii there as here. Nothing real is reached – how a
+real stick times its answers, and whether it takes SONOFF's real file, is not checked by this.
 
     stick = FakeStick(firmware="7.4.5.0")      # EmberZNet 7.4.5, EZSP 13
     stick.images[data] = ("9.1.1.0", 18)       # a file its bootloader takes, and what runs after it
+    stick.images[other] = ("2.4.4.0", None)    # … None: a Thread firmware (OpenThread RCP 2.4.4), speaking Spinel
     stick.path                                 # the serial port to open (/dev/ttys… or /dev/pts/…)
 """
 from __future__ import annotations
@@ -21,6 +25,27 @@ import tty
 
 MENU = b"\r\nGecko Bootloader v2.04.02\r\n1. upload gbl\r\n2. run\r\n3. ebl info\r\nBL > "
 STACK_TYPE = 2   # EZSP's stack type of EmberZNet
+THREAD_BUILD = "_GitHub-91fa1f455; EFR32; Mar 14 2023 16:03:40"   # how Silicon Labs' RCP goes on after its version
+
+
+def fcs16(data: bytes) -> int:
+    """HDLC-lite's frame check (RFC 1662, appendix C): reflected CRC-CCITT from 0xFFFF, complemented."""
+    crc = 0xFFFF
+    for byte in data:
+        for bit in range(8):
+            if (crc ^ byte >> bit) & 1:
+                crc = (crc >> 1) ^ 0x8408
+            else:
+                crc >>= 1
+    return crc ^ 0xFFFF
+
+
+def hdlc(data: bytes) -> bytes:
+    """A Spinel frame on the line: flag, data, FCS (low byte first), with 0x7E, 0x7D, 0x11, 0x13 and 0xF8 escaped."""
+    raw, out = data + fcs16(data).to_bytes(2, "little"), bytearray(b"\x7e")
+    for byte in raw:
+        out += bytes((0x7D, byte ^ 0x20)) if byte in (0x7E, 0x7D, 0x11, 0x13, 0xF8) else bytes((byte,))
+    return bytes(out) + b"\x7e"
 
 
 def crc(data: bytes) -> bytes:
@@ -56,9 +81,10 @@ class FakeStick:
         self.master, self._slave = os.openpty()
         tty.setraw(self._slave)   # no echo, no line editing (install.py sets the same)
         self.path = os.ttyname(self._slave)
-        self.firmware, self.protocol = firmware, protocol
-        self.images: dict[bytes, tuple[str, int]] = {}   # a file the bootloader takes -> (firmware, EZSP) after it
-        self.mode = "app"          # "app": EmberZNet runs – "boot": the bootloader waits
+        self.firmware, self.protocol = firmware, protocol   # protocol None: a Thread firmware (Spinel)
+        self.images: dict[bytes, tuple[str, int | None]] = {}   # a file the bootloader takes -> (firmware, EZSP) after it
+        self.mode = "app"          # "app": the firmware runs (EmberZNet or Thread) – "boot": the bootloader waits
+        self.spinel_boot = True    # a Thread firmware goes into its bootloader on RESET „bootloader“ (else it restarts)
         self.app_ok = True         # there is a firmware to run (not after an upload that broke off)
         self.silent = False        # answers nothing at all
         self.boot_silent = False   # the bootloader shows no menu
@@ -106,7 +132,9 @@ class FakeStick:
                     data = b""
                 if not self.silent:
                     for byte in data:
-                        if self.mode == "app":
+                        if self.mode == "app" and self.protocol is None:
+                            self._spinel_byte(byte)
+                        elif self.mode == "app":
                             self._app_byte(byte)
                         else:
                             self._boot_byte(byte)
@@ -180,6 +208,44 @@ class FakeStick:
                 self.mode = "boot"
                 self._frame.clear()
 
+    # ------------------------------------------------------------------ a Thread firmware: Spinel
+    def _spinel_byte(self, byte: int) -> None:
+        if byte == 0x7E:
+            raw = bytes(self._frame)
+            self._frame.clear()
+            self._escaped = False
+            if len(raw) >= 3 and fcs16(raw[:-2]) == int.from_bytes(raw[-2:], "little"):
+                self._spinel(raw[:-2])
+        elif byte == 0x7D:
+            self._escaped = True
+        else:
+            self._frame.append(byte ^ 0x20 if self._escaped else byte)
+            self._escaped = False
+
+    def _spinel(self, frame: bytes) -> None:
+        if len(frame) < 2 or frame[0] & 0xC0 != 0x80:   # not Spinel's header
+            return
+        header, command = frame[0], frame[1]
+        if command == 0x02 and frame[2:3] == b"\x02":   # PROP_VALUE_GET NCP_VERSION -> PROP_VALUE_IS, same header
+            self.said.append("spinel-version")
+            self._write(hdlc(bytes((header, 0x06, 0x02)) + f"SL-OPENTHREAD/{self.firmware}{THREAD_BUILD}".encode()
+                             + b"\0"))
+        elif command == 0x02:   # another property: LAST_STATUS PROP_NOT_FOUND
+            self._write(hdlc(bytes((header, 0x06, 0x00, 13))))
+        elif command == 0x01:   # RESET – its kind: 1 platform, 2 stack, 3 bootloader
+            kind = frame[2] if len(frame) > 2 else 2
+            self.said.append("spinel-reset")
+            if kind == 3 and self.spinel_boot:
+                time.sleep(0.05)   # it starts anew as its bootloader
+                self.mode = "boot"
+                self._frame.clear()
+            else:
+                self._reset_notice()
+
+    def _reset_notice(self) -> None:
+        """What a Thread firmware says by itself when it starts: LAST_STATUS RESET_POWER_ON, transaction 0."""
+        self._write(hdlc(b"\x80\x06\x00\x70"))
+
     # ------------------------------------------------------------------ the bootloader
     def _boot_byte(self, byte: int) -> None:
         if self._receiving:
@@ -205,8 +271,11 @@ class FakeStick:
                     self._next = None
                 self.mode = "app"
                 self._frame.clear()
+                self._escaped = False
                 self._ours = self._theirs = 0
                 self._version_said = False
+                if self.protocol is None:
+                    self._reset_notice()
 
     def _take_packets(self) -> None:
         while self._receiving and self._packet:

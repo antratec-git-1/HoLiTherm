@@ -661,6 +661,21 @@ Thermostat.
   EmberZNet 7.4.5 auf 9.1.1; Zigbee2MQTT lief danach wieder, und die angelernten Geräte blieben im Netz. Die Fälle, in
   denen etwas schiefgeht (Abbruch, ein Stick, der schweigt, eine falsche Datei), sind nur simuliert geprüft
   (`tests/test_stick.py`).
+- **Thread-Stick (für Matter)** (ab 0.5.8, der erste Schritt zu Matter-Geräten mit Thread): Steckt neben dem
+  Zigbee-Stick ein zweiter SONOFF Dongle Plus MG24, erscheint unter *Verbindungen › Zigbee-Funk* der Abschnitt
+  „Thread-Stick (für Matter)“ – erst, wenn Zigbee2MQTT mit seinem Stick eingerichtet ist, damit der erste Stick immer
+  der Zigbee-Stick wird. **Als Thread-Stick einrichten …** (mit PIN, `POST /api/zigbee/thread`) lädt aus derselben
+  Liste von SONOFF die neueste stabile Thread-Firmware für den Stick („OpenThread RCP“ mit 115200 Baud; am 18.12.2026
+  ist das 2.4.4), prüft sie (Größe und SHA-256) und spielt sie auf dem gleichen Weg auf wie die Zigbee-Firmware: Der
+  Stick kommt von SONOFF mit EmberZNet, das ihn in seinen Flash-Modus schickt. Danach fragt der Pi die neue Firmware
+  in ihrer eigenen Sprache (Spinel, wie OpenThread sie beschreibt) nach ihrer Version und merkt sich den Stick als
+  Thread-Stick (`/var/lib/holitherm-thread/stick.json`). Den Zigbee-Stick fasst das nie an – Zigbee2MQTT läuft in der
+  Zeit weiter –, und „Zigbee einrichten“ nimmt den Thread-Stick nicht. Eine neuere Thread-Firmware kann der Pi später
+  nur aufspielen, wenn die Firmware auf dem Stick ihren Flash-Modus selbst öffnet. Ob SONOFFs Thread-Firmware das kann
+  und ob sie auf dem MG24 zuverlässig läuft (ein Bericht auf GitHub sagt, sie bleibe hängen), zeigt erst der echte
+  Stick. Noch hat der Thread-Stick nichts zu tun: Den Thread-Router (OpenThread Border Router) und das Matter-Programm,
+  die ihn benutzen, bringen spätere Versionen. **Nur simuliert geprüft** (`tests/test_thread.py`) – der echte zweite
+  Stick ist noch nicht da.
 - **Startet nicht:** Die Seite sagt es und zeigt die letzten Meldungen von Zigbee2MQTT (Passwörter und Schlüssel
   darin versteckt), daneben „Neu starten“. Meldungen: `journalctl -u holitherm-zigbee2mqtt`.
 
@@ -1294,7 +1309,14 @@ Herstellers: die neueste passende Firmware aus einer Liste mit Einträgen für a
 Firmware-Arten, Beta- und zu neuen Versionen und kaputten Einträgen; eine Liste, die nicht erreichbar oder unlesbar ist;
 das Nachsehen zweimal am Tag; und SONOFFs echten Eintrag für den MG24. Die Rahmen auf der Leitung vergleichen die Tests
 mit Rahmen aus Protokollen echter Sticks; ob der echte SONOFF-Stick die echte Datei so annimmt, prüfen sie nicht – das
-hat der echte Stick am 29.11.2026 gezeigt (7.4.5 → 9.1.1). „Gleichmäßig“ (ab 0.5.7) prüft `tests/test_valve.py`: die
+hat der echte Stick am 29.11.2026 gezeigt (7.4.5 → 9.1.1). „Als Thread-Stick einrichten“ (ab 0.5.8) prüft
+`tests/test_thread.py` mit zwei nachgebauten Sticks: Der eine bleibt der Zigbee-Stick, der andere bekommt die
+Thread-Firmware – von EmberZNet aus, aus dem Flash-Modus und als Ersatz einer älteren Thread-Firmware; dazu eine
+Thread-Firmware, die ihren Flash-Modus nicht öffnet, Abbrüche, eine Datei, die keine Thread-Firmware ist, eine mit
+falscher Prüfsumme, ein Stick, der schweigt, und einer, den ein anderes Programm belegt; außerdem, dass der Zigbee-Stick
+nie gemeint sein kann und „Zigbee einrichten“ den Thread-Stick nie nimmt. Die Prüfsumme der Spinel-Rahmen vergleichen
+sie mit dem Prüfwert aus dem Standard; wie SONOFFs echte Thread-Firmware antwortet, prüfen sie nicht.
+„Gleichmäßig“ (ab 0.5.7) prüft `tests/test_valve.py`: die
 Regeln mit erfundenen Temperaturen, dazu ein gerechneter Raum (Heizkörper, Wände, Nacht und Morgen), in dem die
 Öffnung gleichmäßig bleibt statt zwischen 5 und 60 % zu springen, auch mit einem zu starken Heizkörper; in der App
 mit dem nachgespielten Thermostat – Ein und Aus, ein Thermostat, das nicht antwortet, „sanft“ von anderswo, die Zeit
@@ -1313,6 +1335,8 @@ Tests nicht.
 - Strom, Teil 3: ein Wächter für Kühlschrank und Gefriergerät; später die Spülmaschine (Durchgänge wie bei
   Waschmaschine und Trockner) und der Stromzähler des Hauses.
 - Heizungen zusätzlich in Apple Home einbinden.
+- Matter mit Thread, nach dem Thread-Stick (0.5.8): der Thread-Router auf dem Pi, dann das Matter-Programm
+  (matterjs-server) und Matter-Thermostate als Heizungen.
 
 ## Lizenz
 

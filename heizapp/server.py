@@ -136,6 +136,7 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support):
         ("POST", r"/api/zigbee/install", lambda m, b, r: z.install(), SETUP),
         ("POST", r"/api/zigbee/remove", lambda m, b, r: z.remove(), SETUP),
         ("POST", r"/api/zigbee/firmware", lambda m, b, r: z.firmware(), SETUP),   # „Stick-Firmware aufspielen“
+        ("POST", r"/api/zigbee/thread", lambda m, b, r: z.thread(b.get("port")), SETUP),   # „Als Thread-Stick einrichten“
         ("POST", r"/api/zigbee/setup", lambda m, b, r: z.setup(b.get("channel"), b.get("port")), SETUP),
         ("POST", r"/api/zigbee/service", lambda m, b, r: z.service(b.get("on")), SETUP),
         ("POST", r"/api/zigbee/search", lambda m, b, r: z.search(b.get("on")), SETUP),

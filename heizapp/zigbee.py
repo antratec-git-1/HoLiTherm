@@ -52,7 +52,7 @@ PHASES = ("check", "mosquitto", "node", "pnpm", "zigbee2mqtt", "dependencies", "
 PICKUP = 15.0              # seconds: by then the root service has taken the request (it starts within a second)
 ANSWER = 90.0              # seconds for „status“
 TIMES = {"install": 65 * 60.0, "remove": 10 * 60.0,   # systemd stops the root service after 60 minutes …
-         "firmware": 20 * 60.0}                        # … the stick's firmware takes two to three
+         "firmware": 20 * 60.0, "thread": 20 * 60.0}   # … a stick's firmware takes two to three
 RESTART_WAIT = 120.0       # seconds Zigbee2MQTT has after „Zigbee neu starten“ to be back (it sets the stick back first)
 RESTART_GAP = 5 * 60.0     # seconds between two restarts asked for at the page – anyone there may ask, without PIN
 AUTO_GAP = 6 * 3600.0      # seconds at least between two restarts the app does by itself
@@ -72,17 +72,22 @@ BUSY = {"install": "Die Zigbee-Programme werden gerade installiert – das dauer
         "stop": "Zigbee2MQTT wird gerade angehalten – einen Moment bitte.",
         "restart": "Zigbee startet gerade neu – einen Moment bitte.",
         "firmware": "Die Firmware des Zigbee-Sticks wird gerade aufgespielt – das dauert zwei bis drei Minuten. Bitte "
-                    "den Stick so lange nicht abziehen."}
+                    "den Stick so lange nicht abziehen.",
+        "thread": "Der Thread-Stick wird gerade eingerichtet – das dauert zwei bis drei Minuten. Bitte den Stick so "
+                  "lange nicht abziehen."}
 FAILED = {"status": "Das Nachsehen hat nicht geklappt.", "setup": "Das Einrichten hat nicht geklappt.",
           "start": "Das Starten hat nicht geklappt.", "stop": "Das Anhalten hat nicht geklappt.",
           "restart": "Der Neustart hat nicht geklappt."}
-WHAT = {"install": "Installation", "remove": "Entfernen", "firmware": "Stick-Firmware"}   # the jobs, for the log
+WHAT = {"install": "Installation", "remove": "Entfernen", "firmware": "Stick-Firmware",   # the jobs, for the log
+        "thread": "Thread-Stick"}
 INTERRUPTED = {   # a job that was still running when the Pi started anew (or the power was gone)
     "install": "Die Installation wurde unterbrochen (Neustart oder Strom weg?). Bitte noch einmal „Installieren“ "
                "drücken.",
     "remove": "Das Entfernen wurde unterbrochen. Bitte noch einmal „Entfernen“ drücken.",
     "firmware": "Das Aufspielen der Stick-Firmware wurde unterbrochen (Neustart oder Strom weg?). Bitte noch einmal "
-                "„Stick-Firmware aufspielen“ drücken."}
+                "„Stick-Firmware aufspielen“ drücken.",
+    "thread": "Das Einrichten des Thread-Sticks wurde unterbrochen (Neustart oder Strom weg?). Bitte noch einmal „Als "
+              "Thread-Stick einrichten“ drücken."}
 VERSION = re.compile(r"[0-9][0-9A-Za-z.+~:-]{0,40}")
 PORT = re.compile(r"[\w.:+-]{1,200}")
 # the stick's name under /dev/serial/by-id, e.g. usb-SONOFF_SONOFF_Dongle_Plus_MG24_…-if00-port0
@@ -140,6 +145,7 @@ def _programs(value) -> dict | None:
     complete = value.get("complete") is True and all(have.values())
     mosquitto, service, network = obj(value.get("mosquitto")), obj(value.get("service")), obj(value.get("network"))
     stick = obj(value.get("stick_firmware"))   # the newest firmware for Zigbee2MQTT's stick, as its maker's list says
+    thread = obj(value.get("thread"))          # the Thread stick, and the sticks that could become it
     port = network.get("port")
     ports = []
     for item in value.get("ports") if isinstance(value.get("ports"), list) else []:
@@ -162,7 +168,23 @@ def _programs(value) -> dict | None:
             "ports": ports[:8],
             "stick_firmware": {"model": _text(stick.get("model"), 80), "version": _version(stick.get("version")),
                                "checked": _text(stick.get("checked"), 40), "error": _text(stick.get("error"), 300)}
-            if _text(stick.get("model"), 80) else None}
+            if _text(stick.get("model"), 80) else None,
+            "thread": _thread(thread) if thread else None}
+
+
+def _thread(value: dict) -> dict | None:
+    """The Thread stick as the root service reported it: {"port" (None while there is none), "plugged", "firmware",
+    "at", "candidates" (sticks that could become it), "model", "newest" (in its maker's list), "checked", "error"}."""
+    port, candidates = value.get("port"), value.get("candidates")
+    port = port if isinstance(port, str) and PORT.fullmatch(port) else None
+    found = [item for item in candidates if isinstance(item, str) and PORT.fullmatch(item)][:4] \
+        if isinstance(candidates, list) else []
+    if not port and not found:
+        return None
+    return {"port": port, "plugged": port is not None and value.get("plugged") is True,
+            "firmware": _version(value.get("firmware")), "at": _text(value.get("at"), 40), "candidates": found,
+            "model": _text(value.get("model"), 80), "newest": _version(value.get("newest")),
+            "checked": _text(value.get("checked"), 40), "error": _text(value.get("error"), 300)}
 
 
 class Zigbee:
@@ -460,14 +482,23 @@ class Zigbee:
             raise ActionError(f"{busy} Die Stick-Firmware bitte erst danach aufspielen.", 409)
         return self._start("firmware")
 
-    def _start(self, action: str) -> dict:
+    def thread(self, port) -> dict:
+        """„Als Thread-Stick einrichten“ (Verbindungen › Zigbee-Funk › Thread-Stick, from 0.5.8): the root service gives
+        a second stick – never Zigbee2MQTT's, install.py checks that – the Thread firmware from its maker's list and
+        remembers it as the Thread stick, the radio for Matter devices with Thread. Zigbee goes on meanwhile. Answers at
+        once, the page follows the job."""
+        if not (isinstance(port, str) and PORT.fullmatch(port)):
+            raise ActionError("Bitte den Stick wählen, der der Thread-Stick werden soll.", 400)
+        return self._start("thread", {"port": port})
+
+    def _start(self, action: str, params: dict | None = None) -> dict:
         self._require()
         with self._lock:
             if self._job and self._job["state"] in ("waiting", "running"):
                 raise ActionError(BUSY[self._job["action"]], 409)
         rid = self._begin(action, job={"action": action, "state": "waiting", "phase": None, "step": None,
                                        "steps": None, "progress": None, "message": None, "details": None,
-                                       "started": _now(), "finished": None})
+                                       "started": _now(), "finished": None}, params=params)
         log.info("Zigbee: %s angestoßen", WHAT[action])
         threading.Thread(target=self._follow, args=(rid, self.times[action]), name=f"zigbee-{action}", daemon=True).start()
         return {"zigbee": self.view()}
