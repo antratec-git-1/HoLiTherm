@@ -4192,7 +4192,8 @@ function regulationHTML(h) {
     : r.mode === "werk" ? "Ganz auf, bis es warm ist, dann ganz zu."
     : r.mode === "sanft" ? "Öffnet das Ventil nur so weit wie nötig – wie ein normaler Thermostatkopf. Wie weit, meldet es nicht."
     : r.mode === "stufen" ? "Auf und zu wie ab Werk, aber sanfter. Die passenden Werte zeigt das Ausprobieren."
-    : r.mode === "gleich" ? "Die App hält das Ventil fast gleich weit offen und stellt es nach jeder Stunde ein wenig nach. " +
+    : r.mode === "gleich" ? "Die App hält das Ventil fast gleich weit offen und stellt es in Schritten von 5 % nach. " +
+      "Ganz auf geht es nur, wenn es 2 °C zu kalt ist, ganz zu nur bei 2 °C zu warm, Aus oder offenem Fenster. " +
       "Wie weit es offen war, steht im Verlauf."
     : "Das Thermostat hat noch nicht gemeldet, wie es regelt.";
   let html = row("Regelung", [["werk", "Ab Werk"], ["sanft", "Sanft"], ["stufen", "Stufen"], ["gleich", "Gleichmäßig"]]

@@ -62,15 +62,15 @@ class SteadyTest(unittest.TestCase):
         self.assertEqual(s.view(), {"phase": "gleich", "why": None, "p": 15, "learned": [[17.0, 15], [25.0, 30]]})
         self.assertEqual(valve.Steady(None, 7).want(), (5, 0))   # never below 5 %, in the pauses then closed
 
-    def test_heating_up_and_too_warm(self):
+    def test_heating_up_and_too_warm(self):   # fully open or closed only 2 °C off (until 0.5.9: 1 °C)
         s, c = self.steady()
         c.run(10, 248)
-        self.assertEqual(c.run(10, 238), ["1,2 °C zu kalt, heizt auf"])
+        self.assertEqual(c.run(10, 228), ["2,2 °C zu kalt, heizt auf"])
         self.assertEqual(s.want(), (100, 20))   # fully open while heating – at the setpoint it goes to the pauses by itself
         self.assertEqual(c.run(600, 247), [])   # 0.3 °C below: still heating up
         self.assertEqual(c.run(10, 248), ["wieder gleichmäßig"])
         self.assertEqual(s.want(), (25, 20))
-        self.assertEqual(c.run(10, 260, heating=False), ["1 °C zu warm"])
+        self.assertEqual(c.run(10, 270, heating=False), ["2 °C zu warm"])
         self.assertEqual((s.phase, s.why, s.want()), ("zu", "warm", (25, 0)))
         self.assertEqual(c.run(600, 254, heating=False), [])   # 0.4 °C too warm: still closed in the pauses
         self.assertEqual(c.run(10, 253, heating=False), ["wieder gleichmäßig"])
@@ -120,28 +120,64 @@ class SteadyTest(unittest.TestCase):
             self.assertEqual(s.learned, {})
         self.assertEqual(s.look(c.t + 10, None, DAY, True), None)   # no temperature: nothing happens
 
-    def test_drifting_off_although_it_ran_evenly(self):
-        s, c = self.steady()
-        c.run(10, 182, NIGHT, heating=False)   # the night begins: too warm, closed in the pauses
-        c.run(3 * 3600, 175, NIGHT, heating=False)
-        self.assertEqual(c.run(10, 172, NIGHT, heating=False), ["wieder gleichmäßig"])
-        self.assertEqual(c.run(1200, 179, NIGHT, heating=False), [])
-        # 25 % warms the room 1 °C above the night's 17 °C: too much for the night – at once, not after an hour
-        self.assertEqual(c.run(10, 180, NIGHT, heating=False), ["1 °C zu warm – 20 % statt 25 %"])
-        self.assertEqual((s.learned, s.want()), ({NIGHT: 20}, (20, 0)))
-        c.run(10, 172, NIGHT, heating=False)
-        # back in the band, and soon too warm again the same way: not waited half an hour – less again
-        self.assertEqual(c.run(10, 180, NIGHT, heating=False), ["1 °C zu warm – 15 % statt 20 %"])
-        s, c = self.steady()   # heating up overshoots once: that says nothing about the opening
+    def test_one_degree_off_moves_it_by_a_step(self):   # until 0.5.9 the valve closed in the pauses instead
+        s, c = self.steady({DAY: 25})
+        c.run(2000, 249)
+        self.assertEqual(c.run(10, 260, heating=False), ["1 °C zu warm – 20 % statt 25 %"])
+        self.assertEqual((s.phase, s.want(), s.learned), ("gleich", (20, 15), {DAY: 20}))   # 5 % less, not closed
+        self.assertEqual(c.run(1790, 260, heating=False), [])   # still that far off: the next step after half an hour
+        self.assertEqual(c.run(10, 260, heating=False), ["1 °C zu warm – 15 % statt 20 %"])
+        self.assertEqual(c.run(1800, 262, heating=False), ["1,2 °C zu warm – 10 % statt 15 %"])
+        c.run(1800, 262, heating=False)
+        self.assertEqual(s.want(), (5, 0))   # the lowest: 5 % while heating, closed in the pauses
+        self.assertEqual(c.run(3600, 262, heating=False), [])   # lower is not possible: nothing more to say
+        s, c = self.steady({DAY: 25})   # too cold by day although it ran evenly: 5 % more, not fully open
+        c.run(2000, 249)
+        self.assertEqual(c.run(10, 240), ["1 °C zu kalt – 30 % statt 25 %"])
+        self.assertEqual((s.phase, s.want()), ("gleich", (30, 25)))
+
+    def test_when_one_degree_off_teaches_nothing_yet(self):
+        s, c = self.steady()   # heating up overshoots: in the first half hour that says nothing about the opening
         c.run(10, 200)
         c.run(3600, 245)
         c.run(10, 249)
-        self.assertEqual(c.run(10, 260, heating=False), ["1 °C zu warm"])
+        self.assertEqual(c.run(1790, 260, heating=False), [])
         self.assertEqual(s.learned, {})
-        s, c = self.steady({DAY: 25})   # ran evenly by day and still fell 1 °C below: more at once
+        self.assertEqual(c.run(10, 260, heating=False), ["1 °C zu warm – 20 % statt 25 %"])   # still so: now it does
+        s, c = self.steady({DAY: 25})   # a new setpoint: the room needs half an hour to follow
         c.run(2000, 249)
-        self.assertEqual(c.run(10, 240), ["1 °C zu kalt, heizt auf – 30 % statt 25 %"])
-        self.assertEqual(s.want(), (100, 25))
+        self.assertEqual(c.run(1800, 251, DAY - 10), [])   # the new setpoint comes with the first of these looks
+        self.assertEqual(c.run(10, 251, DAY - 10), ["1,1 °C zu warm – 20 % statt 25 %"])
+        self.assertEqual(s.learned, {DAY: 25, DAY - 10: 20})
+        s, c = self.steady({DAY: 25})   # a boost warms on purpose
+        c.run(2000, 249)
+        self.assertEqual(c.run(1800, 262, heating=False, boost=True), [])
+        self.assertEqual(s.learned, {DAY: 25})
+
+    def test_drifting_off_again_the_way_it_came(self):
+        s, c = self.steady({NIGHT: 15})
+        c.run(10, 192, NIGHT, heating=False)   # the night begins 2,2 °C too warm: closed in the pauses
+        c.run(3600, 175, NIGHT, heating=False)
+        self.assertEqual(c.run(10, 173, NIGHT, heating=False), ["wieder gleichmäßig"])
+        # 15 % warms it up again at once: too much for the night – a step at once, else it went to and fro
+        self.assertEqual(c.run(10, 180, NIGHT, heating=False), ["1 °C zu warm – 10 % statt 15 %"])
+        self.assertEqual((s.phase, s.want()), ("gleich", (10, 5)))
+        s, c = self.steady({NIGHT: 15})   # after closing it cools on: too cold says nothing for half an hour
+        c.run(10, 192, NIGHT, heating=False)
+        c.run(3600, 175, NIGHT, heating=False)
+        c.run(10, 173, NIGHT, heating=False)
+        self.assertEqual(c.run(1790, 160, NIGHT), [])
+        self.assertEqual(c.run(10, 160, NIGHT), ["1 °C zu kalt – 20 % statt 15 %"])
+        s, c = self.steady({DAY: 25})   # just warm, and at once too cold again: too little – a step at once
+        c.run(10, 220)
+        c.run(3600, 245)
+        c.run(10, 249)
+        self.assertEqual(c.run(10, 240), ["1 °C zu kalt – 30 % statt 25 %"])
+
+    def test_a_restart_costs_no_step(self):   # 19.12.2026: after each update the next „zu warm“ taught nothing
+        s, c = self.steady({DAY: 20})   # the app has just started and looks for the first time
+        self.assertEqual(c.run(10, 260, heating=False), ["1 °C zu warm – 15 % statt 20 %"])
+        self.assertEqual(s.want(), (15, 10))
 
     def test_keeps_a_dozen_setpoints(self):
         s, c = self.steady()
@@ -166,7 +202,8 @@ class RoomTest(unittest.TestCase):
     pauses at the setpoint. 25 °C by day, 17 °C by night. Numbers made up so that about a quarter holds 25 °C – what
     the real thermostat needed (17./18.12.2026)."""
 
-    def run_days(self, days, regulate, strength=5.33):
+    def run_days(self, days, regulate, strength=5.33, sensor=0.0):
+        """sensor: how much of the radiator's warmth the thermostat's own sensor feels besides the room's (0: none)."""
         room, radiator, heating, log = 20.0, 30.0, False, []
         heat_at, idle_at, span = regulate(None)
         for i in range(int(days * 86400 / 10)):
@@ -174,13 +211,13 @@ class RoomTest(unittest.TestCase):
             hour = t % 86400 / 3600
             setpoint = 25.0 if 6 <= hour < 22 else 17.0
             outside = 5 + 3 * math.sin((hour - 9) / 24 * 2 * math.pi)
-            shown = round(room, 1)
+            shown = round(room + sensor * (radiator - room), 1)
             heating = shown < setpoint if heating else shown <= setpoint - span
             heat_at, idle_at, span = regulate((t, shown, setpoint, heating)) or (heat_at, idle_at, span)
             opening = heat_at if heating else idle_at
             radiator += 10 * (strength * opening / 100 * (60 - radiator) - (radiator - room)) / 2100
             room += 10 * ((radiator - room) - (room - outside)) / 18000
-            log.append((t, room, setpoint, opening))
+            log.append((t, room, setpoint, opening, shown))
         return log
 
     def test_even_instead_of_on_and_off(self):
@@ -217,6 +254,30 @@ class RoomTest(unittest.TestCase):
         late = [r for r in log if r[0] >= 4 * 86400 and 12 <= r[0] % 86400 / 3600 < 21]
         self.assertLessEqual(max(r[3] for r in late), 20)
         self.assertTrue(all(24.4 <= r[1] <= 25.4 for r in late))
+
+    def test_a_thermostat_that_feels_its_radiator(self):
+        """Like the real one at the window (19.12.2026): it sits by its radiator, shows 25 °C while the room has less,
+        and even 15–20 % is more than it needs. The opening moves only in steps of 5 % – by day it is never closed in
+        between, and by night it does not swing between even and closed."""
+        s, said = valve.Steady({"250": 30, "170": 15}, 25), []
+
+        def gleich(now):
+            if now is not None:
+                t, shown, setpoint, heating = now
+                text = s.look(t, round(shown * 10), round(setpoint * 10), heating)
+                if text:
+                    said.append((t, text))
+            return (*s.want(), valve.SPIELRAUM)
+
+        log = self.run_days(3, gleich, strength=12.0, sensor=0.15)
+        day = [r for r in log if r[0] >= 86400 and 9.5 <= r[0] % 86400 / 3600 < 21.5]
+        openings = [r[3] for r in day]
+        self.assertLessEqual(max(abs(a - b) for a, b in zip(openings, openings[1:])), 5)
+        self.assertGreaterEqual(min(openings), 5)   # by day never closed
+        self.assertTrue(all(r[4] < 26.0 for r in day))   # and never 1 °C too warm at the thermostat
+        nights = [text for t, text in said if t >= 86400 and 0.75 <= t % 86400 / 3600 < 6]
+        self.assertFalse([text for text in nights if "zu warm" in text], nights)
+        self.assertLessEqual(max(s.learned.values()), 10)   # 30 % by day and 15 % by night came down
 
 
 class ServiceTest(Base):
@@ -263,11 +324,11 @@ class ServiceTest(Base):
     def test_the_app_moves_the_valve(self):
         self.service.set_regulation(IEEE, {"mode": "gleich"})
         with self.assertLogs("heizapp.service", "INFO") as said:
-            self.look(local_temperature=19.5, running_state="heat")   # 1,5 °C too cold
+            self.look(local_temperature=18.5, running_state="heat")   # 2,5 °C too cold
             self.wait_written()
         self.assertEqual(self.sets()[-1], {"heating_valve_position": 100, "idle_valve_position": 20,
                                            "temperature_accuracy": -0.2})
-        self.assertIn("gleichmäßig: Ventil 100 %, in den Pausen 20 % – 1,5 °C zu kalt, heizt auf", said.output[-1])
+        self.assertIn("gleichmäßig: Ventil 100 %, in den Pausen 20 % – 2,5 °C zu kalt, heizt auf", said.output[-1])
         self.assertEqual((self.regulation()["phase"], self.heater()["valve"]), ("auf", 100))
         self.look(local_temperature=20.9, running_state="heat")
         self.wait_written()
@@ -293,6 +354,21 @@ class ServiceTest(Base):
         again._steady_tick()
         self.assertEqual({k: again.state()["heaters"][0]["regulation"][k] for k in ("mode", "p", "learned")},
                          {"mode": "gleich", "p": 30, "learned": [[21.0, 30]]})
+
+    def test_a_restart_costs_no_step(self):   # 19.12.2026: after each update the next „zu warm“ taught nothing
+        self.service.set_regulation(IEEE, {"mode": "gleich"})   # 25 % at 21 °C
+        self.z2m.report(IEEE, local_temperature=22.0, running_state="idle")   # meanwhile 1 °C too warm
+        until(lambda: self.net.thermostat(IEEE)["values"].get("local_temperature") == 22.0)
+        again = Service(str(self.conf), str(self.tmp / "data.json"), poll_interval=3600)   # the app after an update
+        again.attach_zigbee(self.net)
+        again.poll_all(full=True)
+        with self.assertLogs("heizapp.service", "INFO") as said:
+            again._steady_tick()   # its first look
+            until(lambda: not again._steady[IEEE].busy)
+        self.assertEqual(self.sets()[-1], {"heating_valve_position": 20, "idle_valve_position": 15,
+                                           "temperature_accuracy": -0.2})
+        self.assertIn("gleichmäßig: Ventil 20 %, in den Pausen 15 % – 1 °C zu warm – 20 % statt 25 %", said.output[-1])
+        self.assertEqual(json.loads((self.tmp / "data.json").read_text())["heaters"][IEEE]["gleich"]["auf"], {"210": 20})
 
     def test_sanft_from_elsewhere_ends_it(self):
         self.service.set_regulation(IEEE, {"mode": "gleich"})

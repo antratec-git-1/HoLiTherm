@@ -10,37 +10,49 @@ Schnitt war:
   oder es hat die ganze Stunde geheizt und blieb trotzdem darunter          →  P 5 % höher
   im Schnitt 0,1 °C und mehr darüber, und es hat meist Pause gemacht         →  P 5 % niedriger
 
+Liegt es bei gleichem Sollwert (seit einer halben Stunde) trotz gleichmäßiger Öffnung 1 °C daneben, war P zu klein
+oder zu groß: P geht sofort um 5 % herauf oder herunter – und nach jeder weiteren halben Stunde noch einmal, solange es
+so weit daneben bleibt. In der ersten halben Stunde nach dem Aufheizen sagt „zu warm“ nichts über P (es schießt übers
+Ziel hinaus), nach dem Zumachen (siehe unten) „zu kalt“ nichts (es kühlt nach). Wird es dagegen gleich wieder so
+warm, wie es vor dem Zumachen war, war P zu groß – dann sofort, sonst ginge es nur zwischen gleichmäßig und zu hin und
+her (genauso „zu kalt“ gleich nach dem Aufheizen).
+
 Welches P passt, merkt sich die App je Sollwert (die 17 °C der Nacht brauchen weniger als die 22 °C am Tag) in
 data.json; ein Sollwert ohne eigenes P beginnt mit dem des nächstgelegenen.
 
-  1 °C und mehr zu kalt (morgens, nach dem Lüften)   →  „heizt auf“: beim Heizen ganz auf, bis es fast warm ist (0,2 °C
-                                                         unter dem Sollwert) – das Thermostat geht beim Sollwert von
-                                                         selbst auf P − 5 % zurück
-  1 °C und mehr zu warm (der Sollwert ging herunter), aus oder Fenster offen   →  „zu“: in den Pausen ganz zu, bis es
-                                                         höchstens 0,3 °C zu warm ist
+Ganz auf oder ganz zu geht das Ventil nur bei großem Abstand:
 
-Wird es bei gleichem Sollwert (seit einer halben Stunde) trotz gleichmäßiger Öffnung 1 °C zu kalt oder zu warm, war
-P zu klein oder zu groß: P geht sofort um 5 % herauf oder herunter – wenn es schon eine halbe Stunde gleichmäßig lief
-oder vorher schon einmal so weit daneben lag (sonst ginge es mit einem viel zu großen P immer nur zwischen gleichmäßig
-und zu hin und her, und die App lernte nie). Nicht dagegen, wenn es nach dem Aufheizen einmal übers Ziel hinausschießt.
+  2 °C und mehr zu kalt (morgens, wenn der Plan hochschaltet)   →  „heizt auf“: beim Heizen ganz auf, bis es fast warm
+                                                         ist (0,2 °C unter dem Sollwert) – das Thermostat geht beim
+                                                         Sollwert von selbst auf P − 5 % zurück
+  2 °C und mehr zu warm (abends, wenn der Plan herunterschaltet), aus oder Fenster offen   →  „zu“: in den Pausen ganz
+                                                         zu, bis es höchstens 0,3 °C zu warm ist
+
+Bis 0.5.9 galt beides schon ab 1 °C, und P ging dabei nur manchmal um 5 % herunter. Am echten Thermostat war am
+19.12.2026 selbst 15–20 % zu viel: Es wurde 1 °C zu warm, die App machte in den Pausen zu, bei 0,3 °C wieder auf – das
+Ventil ging etwa alle 30 bis 45 Minuten zu und wieder auf.
 
 Eine ruhige Stunde: der Sollwert blieb, kein Fenster offen, kein Boost, nicht aus, das Thermostat hat geantwortet – und
 die letzte Änderung (von P, vom Sollwert, vom Zustand) ist eine halbe Stunde her: so lange braucht der Raum, bis man sie
-sieht. Fällt der Pi aus, behält das Thermostat die zuletzt gestellten Werte und regelt nur noch zwischen ihnen.
+sieht. Beim ersten Blick nach einem Neustart der App (etwa nach einem Update) zählt es, als liefe es schon eine halbe
+Stunde so – ein Neustart kostet keinen Schritt. Fällt der Pi aus, behält das Thermostat die zuletzt gestellten Werte
+und regelt nur noch zwischen ihnen.
 
 Welche Werte passen, zeigt erst der echte Heizkörper; geprüft ist das nur mit einem gerechneten Raum (tests/test_valve.py).
 """
 from __future__ import annotations
 
-STEP = 5            # per cent P moves by after a quiet hour
+STEP = 5            # per cent P moves by (after a quiet hour, or at once when it is OFF_BY off)
 GAP = 5             # per cent less in the pauses than while heating
 LOWEST, FULL = 5, 100
 START = 25          # per cent without anything better (the real thermostat needed about a quarter, 17./18.12.2026)
 SPIELRAUM = 0.2     # °C below the setpoint at which the thermostat heats again – the smallest it takes
-COLD = 10           # 0.1 °C below the setpoint from which it „heats up“ (fully open) …
+COLD = 20           # 0.1 °C below the setpoint from which it „heats up“ (fully open) … (until 0.5.9: 1 °C)
 WARM = 2            # … until it is this close again
-HOT = 10            # 0.1 °C above the setpoint from which it closes in the pauses …
+HOT = 20            # 0.1 °C above the setpoint from which it closes in the pauses … (until 0.5.9: 1 °C)
 COOLED = 3          # … until it is at most this much too warm again
+OFF_BY = 10         # 0.1 °C off while it runs evenly: P a STEP up or down at once …
+AGAIN = 1800        # … and again after so many seconds while it stays that far off
 TOO_COOL = 3        # 0.1 °C: a quiet hour this much below the setpoint on average, mostly heating: P up
 TOO_WARM = 1        # … this much above on average, mostly pausing: P down
 BELOW = 1           # 0.1 °C: heated the whole hour (WHOLE of it) and still this much below on average: P up
@@ -107,8 +119,9 @@ class Steady:
         self.changed = False             # learned changed: for data.json
         self._last: float | None = None  # time of the last look
         self._since: float | None = None  # since when the state (phase) is what it is
-        self._before: tuple[str, str | None] | None = None   # the state before this one
         self._sp_since: float | None = None   # … and the setpoint
+        self._came: str | None = None     # the state before (auf or zu – None after the start)
+        self._moved: float | None = None  # when P last moved because it was OFF_BY off
         self._from = 0.0                 # the quiet hour counts from here
         self._secs = self._heat = self._dev = 0.0
         # for the one who writes the positions (heizapp.service): a write under way, when to try again, whether the
@@ -155,34 +168,37 @@ class Steady:
         said = None
         if setpoint != self.setpoint:
             first, before = self.setpoint is None, self.p()
-            self.setpoint, self._sp_since = setpoint, now
+            # the first look (the app just started, after an update say): as if it had been so for half an hour
+            self.setpoint, self._sp_since = setpoint, now - SETTLE if first else now
             self._restart(now, 0 if first else SETTLE)
             if not first and self.p() != before:
                 said = f"Sollwert jetzt {_deg(setpoint)}"
         d = setpoint - temp   # > 0: too cold
         phase, why = self._next(d, window, off)
         if (phase, why) != (self.phase, self.why):
-            # it ran evenly a while – or drifted off the same way again – and still drifted off
-            steady = (self.phase == "gleich" and self._since is not None and now - self._sp_since >= SETTLE
-                      and (now - self._since >= SETTLE or self._before == (phase, why)))
-            old = self.p()
-            self._before = (self.phase, self.why)
-            self.phase, self.why, self._since = phase, why, now
+            self._came, self.phase, self.why, self._since = self.phase, phase, why, now
             self._restart(now, SETTLE)
-            said = (f"{_deg(d)} zu kalt, heizt auf" if phase == "auf"
+            return (f"{_deg(d)} zu kalt, heizt auf" if phase == "auf"
                     else f"{_deg(-d)} zu warm" if why == "warm"
                     else WHY.get(why, "") if phase == "zu" else "wieder gleichmäßig")
-            if steady and (phase == "auf" or why == "warm"):
-                new = min(FULL, old + STEP) if phase == "auf" else max(LOWEST, old - STEP)
-                if new != old:
-                    self._learn(new)
-                    said += f" – {new} % statt {old} %"
-        elif self._since is None:
-            self._since = now
+        if self._since is None:
+            self._since = now - SETTLE   # the first look: as above
         if self.phase != "gleich" or boost or window or off:
             if boost:
                 self._restart(now, SETTLE)
             return said
+        # 1 °C off: P was too small or too big – a step at once, another every half hour while it stays so. Not in the
+        # first half hour of a new setpoint (the room follows), and not the other way after heating up (it overshoots)
+        # or closing (it cools on); drifting off again the way it came, though, is P's doing at once
+        if abs(d) >= OFF_BY and now - self._sp_since >= SETTLE \
+                and (now - self._since >= SETTLE or (self._came == "zu") == (d < 0)) \
+                and (self._moved is None or now - self._moved >= AGAIN):
+            self._moved, old = now, self.p()
+            new = min(FULL, old + STEP) if d > 0 else max(LOWEST, old - STEP)
+            if new != old:
+                self._learn(new)
+                self._restart(now, SETTLE)
+                return f"{_deg(abs(d))} zu {'kalt' if d > 0 else 'warm'} – {new} % statt {old} %"
         if now < self._from:
             return said
         self._secs += step

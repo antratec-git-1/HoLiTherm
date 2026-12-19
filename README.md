@@ -740,10 +740,14 @@ einem Thermostat auslesen und ein Raumfühler für die SONOFF-Thermostate (beim 
   - **Gleichmäßig** (ab 0.5.7): wie ein normaler Thermostatkopf, der sein Ventil fast gleich weit offen hält. Die App
     stellt beide Werte dicht beieinander – zum Beispiel 25 % beim Heizen und 20 % in den Pausen, Spielraum 0,2 °C –,
     damit der Heizkörper gleichmäßig warm bleibt, statt zwischen weit auf und fast zu zu wechseln. Nach jeder ruhigen
-    Stunde schaut sie nach: War es im Schnitt zu kühl, geht das Ventil 5 % weiter auf, war es zu warm, 5 % weiter zu;
-    rutscht die Temperatur trotz gleichmäßigem Ventil deutlich weg, stellt sie auch früher nach. Ist es 1 °C zu kalt
-    (etwa morgens), geht das Ventil beim Heizen ganz auf, bis es fast warm ist; ist es 1 °C zu warm, ausgeschaltet
-    oder das Fenster offen, ist es in den Pausen zu. Die passende Öffnung merkt sich die App je eingestellter
+    Stunde schaut sie nach: War es im Schnitt zu kühl, geht das Ventil 5 % weiter auf, war es zu warm, 5 % weiter zu.
+    Liegt die Temperatur 1 °C daneben, stellt die App sofort 5 % nach und alle 30 Minuten wieder, solange es so
+    bleibt – auch gleich nach einem Neustart der App (ab 0.5.10). Ganz auf geht das Ventil beim Heizen nur, wenn es
+    2 °C zu kalt ist (etwa morgens, wenn der Plan hochschaltet), bis es fast warm ist; in den Pausen ganz zu nur, wenn
+    es 2 °C zu warm ist (etwa abends), ausgeschaltet oder das Fenster offen. Bis 0.5.9 galt beides schon ab 1 °C. Am
+    echten Thermostat ging das Ventil am 19.12.2026 dadurch etwa alle 30 bis 45 Minuten zu und wieder auf: Selbst
+    15–20 % waren ihm zu viel, bei 1 °C zu warm machte die App zu, bei 0,3 °C wieder auf, und nach zwei Updates an
+    dem Tag lernte sie zweimal nicht dazu. Die passende Öffnung merkt sich die App je eingestellter
     Temperatur (bis zu 12) und nimmt für eine neue die der nächsten. Beim ersten Mal beginnt sie mit der Öffnung, die
     das Thermostat in den letzten drei Stunden im Schnitt hatte, sonst mit 25 %. Unter „Ventil“ und „Gelernt“ steht,
     was das Ventil gerade bekommt und was die App gelernt hat; das Protokoll nennt jede Änderung mit ihrem Grund.
@@ -1356,7 +1360,11 @@ sie mit dem Prüfwert aus dem Standard; wie SONOFFs echte Thread-Firmware antwor
 Regeln mit erfundenen Temperaturen, dazu ein gerechneter Raum (Heizkörper, Wände, Nacht und Morgen), in dem die
 Öffnung gleichmäßig bleibt statt zwischen 5 und 60 % zu springen, auch mit einem zu starken Heizkörper; in der App
 mit dem nachgespielten Thermostat – Ein und Aus, ein Thermostat, das nicht antwortet, „sanft“ von anderswo, die Zeit
-nach einem Update, ein Neustart und der Verlauf. Wie sich ein echter Raum mit echtem Heizkörper verhält, prüfen die
+nach einem Update, ein Neustart und der Verlauf. Ab 0.5.10 dazu die Schritte von 5 % bei 1 °C daneben (auch, wann sie
+noch nichts sagen: nach dem Aufheizen, nach dem Zumachen, bei einem neuen Sollwert, im Boost), ein Neustart, der
+keinen Schritt kostet, und ein Thermostat, das die Wärme seines Heizkörpers mitmisst: Dort bleibt das Ventil am Tag
+offen, und nachts pendelt es nicht zwischen gleichmäßig und zu. Das Auf und Zu vom 19.12.2026 entstand im gerechneten
+Raum allerdings auch mit der alten Regel nicht. Wie sich ein echter Raum mit echtem Heizkörper verhält, prüfen die
 Tests nicht. Den Aqara W600 (ab 0.5.9) prüft `tests/test_w600.py` mit einem W600, den `tests/fake_mqtt.py` nach seiner
 Gerätedefinition in Zigbee2MQTT nachbaut – auch einem, der Befehle verliert: der Plan, den die App führt (ein Wechsel,
 eine Änderung von Hand bis zum nächsten Wechsel, ein Wechsel, der erst beim zweiten Versuch ankommt), Aus und Ein,
