@@ -4106,7 +4106,7 @@ async function deleteSensor() {
   await refresh();
 }
 
-function thermostatFactsHTML(h, roomOptions) {  // a SONOFF thermostat over Zigbee: no address, token or clock
+function thermostatFactsHTML(h, roomOptions) {  // a thermostat over Zigbee: no address, token or clock
   const signal = zigbeeSignal(h.signal);
   const battery = h.battery == null ? "" : ` · Batterie ${h.battery} %${h.battery_low ? ' <span class="error-text">– bald wechseln</span>' : ""}`;
   const others = (h.faults || []).filter(f => !f.startsWith("Batterie") || !h.battery_low);
@@ -4117,13 +4117,61 @@ function thermostatFactsHTML(h, roomOptions) {  // a SONOFF thermostat over Zigb
     ${others.length ? `<dt>Störung</dt><dd class="error-text">${esc(others.join(", "))}</dd>` : ""}
     <dt>Kalibrierung</dt><dd>${h.temp_corr == null ? "–" : `Korrektur ${fmtDelta(h.temp_corr)}`}
       ${h.online ? '<button class="small" data-action="calib-open">Kalibrieren</button>' : ""}</dd>
-    <dt>Heizpläne</dt><dd>${h.plan_slot ? `Plan ${h.plan_slot} ausgewählt${h.mode === "auto" ? ", Automatik läuft" : ""}` : "–"}
+    ${h.w600 ? w600HTML(h) : `<dt>Heizpläne</dt><dd>${h.plan_slot ? `Plan ${h.plan_slot} ausgewählt${h.mode === "auto"
+      ? ", Automatik läuft" : ""}` : "–"}
       <span class="muted">· den Heizplan bekommt es über seinen Raum („Räume“ › Senden)</span></dd>
-    ${regulationHTML(h)}
+    ${regulationHTML(h)}`}
     <dt>Gemeldet</dt><dd>${h.last_seen ? esc(fmtTime(h.last_seen)) + " Uhr" : "–"}</dd>
     <dt>Zigbee-Adresse</dt><dd>${esc(h.serial ?? "–")}</dd>
     ${firmwareHTML(h)}
   </dl>`;
+}
+
+const W600_CALIBRATED = { ready: "eingemessen", not_ready: "noch nicht eingemessen", in_progress: "misst gerade ein …",
+                          error: "hat nicht geklappt" };
+
+function w600HTML(h) {
+  // the Aqara W600 (heizapp.w600): the app runs its plan, it says its valve's opening when asked (every 5 minutes),
+  // it regulates by its own sensor or the room sensor's value the app gives it, and measures its valve on request
+  const w = h.w600, sending = busy.has("w600:" + h.id), off = !h.online || sending ? "disabled" : "";
+  const plan = w.own_plan ? `<span class="error-text">Sein eigener Wochenplan ist eingeschaltet.</span>
+      <span class="muted">· Für den Plan der App „Automatik“ wählen.</span>`
+    : w.plan ? `von der App${h.mode === "auto" ? " · Automatik läuft – zu jeder Wechselzeit stellt die App die Temperatur ein"
+      : ""}` : "–";
+  const valve = h.valve != null ? `jetzt ${h.valve} % offen <span class="muted">· gemessen${w.position_at
+      ? " " + esc(fmtTime(w.position_at)) + " Uhr" : ""}</span>`
+    : `<span class="muted">${h.online ? "die App fragt alle 5 Minuten nach – noch keine Antwort" : "–"}</span>`;
+  const button = (active, room, label) => `<button class="${active ? "active" : ""}" data-action="w600-source"
+    data-room="${room ? 1 : 0}" aria-pressed="${active}" ${off} ${room && !active && w.room_temp == null ? "disabled" : ""}>${label}</button>`;
+  const source = sending ? "wird gesendet …"
+    : w.room ? (w.external ? `Die App schickt ihm alle 15 Minuten den Wert des Raumfühlers${w.room_temp != null
+        ? ` (jetzt ${deg(w.room_temp)})` : ""}. Sein eigener Fühler misst ${deg(w.internal_temp)}.`
+        : "Die App schickt ihm gleich den Wert des Raumfühlers.")
+    : w.room_temp != null ? `Sein eigener Fühler misst ${deg(w.internal_temp)}, der Raumfühler ${deg(w.room_temp)}.`
+    : "Für „Raumfühler“ braucht sein Raum einen Raumfühler.";
+  const calibrated = w.calibrated ? esc(W600_CALIBRATED[w.calibrated]) + " " : "";
+  return `<dt>Heizpläne</dt><dd>${plan}${w.own_plan ? "" : ` <span class="muted">· den Heizplan bekommt er über seinen Raum
+      („Räume“ › Senden)</span>`}</dd>
+    <dt>Ventil</dt><dd>${valve}</dd>
+    <dt>Regelt nach</dt><dd><div class="segmented fit" role="group" aria-label="Regelt nach">${button(!w.room, false,
+      "eigenem Fühler")}${button(w.room, true, "Raumfühler")}</div><div class="segmented-text muted">${esc(source)}</div></dd>
+    <dt>Ventil einmessen</dt><dd>${calibrated}<button class="small" data-action="w600-calibrate" ${off}>Einmessen</button>
+      <span class="muted">· nach dem Anbau oder wenn er nicht richtig regelt – er fährt das Ventil einmal ganz auf und zu</span></dd>`;
+}
+
+async function w600Action(heaterId, path, body) {   // „Regelt nach“ and „Einmessen“ of a W600
+  const key = "w600:" + heaterId;
+  if (busy.has(key)) return;
+  busy.add(key);
+  render();
+  try {
+    toast((await api("POST", `api/heaters/${encodeURIComponent(heaterId)}/${path}`, body)).message || "Gespeichert.");
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    busy.delete(key);
+  }
+  await refresh();
 }
 
 const STUFEN = [20, 40, 60, 80, 100];   // Stufe 1 … 5: per cent the valve opens at most while heating (heizapp.trv.STEPS)
@@ -4344,8 +4392,12 @@ function renderDevices(el) {   // every device by its kind – new ones come wit
 // „Übernehmen“ (a Zigbee device joins by itself) – 4 Wohin?: the room, for a plug its heater
 const ADD_STEPS = ["Was?", "So geht’s", "Gefunden", "Wohin?"];
 const THERMOSTAT_STEPS = ["Batterien ins Thermostat legen, falls sie noch nicht drin sind.",
-  "Das Drehrad unter 5 °C drehen, bis das Thermostat aus ist.",
-  "Die mittlere Taste 2 Sekunden drücken, bis das Verbindungszeichen blinkt.",
+  "Das Thermostat in den Anlern-Modus bringen:<ul class=\"maker-steps\">" +
+  "<li><b>SONOFF:</b> das Drehrad unter 5 °C drehen, bis es aus ist. Dann die mittlere Taste 2 Sekunden drücken, " +
+  "bis das Verbindungszeichen blinkt.</li>" +
+  "<li><b>Aqara W600:</b> Ab Werk funkt er über Matter, nicht über Zigbee. Ihn deshalb zuerst einmal in der " +
+  "Aqara-App auf Zigbee umstellen – dafür braucht es ein Handy mit Bluetooth und ein Aqara-Konto. Danach sucht er das " +
+  "Zigbee-Netz von selbst. Sonst die mittlere Taste 10 Sekunden halten.</li></ul>",
   "Warten: Nach etwa einer Minute erscheint es hier."];
 const SHELLY_STEPS = ["Die Steckdose in die Wanddose stecken, an der die Heizung hängt, und den Stecker der Heizung in die Steckdose.",
   "Eine neue Steckdose öffnet ein eigenes WLAN, dessen Name mit „Shelly“ beginnt. Sonst in der ersten Minute nach dem " +
@@ -4396,7 +4448,7 @@ function addNewZigbee() {   // the Zigbee devices that came since the guide open
 function addKinds() {   // what can be added here: a thermostat only on a Pi with Zigbee
   const zig = !!(state.app && state.app.zigbee);
   return [["heater", "Heizung", "AeroFlow-Heizung mit FlexiSmart-Pro-Regler – im WLAN"]]
-    .concat(zig ? [["thermostat", "Thermostat", "SONOFF-Thermostat für einen Heizkörper – funkt über Zigbee"]] : [])
+    .concat(zig ? [["thermostat", "Thermostat", "SONOFF oder Aqara W600 für einen Heizkörper – funkt über Zigbee"]] : [])
     .concat([["sensor", "Raumfühler", `Shelly Pill mit Temperaturfühler im WLAN${zig ? " oder ein Zigbee-Fühler für Temperatur und Luftfeuchte" : ""}`],
              ["plug", "Steckdose", `mit Strommessung, für eine AeroFlow oder ein anderes Gerät – Shelly im WLAN${zig ? " oder SONOFF über Zigbee" : ""}`]])
     .concat(zig ? [["light", "Lampe", "Zigbee-Lampe von Hue, IKEA, Innr und anderen – direkt am Pi, ohne Bridge"],
@@ -4830,10 +4882,11 @@ function calibPreview(h, measuredText) {
     return "Gemessenen Wert eingeben – die neue Korrektur erscheint hier.";
   }
   const basis = calibBasis(h);
-  const thermostat = h.kind === "zigbee";   // it takes 0.2 °C steps up to ±10 °C, the AeroFlow 0.1 °C up to ±9.9 °C
+  // the SONOFF takes 0.2 °C steps up to ±10 °C, the W600 0.1 °C up to ±5 °C, the AeroFlow 0.1 °C up to ±9.9 °C
+  const thermostat = h.kind === "zigbee", sonoff = thermostat && !h.w600;
   let tenths = Math.round((h.temp_corr + measured - basis.temp) * 10);
-  if (thermostat) tenths = roundHalfEven(tenths / 2) * 2;
-  const next = tenths / 10, limit = thermostat ? 10 : 9.9;
+  if (sonoff) tenths = roundHalfEven(tenths / 2) * 2;
+  const next = tenths / 10, limit = sonoff ? 10 : thermostat ? 5 : 9.9;
   if (Math.abs(next) > limit) {
     return `Nötig wären ${fmtDelta(next)} – mehr als die möglichen ±${String(limit).replace(".", ",")} °C. Bitte Messung prüfen.`;
   }
@@ -4852,8 +4905,8 @@ function calibFormHTML(h) {
     <label>Gemessene Raumtemperatur in °C<input data-field="measured" type="number" step="0.1" min="0" max="40"
       inputmode="decimal" value="${esc(calibForm.measured)}" placeholder="z. B. 21,0"></label>
     <p class="calib-preview">${calibPreview(h, calibForm.measured)}</p>
-    <p class="hint">Verglichen wird mit dem ${esc(basis.text)} ${h.kind === "zigbee"
-      ? "des Thermostats (es nimmt die Korrektur in Schritten von 0,2 °C)" : "der Heizung"}. So misst du richtig: Thermometer in der
+    <p class="hint">Verglichen wird mit dem ${esc(basis.text)} ${h.w600 ? "des Thermostats (es nimmt bis ±5 °C)"
+      : h.kind === "zigbee" ? "des Thermostats (es nimmt die Korrektur in Schritten von 0,2 °C)" : "der Heizung"}. So misst du richtig: Thermometer in der
       Raummitte auf 1–1,3 m Höhe, nicht am Fenster oder in der Sonne; der Raum hat seit 1–2 Stunden seine
       Solltemperatur, Türen und Fenster sind zu. Über 30–60 Minuten mehrmals ablesen und den Durchschnitt eintragen.</p>
     <div class="row">
@@ -5915,7 +5968,7 @@ function zigbeeDeviceHTML(d) {
 function zigbeeAboutHTML() {
   return `<div class="card">
     <h2>Wofür ist das?</h2>
-    <p>Die SONOFF-Thermostate (TRV Gen2) funken mit <b>Zigbee</b>. Der Pi spricht mit ihnen über einen USB-Stick
+    <p>Die Thermostate (SONOFF TRV Gen2, Aqara W600) funken mit <b>Zigbee</b>. Der Pi spricht mit ihnen über einen USB-Stick
       (SONOFF Dongle Plus MG24). Dafür braucht er drei freie Zusatzprogramme:</p>
     <ul class="zigbee-parts">
       <li><b>Zigbee2MQTT</b> spricht über den Stick mit den Thermostaten.</li>
@@ -6167,6 +6220,10 @@ document.addEventListener("click", e => {
     case "trv-regulation":   // the chosen one again: nothing to do
       return t.classList.contains("active") ? undefined : setRegulation(t.closest(".device").dataset.heater, t.dataset);
     case "trv-firmware": return startFirmware(t.closest(".device").dataset.heater);
+    case "w600-source":   // the chosen one again: nothing to do
+      return t.classList.contains("active") ? undefined
+        : w600Action(t.closest(".device").dataset.heater, "temp-source", { room: t.dataset.room === "1" });
+    case "w600-calibrate": return w600Action(t.closest(".device").dataset.heater, "valve-calibration");
     case "calib-cancel": calibForm = null; return render();
     case "calib-save": return saveCalib(null);
     case "calib-reset": return saveCalib({ correction: 0 });

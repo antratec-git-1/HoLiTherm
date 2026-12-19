@@ -555,8 +555,8 @@ Dongle Plus MG24**) gesteuert werden – in der App genauso wie die AeroFlow-Hei
 Thermostate an; ab 0.4.8 sind angelernte Thermostate Heizungen der App (*Thermostate steuern*, unten); ab 0.4.9
 regeln sie auf Wunsch sanft und bekommen neue Firmware per Knopf; ab 0.4.10 stellt die App danach ihre Einstellungen
 wieder ein; ab 0.4.11 gibt es als dritte Art zu regeln die „Stufen“, ab 0.5.7 als vierte „Gleichmäßig“ mit der
-Ventilöffnung im Verlauf. Noch nicht dabei: Heizpläne aus einem Thermostat auslesen und die Shelly Pill als Fühler für ein
-Thermostat.
+Ventilöffnung im Verlauf. Ab 0.5.9 kommt das **Aqara W600** dazu (unten, „Aqara W600“). Noch nicht dabei: Heizpläne aus
+einem Thermostat auslesen und ein Raumfühler für die SONOFF-Thermostate (beim W600 geht das).
 
 - **Was der Pi lädt:**
   - **Mosquitto** aus dem Paketarchiv von Raspberry Pi OS. Es reicht die Nachrichten zwischen Zigbee2MQTT und der App
@@ -684,7 +684,8 @@ Thermostat.
 - **Anlernen:** *Einrichtung › Geräte* › **+ Gerät hinzufügen** › „Thermostat“ oder „Steckdose“ (bis 0.4.14 **Geräte
   suchen** im Tab „Zigbee“, bis 0.4.13 „Thermostate suchen“). Die App öffnet das Zigbee-Netz von selbst für 3 Minuten,
   zählt herunter und sagt, was zu tun ist. Am Thermostat: Batterien einlegen, das Drehrad unter 5 °C drehen, bis es
-  aus ist, dann die mittlere Taste 2 Sekunden drücken, bis das Verbindungszeichen blinkt. An einer
+  aus ist, dann die mittlere Taste 2 Sekunden drücken, bis das Verbindungszeichen blinkt. Ein Aqara W600 muss vorher
+  einmal auf Zigbee umgestellt werden (unten, „Aqara W600“). An einer
   [Steckdose](#zigbee-steckdosen-mit-strommessung): ihre Taste 5 Sekunden halten, bis das blaue Licht langsam blinkt.
   Nach etwa einer Minute steht das Gerät da („✓ angelernt“), und **Weiter** fragt nach Name und Raum (bei einer
   Steckdose: nach ihrer Heizung); ließ es sich nicht anlernen, steht dort **Entfernen …**. Mehrere Geräte gehen nacheinander in
@@ -764,6 +765,41 @@ Thermostat.
   nach dem Update wieder ein.
   Klappt das nicht, versucht sie es noch zweimal im Abstand von 5 Minuten; dann steht auf der Seite, was zu prüfen
   ist. Das Protokoll sagt, was das Thermostat nach dem Update gemeldet hat und was die App zurückgestellt hat.
+
+**Aqara W600** (ab 0.5.9): Das Heizkörperthermostat W600 von Aqara (Modell WT-A03E) geht in der App wie ein SONOFF –
+mit diesen Unterschieden:
+
+- **Auf Zigbee umstellen:** Ab Werk funkt der W600 über Matter (Thread). Darüber meldet er nicht, wie weit sein Ventil
+  offen ist, und er nimmt keinen Raumfühler an. Deshalb kommt er über Zigbee an den Pi: einmal in der Aqara-App auf
+  Zigbee umstellen (dafür braucht es ein Handy mit Bluetooth und ein Aqara-Konto). Danach sucht er ein Zigbee-Netz und
+  wird angelernt wie ein SONOFF (*+ Gerät hinzufügen › Thermostat*); sonst die mittlere Taste 10 Sekunden halten. Den
+  Thread-Stick braucht er nicht.
+- **Heizplan:** Den Plan führt die App selbst. „Heizplan senden“ im Raum gibt ihn der App für den W600; in „Automatik“
+  stellt sie dann zu jeder Wechselzeit die Temperatur ein (zwischen den Zeitfenstern den Frostschutz). Was jemand
+  dazwischen ändert – am Rad oder in der App –, gilt bis zum nächsten Wechsel. Volle Kraft (Boost) stellt 30 °C ein
+  und nach der Boost-Zeit wieder die Temperatur von vorher (war er aus, wieder Aus). Ist der Pi aus, bleibt der W600
+  auf der zuletzt eingestellten Temperatur. Seinen eigenen Wochenplan nutzt die App nicht.
+- **Ventil:** Der W600 meldet seine Ventilöffnung nicht von selbst. Die App fragt ihn alle 5 Minuten danach; die
+  Antwort steht unter „Ventil“ mit der Uhrzeit der Messung und im [Verlauf](#verlauf-und-kosten). Ein Wert gilt 15
+  Minuten.
+- **Regelung:** Sein Ventil regelt der W600 selbst – „Ab Werk“, „Sanft“, „Stufen“ und „Gleichmäßig“ gibt es bei ihm
+  nicht.
+- **Regelt nach** („eigenem Fühler“ oder „Raumfühler“): Liegt im selben Raum ein Raumfühler (Shelly Pill oder Zigbee),
+  kann der W600 nach ihm regeln statt nach seinem eigenen Fühler am Heizkörper. Die App schickt ihm dann alle 15
+  Minuten den Wert des Raumfühlers, nach einer Änderung um 0,2 °C schon nach 5 Minuten. Sie nimmt nur Werte, die
+  höchstens 10 Minuten alt sind, bei mehreren Fühlern im Raum den Mittelwert. Kommt 75 Minuten lang kein Wert an,
+  nimmt der W600 wieder seinen eigenen Fühler, und bei ihm steht „Wert vom Raumfühler kam nicht an“. „eigenem Fühler“
+  stellt ihn wieder auf seinen eigenen Fühler zurück.
+- **Ventil einmessen:** Nach dem Anbau oder wenn er nicht richtig regelt: Der W600 fährt sein Ventil einmal ganz auf
+  und zu. Das dauert ein paar Minuten, und er brummt dabei; danach steht dort „eingemessen“.
+- **Kalibrieren** geht in Schritten von 0,1 °C bis ±5 °C.
+- **Befehle:** Er schläft und fragt nur etwa alle 5 Sekunden nach Neuem; manche Befehle gehen dabei verloren. Die App
+  schickt einen Befehl deshalb bis zu dreimal, bis Zigbee2MQTT den neuen Wert meldet; sonst sagt sie, dass er nicht
+  geantwortet hat. Einen Wechsel des Plans, der nicht ankam, versucht sie nach 2 Minuten noch einmal.
+- **Nach einem Firmware-Update** stellt die App Korrektur, Frostschutz, Kindersicherung, Fenster-Erkennung, Ein/Aus
+  und die Temperatur wieder ein – wie bei den SONOFF.
+- **Nur simuliert geprüft** (`tests/test_w600.py`): Der echte W600 ist noch nicht da. Ob das Umstellen auf Zigbee so
+  klappt, wie schnell er antwortet und wie oft Befehle verloren gehen, zeigt erst das echte Gerät.
 
 ## Zigbee-Steckdosen mit Strommessung
 
@@ -1321,7 +1357,14 @@ Regeln mit erfundenen Temperaturen, dazu ein gerechneter Raum (Heizkörper, Wän
 Öffnung gleichmäßig bleibt statt zwischen 5 und 60 % zu springen, auch mit einem zu starken Heizkörper; in der App
 mit dem nachgespielten Thermostat – Ein und Aus, ein Thermostat, das nicht antwortet, „sanft“ von anderswo, die Zeit
 nach einem Update, ein Neustart und der Verlauf. Wie sich ein echter Raum mit echtem Heizkörper verhält, prüfen die
-Tests nicht.
+Tests nicht. Den Aqara W600 (ab 0.5.9) prüft `tests/test_w600.py` mit einem W600, den `tests/fake_mqtt.py` nach seiner
+Gerätedefinition in Zigbee2MQTT nachbaut – auch einem, der Befehle verliert: der Plan, den die App führt (ein Wechsel,
+eine Änderung von Hand bis zum nächsten Wechsel, ein Wechsel, der erst beim zweiten Versuch ankommt), Aus und Ein,
+Boost und zurück, das Nachfragen nach dem Ventil (auch eine alte Antwort, die nicht zählt) und der Verlauf, der
+Raumfühler (wann die App seinen Wert schickt, ein alter Wert, der W600, der zu seinem eigenen Fühler zurückgeht), das
+Einmessen, Störungen, die Korrektur in 0,1 °C, die Einstellungen nach einem Update, ein Neustart der App, ein Raum mit
+SONOFF und W600 und ein bekanntes Thermostat, das sich als W600 zeigt. Wie schnell der echte W600 antwortet und wie oft
+er Befehle verliert, prüfen die Tests nicht.
 
 ## Ideen für später
 
@@ -1329,7 +1372,7 @@ Tests nicht.
 - Raum-Ansicht, Teil 2: von der Startseite in den Raum (nach PIN); der Strom des Raums (heute, Woche).
 - Licht: ein Schalter nur für einzelne Lampen eines Raums; das Sicherheitsnetz in der Lampe (`on_time`) nach einem
   Test mit einer echten Lampe.
-- Regelung über einen Raumfühler.
+- Regelung über einen Raumfühler auch für die SONOFF-Thermostate und die AeroFlow-Heizungen (beim Aqara W600 ab 0.5.9).
 - Verlauf und Kosten, Teil 2: Woche und Monat als Balken, Vergleich, „Als Tabelle speichern“, Aufräumen (0.4.15).
 - Steckdosen, Teil 2: die gemessenen kWh in Verlauf und Kosten statt der Schätzung.
 - Strom, Teil 3: ein Wächter für Kühlschrank und Gefriergerät; später die Spülmaschine (Durchgänge wie bei

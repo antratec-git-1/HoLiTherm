@@ -81,3 +81,11 @@ class DataStore:
     def snapshot(self) -> dict:
         with self._lock:
             return json.loads(json.dumps(self.data))
+
+    def copy(self, *keys: str):
+        """A copy of one part of the data – data[keys[0]][keys[1]]… – or None if it is not there."""
+        with self._lock:
+            part = self.data
+            for key in keys:
+                part = part.get(key) if isinstance(part, dict) else None
+            return json.loads(json.dumps(part))

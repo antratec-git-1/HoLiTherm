@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from typing import Callable
 
-from . import coap, cycles, discovery, energy, history, plans, shelly, trv, valve
+from . import coap, cycles, discovery, energy, history, plans, shelly, trv, valve, w600
 from .device import FAST_FIELDS, IDENTITY_FIELDS, MODES, SLOW_FIELDS, TIME_FORMAT, DeviceError, Heater
 from .store import DataStore, HeaterConfig, load_config, new_id
 
@@ -40,6 +40,7 @@ VIEW_MODES = {**MODES, trv.OFF: "off"}   # operating_mode -> mode on the page; �
 REGULATION_WORDS = {"werk": "regelt jetzt wie ab Werk (ganz auf, ganz zu)", "sanft": "regelt jetzt sanft"}   # „Regelung“
 REGULATIONS = (*trv.REGULATIONS, "gleich")   # „Gleichmäßig“: the app's own (heizapp.valve)
 STEADY_RETRY = 5 * 60   # seconds before the app tries again to give a thermostat its positions in „Gleichmäßig“
+ROOM_FRESH = 10 * 60     # seconds: a room sensor's reading the app gives a W600 is at most this old (read every minute)
 SUMMARY_EVERY = 15 * 60   # seconds between two lines „Stand: …“ in the log
 RESTORE_SETTLE = 60       # seconds after a firmware update until the app writes the thermostat's settings back …
 RESTORE_RETRY = 5 * 60    # … and between attempts while it does not confirm them
@@ -112,6 +113,11 @@ def _num(value: float, fmt: str = ".1f") -> str:
     return format(value, fmt).replace(".", ",")
 
 
+def _real(value) -> bool:
+    """A number – not True or False."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _deg10(value) -> str:
     """A temperature as the heater reports it (0.1 °C) for the log: 215 -> "21,5 °C"."""
     return f"{_num(value / 10)} °C" if isinstance(value, int) and not isinstance(value, bool) else "?"
@@ -167,7 +173,8 @@ def _local_tz():
 class HeaterState:
     """Runtime state of one configured heater."""
 
-    zigbee = False   # a SONOFF thermostat over Zigbee (ThermostatState) instead of an AeroFlow
+    zigbee = False   # a thermostat over Zigbee (ThermostatState) instead of an AeroFlow
+    w600 = False     # … an Aqara W600 (heizapp.w600) – else a SONOFF TRV-ZBT (heizapp.trv)
 
     def __init__(self, cfg: HeaterConfig, device=None):
         self.cfg = cfg
@@ -214,18 +221,41 @@ class HeaterState:
 
 
 class ThermostatState(HeaterState):
-    """A SONOFF thermostat over Zigbee (heizapp.trv): known by its IEEE address, never in heizungen.conf."""
+    """A thermostat over Zigbee – a SONOFF TRV-ZBT (heizapp.trv) or an Aqara W600 (heizapp.w600, with memo: what the
+    app keeps of it, and clock: the app's local time): known by its IEEE address, never in heizungen.conf."""
 
     zigbee = True
 
-    def __init__(self, ieee: str, net):
-        super().__init__(HeaterConfig("zigbee", 0, None, 0), trv.Thermostat(ieee, net))
+    def __init__(self, ieee: str, net, model: str = trv.MODEL, memo=None, clock=None):
+        self.w600 = model == w600.MODEL
+        super().__init__(HeaterConfig("zigbee", 0, None, 0),
+                         w600.Thermostat(ieee, net, memo, clock) if self.w600 else trv.Thermostat(ieee, net))
         self.key = ieee
         self.valve_lock = threading.Lock()   # one change of how it regulates at a time: the page's or „Gleichmäßig“'s
 
     @property
     def label(self) -> str:
         return "Zigbee"
+
+
+class W600Memo:
+    """What the app keeps of a W600 (see heizapp.w600.Memo) – in data.json, heaters[<IEEE>]["w600"]."""
+
+    def __init__(self, store: DataStore, ieee: str):
+        self.store, self.ieee = store, ieee
+
+    def get(self) -> dict:
+        return self.store.copy("heaters", self.ieee, "w600") or {}
+
+    def put(self, **changes) -> None:
+        """Change some values; None removes one."""
+        with self.store.edit() as d:
+            memo = d["heaters"].setdefault(self.ieee, {"zigbee": True}).setdefault("w600", {})
+            for key, value in changes.items():
+                if value is None:
+                    memo.pop(key, None)
+                else:
+                    memo[key] = value
 
 
 class Service:
@@ -355,6 +385,7 @@ class Service:
                     self._aftercare_check()
                     self._lamps_look()
                     self._steady_tick()
+                    self._w600_tick()
                 self._record()
                 self._record_energy()
                 now = self.now()
@@ -434,7 +465,7 @@ class Service:
             return {}
         return {**{x["ieee"]: "detector" for x in self.zigbee.detectors()},
                 **{x["ieee"]: "climate" for x in self.zigbee.climates()},
-                **{ieee: "thermostat" for ieee in self.zigbee.paired(trv.MODEL)}}
+                **{ieee: "thermostat" for ieee in self.zigbee.paired(trv.MODEL, w600.MODEL)}}
 
     def _aftercare_check(self) -> None:
         """After Zigbee2MQTT started anew (_zigbee_back): a battery device that has not spoken again within AFTERCARE
@@ -490,17 +521,32 @@ class Service:
         removed in the app."""
         if self.zigbee is None:
             return
-        wanted = self.zigbee.paired(trv.MODEL)
-        wanted += [k for k, m in self.store.snapshot()["heaters"].items() if m.get("zigbee") and k not in wanted]
+        wanted = self.zigbee.paired(trv.MODEL, w600.MODEL)
+        heaters = self.store.snapshot()["heaters"]
+        wanted += [k for k, m in heaters.items() if m.get("zigbee") and k not in wanted]
+        models = {i: self._thermostat_model(i, heaters.get(i) or {}) for i in wanted}
         with self._entries_lock:
             have = {e.id: e for e in self.entries if e.zigbee}
-            if list(have) == wanted:
+            fit = {i: e for i, e in have.items() if e.device.model == models.get(i)}   # still the right driver
+            if list(have) == wanted and len(fit) == len(have):
                 return
-            self.entries = [e for e in self.entries if not e.zigbee] + [have.get(i) or ThermostatState(i, self.zigbee)
-                                                                        for i in wanted]
+            self.entries = [e for e in self.entries if not e.zigbee] + [
+                fit.get(i) or ThermostatState(i, self.zigbee, models[i], W600Memo(self.store, i), lambda: self.now())
+                for i in wanted]
         for ieee in wanted:
             if ieee not in have:
-                log.info("Thermostat %s ist jetzt in der App", ieee)
+                log.info("Thermostat %s ist jetzt in der App%s", ieee, " (Aqara W600)" if models[ieee] == w600.MODEL
+                         else "")
+            elif ieee not in fit:
+                log.info("Thermostat %s ist ein %s", ieee, "Aqara W600" if models[ieee] == w600.MODEL
+                         else "SONOFF TRV-ZBT")
+
+    def _thermostat_model(self, ieee: str, meta: dict) -> str:
+        """trv.MODEL or w600.MODEL – as Zigbee2MQTT knows it; one that is not paired (any more) by what the app keeps."""
+        model = ((self.zigbee.thermostat(ieee) or {}).get("device") or {}).get("model")
+        if model in (trv.MODEL, w600.MODEL):
+            return model
+        return w600.MODEL if "w600" in meta else trv.MODEL
 
     def _aeroflows(self) -> list[HeaterState]:
         """The heaters from heizungen.conf (with an address) – without the thermostats."""
@@ -568,6 +614,82 @@ class Service:
             raise ActionError("Das geht nur beim Thermostat.", 409)
         return e
 
+    def _w600(self, heater_id: str) -> HeaterState:
+        e = self._entry(heater_id)
+        if not e.w600:
+            raise ActionError("Das geht nur beim Aqara W600.", 409)
+        return e
+
+    def set_temp_source(self, heater_id: str, body) -> dict:
+        """„Regelt nach“ of a W600: room True – by the room sensor of its room (the app sends its value every 15
+        minutes), False – by its own sensor. The poller sends it within seconds (_w600_tick)."""
+        e = self._w600(heater_id)
+        room = (body if isinstance(body, dict) else {}).get("room")
+        if not isinstance(room, bool):
+            raise ActionError("Ungültige Anfrage.")
+        if room and self._room_sensor_temp(e.id) is None:
+            raise ActionError("Im Raum des Thermostats misst gerade kein Raumfühler – zuerst einen Raumfühler in "
+                              "diesen Raum legen.", 409)
+        e.device.memo.put(room=True if room else None)
+        log.info("Thermostat %s regelt %s", self._who(e), "nach dem Raumfühler" if room else "nach dem eigenen Fühler")
+        return {"message": f"{self._name(e)} regelt gleich nach " + ("dem Raumfühler." if room else
+                                                                     "seinem eigenen Fühler.")}
+
+    def calibrate_valve(self, heater_id: str) -> dict:
+        """„Ventil einmessen“ of a W600: it moves its valve once fully open and closed to learn its way."""
+        e = self._w600(heater_id)
+        if not e.online:
+            raise ActionError("Das Thermostat ist gerade nicht erreichbar.", 409)
+        try:
+            e.device.calibrate()
+        except (DeviceError, coap.CoapError) as exc:
+            raise ActionError(f"Nicht übernommen: {exc}", 502) from None
+        log.info("Thermostat %s: Ventil einmessen gestartet", self._who(e))
+        return {"message": f"{self._name(e)} misst sein Ventil ein – das dauert ein paar Minuten, es brummt dabei."}
+
+    def _room_sensor_temp(self, heater_id: str) -> float | None:
+        """What the room sensors in a heater's room measure now (their mean, °C) – None without a fresh value."""
+        data = self.store.data
+        room = data["heaters"].get(heater_id, {}).get("room")
+        if not room:
+            return None
+        since = (self.now() - timedelta(seconds=ROOM_FRESH)).isoformat(timespec="seconds")
+        temps = [r["temp"] for sid, r in list(self._sensor_live.items())
+                 if (data["sensors"].get(sid) or {}).get("room") == room and _real(r.get("temp"))
+                 and str(r.get("at") or "") >= since]
+        return round(sum(temps) / len(temps), 2) if temps else None
+
+    def _w600_tick(self, now: float | None = None) -> None:
+        """The W600s (heizapp.w600) at every poll: the app asks for the valve's position, ends a boost, sets the plan's
+        temperature at its change points and gives the room sensor's value. What has to be written goes to the pool;
+        while a firmware update runs or its settings come back, nothing."""
+        now = time.time() if now is None else now
+        for e in [x for x in self.entries if x.zigbee and x.w600]:
+            with self._restore_lock:
+                job = self._restore.get(e.id)
+            if (job and job["state"] in ("waiting", "busy")) \
+                    or (self.zigbee.firmware_job(e.id) or {}).get("state") == "running":
+                continue
+            room = self._room_sensor_temp(e.id) if e.device.memo.get().get("room") else None
+            work = e.device.tick(now, room, e.online)
+            if work is not None:
+                self._pool.submit(self._w600_work, e, work)
+
+    def _w600_work(self, e: HeaterState, job: w600.Job) -> None:
+        """A job of a W600's tick – in the pool: it may take a minute. A failure is said once, not at every try."""
+        try:
+            said = job.run()
+        except Exception as exc:
+            if not e.device.failed:
+                e.device.failed = True
+                reason = str(exc) if isinstance(exc, (DeviceError, coap.CoapError)) else f"{type(exc).__name__}: {exc}"
+                log.warning("Thermostat %s: %s – nicht übernommen (%s), nächster Versuch in %d Minuten", self._who(e),
+                            job.what, reason, w600.RETRY_AFTER // 60)
+            return
+        e.device.failed = False
+        (log.debug if job.quiet else log.info)("Thermostat %s: %s", self._who(e), said or job.what)
+        self.refresh(e)
+
     def set_regulation(self, heater_id: str, body) -> dict:
         """„Regelung“ of a thermostat (see trv.regulation): mode „werk“ – fully open until the temperature is
         reached, then closed, as from the factory; „sanft“ – its own smart control opens the valve only as far as
@@ -575,6 +697,8 @@ class Service:
         per cent), a gap open in the pauses (idle, per cent) and heating again sooner (spielraum, °C below the
         setpoint). What is not given stays. „gleich“ – the app holds the valve almost steady (heizapp.valve)."""
         e = self._thermostat(heater_id)
+        if e.w600:
+            raise ActionError(w600.SELF, 409)
         body = body if isinstance(body, dict) else {}
         mode, heat, idle, span = (body.get(k) for k in ("mode", "heat", "idle", "spielraum"))
         whole = lambda x, low, high: isinstance(x, int) and not isinstance(x, bool) and low <= x <= high   # noqa: E731
@@ -666,7 +790,7 @@ class Service:
         while a firmware update runs or its settings come back, they wait."""
         now = time.time() if now is None else now
         heaters = self.store.data["heaters"]
-        for e in [x for x in self.entries if x.zigbee]:
+        for e in [x for x in self.entries if x.zigbee and not x.w600]:   # the W600 regulates itself
             g = heaters.get(e.id, {}).get("gleich")
             with self._steady_lock:
                 s = self._steady.get(e.id)
@@ -732,7 +856,8 @@ class Service:
         """How the thermostat regulates, for the page: with „Gleichmäßig“ on (and the thermostat not „sanft“) mode
         „gleich“ with the state, the opening for now (p) and what was learned (heizapp.valve.Steady.view)."""
         g = meta.get("gleich")
-        if not (isinstance(g, dict) and g.get("on")) or regulation.get("mode") not in ("werk", "stufen"):
+        if not (isinstance(g, dict) and g.get("on")) or not isinstance(regulation, dict) \
+                or regulation.get("mode") not in ("werk", "stufen"):
             return regulation
         with self._steady_lock:
             s = self._steady.get(e.id)
@@ -777,7 +902,7 @@ class Service:
         log.info("Thermostat %s: neue Firmware wird eingespielt (Firmware bisher %s, Batterie %d %%)", self._who(e),
                  e.values.get("active_fw_ver") or "?", info["battery"])
         if kept:
-            log.info("Thermostat %s: gemerkt für nach dem Update: %s", self._who(e), trv.describe(kept))
+            log.info("Thermostat %s: gemerkt für nach dem Update: %s", self._who(e), self._describe(e, kept))
         return {"message": "Das Einspielen hat begonnen. Es dauert 10 bis 100 Minuten – das Thermostat heizt dabei "
                            "weiter und startet am Ende kurz neu."}
 
@@ -836,13 +961,18 @@ class Service:
                 log.info("Thermostat %s: Zurückstellen nach dem Update hat nicht geklappt (%s) – nächster Versuch in "
                          "%d Minuten", self._who(e), reason, RESTORE_RETRY // 60)
             return
-        text = trv.describe(written)
+        text = self._describe(e, written)
         with self._restore_lock:
             job.update(state="done", at=time.time(), text=text)
         log.info("Thermostat %s nach dem Update zurückgestellt: %s – %s", self._who(e), text,
-                 f"es meldete vorher: {trv.describe(differed, 'einen anderen Heizplan')}" if differed
+                 f"es meldete vorher: {self._describe(e, differed, 'einen anderen Heizplan')}" if differed
                  else "es meldete nichts Abweichendes")
         self.refresh(e, full=True)
+
+    @staticmethod
+    def _describe(e: HeaterState, values: dict, plan: str = "Heizplan") -> str:
+        """A thermostat's settings (Zigbee2MQTT's names) in words, for the log."""
+        return (w600 if e.w600 else trv).describe(values, plan)
 
     def _restore_view(self, ieee: str) -> dict | None:
         """For the page: the settings coming back after a firmware update – {state: waiting | done | failed, text}."""
@@ -1117,7 +1247,7 @@ class Service:
             return f"übertragen ({len(changed)} Tag(e) geändert)" if changed else "war bereits aktuell"
         targets = self._targets("room", room_id)
         for e in targets:
-            problems = trv.plan_problems(windows, e.values.get("antifrost_sp")) if e.zigbee else []
+            problems = e.device.plan_problems(windows, e.values.get("antifrost_sp")) if e.zigbee else []
             if problems:
                 raise ActionError(f"Der Heizplan „{plan['name']}“ passt nicht auf „{self._name(e)}“: "
                                   + "; ".join(problems) + ". Bitte Zeitfenster zusammenlegen – nichts wurde gesendet.")
@@ -1189,7 +1319,7 @@ class Service:
         ("correction", K). The heater reports room_temp WITH its correction, so:
         new correction = old correction + (measured − shown), shown = 30-min average if available."""
         e = self._entry(heater_id)
-        step, limit = (trv.CORR_STEP, trv.CORR_MAX) if e.zigbee else (1, MAX_CORRECTION)
+        step, limit = (e.device.corr_step, e.device.corr_max) if e.zigbee else (1, MAX_CORRECTION)
         if not e.device.writable:
             raise ActionError("Die Heizung ist nur lesbar – für die Kalibrierung wird ihr Token gebraucht.")
         if not e.online:
@@ -4695,7 +4825,10 @@ class Service:
                         last_seen=self._iso(info.pop("heard")) or view["last_seen"], restore=self._restore_view(e.id),
                         **info)
             view["regulation"] = self._steady_view(e, meta, view["regulation"])
-            view["valve"] = e.device.opening() if e.online else None   # per cent, from its positions (None: „sanft“)
+            view["valve"] = e.device.opening() if e.online else None   # per cent, from its positions (None: „sanft“) –
+            if e.w600:                                                 # the W600's as it answered the app's question
+                view["w600"].update(room_temp=self._room_sensor_temp(e.id),
+                                    position_at=self._iso(view["w600"]["position_at"]))
         return view
 
 

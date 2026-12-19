@@ -77,6 +77,8 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support):
         ("POST", rf"/api/heaters/{h}/calibrate", lambda m, b, r: s.calibrate(m[1], b), SETUP),
         ("POST", rf"/api/heaters/{h}/regulation", lambda m, b, r: s.set_regulation(m[1], b), SETUP),   # thermostat
         ("POST", rf"/api/heaters/{h}/firmware", lambda m, b, r: s.update_firmware(m[1]), SETUP),       # thermostat
+        ("POST", rf"/api/heaters/{h}/temp-source", lambda m, b, r: s.set_temp_source(m[1], b), SETUP),  # W600
+        ("POST", rf"/api/heaters/{h}/valve-calibration", lambda m, b, r: s.calibrate_valve(m[1]), SETUP),   # W600
         ("POST", r"/api/clock-sync", lambda m, b, r: s.sync_clocks(), SETUP),
         ("POST", r"/api/discover", lambda m, b, r: s.discover(b.get("network")), SETUP),
         ("POST", r"/api/sensors/discover", lambda m, b, r: s.find_sensors(b.get("network")), SETUP),

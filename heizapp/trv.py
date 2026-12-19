@@ -225,7 +225,9 @@ class Thermostat:
     Zigbee2MQTT. net is the app's connection to it (heizapp.zigbee_net.ZigbeeNet)."""
 
     writable = True   # needs no token
+    model = MODEL
     answer, plan_answer = ANSWER, PLAN_ANSWER   # seconds to wait for Zigbee2MQTT's report of the new values
+    corr_step, corr_max = CORR_STEP, CORR_MAX
 
     def __init__(self, ieee: str, net):
         self.ieee, self.net = ieee, net
@@ -481,6 +483,10 @@ class Thermostat:
             raise ValueError(f"unbekannter Modus {mode!r}")
 
     # ---------------------------------------------------------------- heating plans
+    @staticmethod
+    def plan_problems(days: dict[int, list[str]], frost: int | None = None) -> list[str]:
+        return plan_problems(days, frost)
+
     def write_plan(self, plan: int, days: dict[int, list[str]]) -> list[int]:
         """Write a week (the AeroFlow's windows per day, see plans.to_device) into plan 1 … 3 of the thermostat;
         returns the days that had to change. Raises DeviceError if a day has more than 12 change points."""

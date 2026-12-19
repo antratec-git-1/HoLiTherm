@@ -68,7 +68,8 @@ TOPICS = [f"{BASE}/bridge/state", f"{BASE}/bridge/info", f"{BASE}/bridge/devices
           f"{BASE}/bridge/event", f"{BASE}/bridge/response/#", f"{BASE}/bridge/logging", f"{BASE}/+"]
 COUNTERS = re.compile(r"\[NCP COUNTERS\] ?(\d+(?:,\d+){0,99})")   # the Zigbee stick's counters, hourly in the log
 INTERVIEW = {"PENDING": "pending", "IN_PROGRESS": "running", "SUCCESSFUL": "done", "FAILED": "failed"}
-# what the app keeps of a thermostat's state (the names of the TRV-ZBT in Zigbee2MQTT, see heizapp.trv)
+# what the app keeps of a thermostat's state (the names of the TRV-ZBT in Zigbee2MQTT, see heizapp.trv – and those of
+# the Aqara W600, see heizapp.w600)
 THERMOSTAT_KEYS = frozenset({
     "local_temperature", "occupied_heating_setpoint", "system_mode", "running_state", "local_temperature_calibration",
     "frost_protection_temperature", "open_window", "open_window_detected", "child_lock", "battery", "linkquality",
@@ -77,7 +78,10 @@ THERMOSTAT_KEYS = frozenset({
     "external_temperature_input", "smart_temperature_control", "heating_valve_position", "idle_valve_position",
     "temperature_accuracy", "update", "last_seen",
     *(f"weekly_schedule_{day}" for day in ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
-                                           "sunday"))})
+                                           "sunday")),
+    "position", "sensor", "external_temperature_problem", "local_temperature_internal", "window_open", "window_detection",
+    "valve_alarm", "voltage", "calibrated", "anti_freeze_temperature", "schedule", "preset", "override_active",
+    "temperature_control_abnormal_notification"})
 # … and of a plug with power metering (the names of the SONOFF S60ZBTPF in Zigbee2MQTT; others use the same)
 PLUG_KEYS = frozenset({"state", "power", "current", "voltage", "energy", "energy_today", "energy_yesterday",
                        "energy_month", "power_on_behavior", "linkquality", "update", "last_seen"})
@@ -859,10 +863,10 @@ class ZigbeeNet:
             return "Zigbee2MQTT läuft gerade nicht."
         return None
 
-    def paired(self, model: str) -> list[str]:
-        """The devices of this model that are paired (interview done), in the order of pairing."""
+    def paired(self, *models: str) -> list[str]:
+        """The devices of these models that are paired (interview done), in the order of pairing."""
         with self._lock:
-            return [ieee for ieee, d in self._devices.items() if d["model"] == model and d["interview"] == "done"]
+            return [ieee for ieee, d in self._devices.items() if d["model"] in models and d["interview"] == "done"]
 
     # ------------------------------------------------------------------ the plugs (heizapp.service)
     def plugs(self) -> list[dict]:

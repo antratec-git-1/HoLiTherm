@@ -315,6 +315,38 @@ def thermostat(ieee: str, interview: str = "SUCCESSFUL") -> dict:
             "interview_state": interview, "endpoints": {}}
 
 
+W600_MODEL = "lumi.airrtc.aeu005"   # the Aqara W600's model_id (its definition: WT-A03E)
+
+
+def w600_state(temperature: float = 20.5, setpoint: float = 21, battery: int = 100) -> dict:
+    """An Aqara W600's state as Zigbee2MQTT publishes it (lumi.ts, WT-A03E) – without its valve's position: that only
+    comes with an answer to a question (…/get), and from then on Zigbee2MQTT repeats it with every word."""
+    return {"local_temperature": temperature, "local_temperature_internal": temperature,
+            "occupied_heating_setpoint": setpoint, "system_mode": "heat", "running_state": "idle",
+            "local_temperature_calibration": 0, "anti_freeze_temperature": 5, "window_detection": "ON",
+            "window_open": False, "child_lock": "UNLOCK", "valve_alarm": False,
+            "temperature_control_abnormal_notification": "ON", "sensor": "internal",
+            "external_temperature_problem": False, "schedule": "OFF", "preset": "home", "battery": battery,
+            "voltage": 3000, "linkquality": 116, "update": {"state": "idle", "installed_version": 27,
+                                                            "latest_version": 27}}
+
+
+def w600(ieee: str, interview: str = "SUCCESSFUL") -> dict:
+    """An Aqara W600, switched to Zigbee with the Aqara app, as bridge/devices lists it (the firmware is made up)."""
+    done = interview == "SUCCESSFUL"
+    return {"ieee_address": ieee, "type": "EndDevice", "network_address": 0x5B32, "supported": done,
+            "friendly_name": ieee, "disabled": False, "description": None,
+            "definition": {"source": "native", "model": "WT-A03E", "vendor": "Aqara",
+                           "description": "Radiator thermostat W600",
+                           "exposes": [{"type": "climate", "features": []},
+                                       {"type": "numeric", "name": "battery", "property": "battery"},
+                                       {"type": "numeric", "name": "position", "property": "position"}],
+                           "supports_ota": True, "options": []} if done else None,
+            "power_source": "Battery", "software_build_id": "0.0.0_0027" if done else None, "model_id": W600_MODEL,
+            "manufacturer": "Aqara", "interviewing": interview == "IN_PROGRESS", "interview_completed": done,
+            "interview_state": interview, "endpoints": {}}
+
+
 PLUG_MODEL = "S60ZBTPF"
 
 
@@ -563,6 +595,11 @@ class FakeZ2M:
         self.ota_error: str | None = None   # why a firmware update fails (e.g. the device does not take part)
         self.ota_firmware = "1.1.4"         # the firmware (software_build_id) after an update
         self.ota_forgets = {"smart_temperature_control": "OFF", "system_mode": "off"}   # … and what it forgets then
+        self.w600_forgets = {"local_temperature_calibration": 0, "anti_freeze_temperature": 5}   # … a W600 (made up)
+        self.lost: dict[str, int] = {}      # W600 -> so many of its next sets get lost on the way (it sleeps)
+        self.valves: dict[str, float] = {}  # W600 -> how far its valve is open (per cent; not set: from its values)
+        self.calibrating: dict[str, float] = {}   # W600 -> until when (monotonic) it measures its valve
+        self.calibrate_time = 0.3           # seconds „Ventil einmessen“ takes (real: a few minutes)
         self.join_kind = "thermostat"       # what joins during a search: "thermostat", "plug", "light", "button" …
         self.light_kind = "floalt"          # … which lamp (see LIGHTS)
         self.button_kind = "rodret"         # … which switch (see BUTTONS)
@@ -632,7 +669,8 @@ class FakeZ2M:
         model = self._model(ieee)
         return (plug_state() if model == PLUG_MODEL else light_state() if model in LIGHT_MODELS
                 else button_state() if model in BUTTON_MODELS else detector_state() if model in DETECTOR_MODELS
-                else climate_state() if model in CLIMATE_MODELS else trv_state())
+                else climate_state() if model in CLIMATE_MODELS else w600_state() if model == W600_MODEL
+                else trv_state())
 
     def _model(self, ieee: str) -> str | None:
         with self.lock:
@@ -752,7 +790,109 @@ class FakeZ2M:
             return
         if ieee in self.asleep:
             return
-        later(self.delay, lambda: self._apply(ieee, body) if kind == "set" else self._values(ieee, asked=body))
+        with self.lock:
+            if kind == "set" and self.lost.get(ieee):   # lost on the way to a sleeping W600: nothing happens
+                self.lost[ieee] -= 1
+                return
+            w600_get = kind == "get" and self._model(ieee) == W600_MODEL
+        later(self.delay, lambda: self._apply(ieee, body) if kind == "set" else self._get_w600(ieee, body)
+              if w600_get else self._values(ieee, asked=body))
+
+    # the Aqara W600
+    def _w600_valve(self, ieee: str, state: dict) -> float:
+        """How far a W600's valve is open now: as set in valves – else made up from its values."""
+        if ieee in self.valves:
+            return self.valves[ieee]
+        if state["system_mode"] == "off":
+            return 0.0
+        if state["occupied_heating_setpoint"] >= 30:
+            return 100.0
+        gap = state["occupied_heating_setpoint"] - state["local_temperature"]
+        return 0.0 if gap <= 0 else min(100.0, round(20 + 20 * gap, 1))
+
+    def _get_w600(self, ieee: str, body: dict) -> None:
+        """A question to a W600: position and calibrated are read from it; Zigbee2MQTT derives running_state from the
+        position (lumi.ts, 11.05.2026)."""
+        with self.lock:
+            state = self.states.setdefault(ieee, w600_state())
+            if "position" in body:
+                state["position"] = self._w600_valve(ieee, state)
+                state["running_state"] = "heat" if state["position"] > 0 else "idle"
+            if "calibrated" in body:
+                until = self.calibrating.get(ieee)
+                state["calibrated"] = "in_progress" if until and time.monotonic() < until else "ready"
+        self._values(ieee)
+
+    def w600_fallback(self, ieee: str) -> None:
+        """A W600 that has had no room sensor value for 75 minutes: it takes its own sensor again and says so."""
+        with self.lock:
+            state = self.states.setdefault(ieee, w600_state())
+            state.update(external_temperature_problem=True, local_temperature=state["local_temperature_internal"])
+        self._values(ieee)
+
+    def _apply_w600(self, ieee: str, body: dict) -> None:
+        """What the W600's converters do with a set (lumi.ts, WT-A03E): check each value, write it, then publish."""
+        with self.lock:
+            state = self.states.setdefault(ieee, w600_state())
+            new = dict(state)
+            for key, value in body.items():
+                error = None
+                number = isinstance(value, (int, float)) and not isinstance(value, bool)
+                if key == "occupied_heating_setpoint":
+                    if number and 5 <= value <= 30:
+                        new[key] = round(value * 2) / 2
+                    else:
+                        error = f"{key} {value} out of range"
+                elif key == "system_mode":
+                    error = None if value in ("off", "auto", "heat") else f"system_mode {value} unknown"
+                    new[key] = value if error is None else new[key]
+                elif key == "local_temperature_calibration":
+                    if number and -5 <= value <= 5:
+                        new[key] = round(value, 1)
+                    else:
+                        error = f"{key} {value} out of range"
+                elif key == "anti_freeze_temperature":
+                    if number and 5 <= value <= 15:
+                        new[key] = round(value * 2) / 2
+                    else:
+                        error = f"{key} {value} out of range"
+                elif key in ("child_lock", "window_detection", "temperature_control_abnormal_notification",
+                             "schedule"):
+                    allowed = ("LOCK", "UNLOCK") if key == "child_lock" else ("ON", "OFF")
+                    if value in allowed:
+                        new[key] = value
+                    else:
+                        error = f"Invalid value {value} for {key}"
+                elif key in ("sensor", "external_temperature_input"):
+                    if key == "sensor" and value not in ("internal", "external"):
+                        error = "sensor must be one of: internal, external"
+                    elif key == "sensor":
+                        new["sensor"] = value
+                        if value == "internal":
+                            new.update(local_temperature=new["local_temperature_internal"],
+                                       external_temperature_problem=False)
+                    elif not number or not -40 <= value <= 125:
+                        error = "external_temperature_input must be between -40 and 125"
+                    elif body.get("sensor", state["sensor"]) != "external":
+                        error = "external_temperature_input can only be used when sensor is external"
+                    else:
+                        new.update(external_temperature_input=round(value, 2), local_temperature=round(value, 2),
+                                   external_temperature_problem=False)
+                elif key == "calibrate":
+                    if value == "start":
+                        self.calibrating[ieee] = time.monotonic() + self.calibrate_time
+                        continue   # Zigbee2MQTT reports nothing for it
+                    error = f"Invalid value {value} for calibrate"
+                else:
+                    error = f"No converter available for '{key}'"
+                if error:
+                    self.refused.append(error)
+                    return                       # Zigbee2MQTT logs the error, publishes nothing
+            if body.keys() == {"calibrate"}:
+                return
+            state.clear()
+            state.update(new)
+        self._values(ieee)
 
     def _apply_plug(self, ieee: str, body: dict) -> None:
         """What the S60ZBTPF's converters do with a set: state and power_on_behavior; switched off it measures 0 W."""
@@ -841,6 +981,8 @@ class FakeZ2M:
             return self._apply_light(ieee, body, device)
         if device["model_id"] in DETECTOR_MODELS:
             return self._apply_detector(ieee, body, device)
+        if device["model_id"] == W600_MODEL:
+            return self._apply_w600(ieee, body)
         with self.lock:
             state = self.states.setdefault(ieee, trv_state())
             plans = self.plans.setdefault(ieee, {g: {d: state[f"weekly_schedule_{d}"] for d in DAYS} for g in "123"})
@@ -1128,13 +1270,17 @@ class FakeZ2M:
                 return later(self.ota_every, lambda: step(n + 1))
             with self.lock:
                 found["software_build_id"] = self.ota_firmware
-                state = self.states.setdefault(ieee, trv_state())
-                plans = self.plans.setdefault(ieee, {g: {d: state[f"weekly_schedule_{d}"] for d in DAYS} for g in "123"})
-                for key, value in self.ota_forgets.items():   # a forgotten plan is gone from the thermostat too
-                    if key.startswith("weekly_schedule_"):
-                        plans[state["schedule_group_to_edit"]][key[16:]] = value
-                forgets = {**self.ota_forgets, **({"running_state": "idle"}
-                                                 if self.ota_forgets.get("system_mode") == "off" else {})}
+                if found["model_id"] == W600_MODEL:
+                    forgets = dict(self.w600_forgets)
+                else:
+                    state = self.states.setdefault(ieee, trv_state())
+                    plans = self.plans.setdefault(ieee, {g: {d: state[f"weekly_schedule_{d}"] for d in DAYS}
+                                                         for g in "123"})
+                    for key, value in self.ota_forgets.items():   # a forgotten plan is gone from the thermostat too
+                        if key.startswith("weekly_schedule_"):
+                            plans[state["schedule_group_to_edit"]][key[16:]] = value
+                    forgets = {**self.ota_forgets, **({"running_state": "idle"}
+                                                     if self.ota_forgets.get("system_mode") == "off" else {})}
             self.report(ieee, update={"state": "idle", "installed_version": latest, "latest_version": latest},
                         **forgets)
             self._devices()
@@ -1151,7 +1297,8 @@ class FakeZ2M:
         make = plug if self.join_kind == "plug" else (lambda i, *a: light(i, kind, *a)) if self.join_kind == "light" \
             else (lambda i, *a: button(i, switch, *a)) if self.join_kind == "button" \
             else (lambda i, *a: detector(i, sensor, *a)) if self.join_kind == "detector" \
-            else (lambda i, *a: climate(i, room, *a)) if self.join_kind == "climate" else thermostat
+            else (lambda i, *a: climate(i, room, *a)) if self.join_kind == "climate" \
+            else w600 if self.join_kind == "w600" else thermostat
         with self.lock:
             if not (self.online and self.permit_end and self.permit_end > time.time()):
                 return
