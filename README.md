@@ -694,6 +694,11 @@ einem Thermostat auslesen und ein Raumfühler für die SONOFF-Thermostate (beim 
   Schalter melden sich nur, wenn man sie drückt – auf sie achtet die App dabei nicht. 70 Minuten, weil sich Fühler und
   Bewegungsmelder höchstens stündlich von selbst melden. Nach einem Neustart der App (etwa einem Update) gibt es den
   Hinweis nicht mehr. Nur simuliert geprüft (`tests/test_aftercare.py`).
+- **Nach einem Start der App** (ab 0.5.14): Ein Thermostat, das seit dem Start noch nicht geantwortet hat, gilt erst
+  nach 5 Minuten als „antwortet nicht“ – so lange darf Zigbee brauchen (nach einem Update Sekunden, nach einem
+  Stromausfall Minuten). Bis 0.5.13 stand nach jedem Update im Verlauf jedes Thermostats „Antwortet nicht: Zigbee ist
+  auf diesem Pi noch nicht eingerichtet.“ und Sekunden später „Antwortet wieder“: Die App hatte gefragt, bevor Zigbee
+  verbunden war. Nur simuliert geprüft (`tests/test_trv.py`).
 - **Stick-Firmware aufspielen** (ab 0.5.3; ab 0.5.4 immer die neueste): Unter *Verbindungen › Zigbee* steht, welche
   Firmware der Stick hat (so wie Zigbee2MQTT sie meldet). Welche die neueste ist, schaut der Pi höchstens zweimal am
   Tag in der Firmware-Liste des Herstellers nach – bisher nur für den SONOFF Dongle Plus MG24, in SONOFFs Liste
@@ -800,7 +805,9 @@ einem Thermostat auslesen und ein Raumfühler für die SONOFF-Thermostate (beim 
     Liegt die Temperatur 1 °C daneben, stellt die App sofort 5 % nach und alle 30 Minuten wieder, solange es so
     bleibt – auch gleich nach einem Neustart der App (ab 0.5.10). Ganz auf geht das Ventil beim Heizen nur, wenn es
     2 °C zu kalt ist (etwa morgens, wenn der Plan hochschaltet), bis es fast warm ist; in den Pausen ganz zu nur, wenn
-    es 2 °C zu warm ist (etwa abends), ausgeschaltet oder das Fenster offen. Bis 0.5.9 galt beides schon ab 1 °C. Am
+    es 2 °C zu warm ist (etwa abends), ausgeschaltet oder das Fenster offen. Ab 0.5.14 merkt sich die App das auch
+    über einen Neustart (in `data.json`): Am 20.12.2026 ging das Ventil nach dem Update in den Pausen wieder auf,
+    obwohl das Thermostat noch 0,7 °C zu warm war. Bis 0.5.9 galt beides schon ab 1 °C. Am
     echten Thermostat ging das Ventil am 19.12.2026 dadurch etwa alle 30 bis 45 Minuten zu und wieder auf: Selbst
     15–20 % waren ihm zu viel, bei 1 °C zu warm machte die App zu, bei 0,3 °C wieder auf, und nach zwei Updates an
     dem Tag lernte sie zweimal nicht dazu. Die passende Öffnung merkt sich die App je eingestellter
@@ -1438,7 +1445,8 @@ mit dem nachgespielten Thermostat – Ein und Aus, ein Thermostat, das nicht ant
 nach einem Update, ein Neustart und der Verlauf. Ab 0.5.10 dazu die Schritte von 5 % bei 1 °C daneben (auch, wann sie
 noch nichts sagen: nach dem Aufheizen, nach dem Zumachen, bei einem neuen Sollwert, im Boost), ein Neustart, der
 keinen Schritt kostet, und ein Thermostat, das die Wärme seines Heizkörpers mitmisst: Dort bleibt das Ventil am Tag
-offen, und nachts pendelt es nicht zwischen gleichmäßig und zu. Das Auf und Zu vom 19.12.2026 entstand im gerechneten
+offen, und nachts pendelt es nicht zwischen gleichmäßig und zu. Ab 0.5.14 dazu ein Neustart, während das Ventil zu
+ist oder aufheizt: Es bleibt so, bis es auch ohne Neustart wieder gleichmäßig würde. Das Auf und Zu vom 19.12.2026 entstand im gerechneten
 Raum allerdings auch mit der alten Regel nicht. Wie sich ein echter Raum mit echtem Heizkörper verhält, prüfen die
 Tests nicht. Den Aqara W600 (ab 0.5.9) prüft `tests/test_w600.py` mit einem W600, den `tests/fake_mqtt.py` nach seiner
 Gerätedefinition in Zigbee2MQTT nachbaut – auch einem, der Befehle verliert: der Plan, den die App führt (ein Wechsel,

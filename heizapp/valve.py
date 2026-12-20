@@ -35,8 +35,10 @@ Ventil ging etwa alle 30 bis 45 Minuten zu und wieder auf.
 Eine ruhige Stunde: der Sollwert blieb, kein Fenster offen, kein Boost, nicht aus, das Thermostat hat geantwortet – und
 die letzte Änderung (von P, vom Sollwert, vom Zustand) ist eine halbe Stunde her: so lange braucht der Raum, bis man sie
 sieht. Beim ersten Blick nach einem Neustart der App (etwa nach einem Update) zählt es, als liefe es schon eine halbe
-Stunde so – ein Neustart kostet keinen Schritt. Fällt der Pi aus, behält das Thermostat die zuletzt gestellten Werte
-und regelt nur noch zwischen ihnen.
+Stunde so – ein Neustart kostet keinen Schritt. Ab 0.5.14 merkt sich die App in data.json auch, ob es gerade aufheizt
+oder zu ist (und warum): Nach einem Neustart geht das Ventil nicht früher auf oder zu als ohne. Am 20.12.2026 öffnete
+es nach dem Update wieder, obwohl es noch 0,7 °C zu warm war. Fällt der Pi aus, behält das Thermostat die zuletzt
+gestellten Werte und regelt nur noch zwischen ihnen.
 
 Welche Werte passen, zeigt erst der echte Heizkörper; geprüft ist das nur mit einem gerechneten Raum (tests/test_valve.py).
 """
@@ -108,13 +110,18 @@ def start_from(duty: float | None, heat, idle) -> int:
 
 class Steady:
     """One thermostat in „Gleichmäßig“: look() at every poll with what it shows, want() says the positions it should
-    have. learned: setpoint (0.1 °C) -> P; start: P for a setpoint while none has one yet."""
+    have. learned: setpoint (0.1 °C) -> P; start: P for a setpoint while none has one yet; state: what kept() said
+    before a restart of the app."""
 
-    def __init__(self, learned=None, start: int = START):
+    def __init__(self, learned=None, start: int = START, state=None):
         self.learned: dict[int, int] = learned_from(learned)
         self.start = snap(start) if _whole(start) is not None else START
         self.phase = "gleich"
         self.why: str | None = None      # with „zu“: warm, aus or fenster
+        if isinstance(state, dict):      # heating up or closed before the restart: so it goes on (ab 0.5.14)
+            phase, why = state.get("phase"), state.get("warum")
+            if phase == "auf" or (phase == "zu" and why in WHY):
+                self.phase, self.why = phase, why if phase == "zu" else None
         self.setpoint: int | None = None
         self.changed = False             # learned changed: for data.json
         self._last: float | None = None  # time of the last look
@@ -146,6 +153,13 @@ class Steady:
         if self.phase == "zu":
             return p, 0
         return p, max(0, p - GAP)
+
+    def kept(self) -> dict | None:
+        """What data.json keeps of the state, so that a restart neither opens nor closes the valve early: „auf“, or „zu“
+        with its reason – None while it runs evenly."""
+        if self.phase == "gleich":
+            return None
+        return {"phase": "zu", "warum": self.why} if self.phase == "zu" else {"phase": "auf"}
 
     def view(self) -> dict:
         """For the page: the state, P now and what was learned (setpoint in °C, P), lowest setpoint first."""

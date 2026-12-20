@@ -40,6 +40,8 @@ VIEW_MODES = {**MODES, trv.OFF: "off"}   # operating_mode -> mode on the page; �
 REGULATION_WORDS = {"werk": "regelt jetzt wie ab Werk (ganz auf, ganz zu)", "sanft": "regelt jetzt sanft"}   # „Regelung“
 REGULATIONS = (*trv.REGULATIONS, "gleich")   # „Gleichmäßig“: the app's own (heizapp.valve)
 STEADY_RETRY = 5 * 60   # seconds before the app tries again to give a thermostat its positions in „Gleichmäßig“
+ZIGBEE_START_GRACE = 5 * 60   # seconds after the app's start in which a thermostat that has not answered yet is not
+                              # „antwortet nicht“: Zigbee comes within seconds (an update) or minutes (a power cut)
 ROOM_FRESH = 10 * 60     # seconds: a room sensor's reading the app gives a W600 is at most this old (read every minute)
 SUMMARY_EVERY = 15 * 60   # seconds between two lines „Stand: …“ in the log
 RESTORE_SETTLE = 60       # seconds after a firmware update until the app writes the thermostat's settings back …
@@ -293,6 +295,7 @@ class Service:
         self._last_heal = 0.0
         self._restore: dict[str, dict] = {}   # thermostat -> its settings coming back after a firmware update
         self._steady: dict[str, valve.Steady] = {}   # thermostat -> „Gleichmäßig“ (heizapp.valve), as data.json says
+        self._started = time.monotonic()               # the app's start (ZIGBEE_START_GRACE)
         self._steady_lock = threading.Lock()
         self._plug_samples: dict[str, deque] = {}   # AeroFlow -> watts its plug measured while it heated (in memory)
         self._plugs_failed = False   # a failing measurement is said once in the protocol, not every 10 s
@@ -763,6 +766,8 @@ class Service:
         with self.store.edit() as d:
             meta = d["heaters"].setdefault(e.id, self._new_meta(e))
             meta["gleich"] = {"on": True, "auf": {str(k): x for k, x in s.learned.items()}, "start": s.start}
+            if s.kept():
+                meta["gleich"]["zustand"] = s.kept()
         s.changed = False
         with self._steady_lock:
             self._steady[e.id] = s
@@ -811,8 +816,8 @@ class Service:
                 if not (isinstance(g, dict) and g.get("on")):
                     self._steady.pop(e.id, None)
                     continue
-                if s is None:
-                    s = self._steady[e.id] = valve.Steady(g.get("auf"), g.get("start", valve.START))
+                if s is None:   # after a restart: as it was (also heating up or closed – heizapp.valve.Steady.kept)
+                    s = self._steady[e.id] = valve.Steady(g.get("auf"), g.get("start", valve.START), g.get("zustand"))
             with self._restore_lock:
                 job = self._restore.get(e.id)
             if not e.online or (job and job["state"] in ("waiting", "busy")) \
@@ -829,11 +834,16 @@ class Service:
                           window=v.get("open_window") == 1, off=mode == trv.OFF, boost=mode == 2)
             if said:
                 s.said = said   # said with the new positions, once the thermostat has them
-            if s.changed:
+            if s.changed or s.kept() != g.get("zustand"):
                 s.changed = False
                 with self.store.edit() as d:
-                    if isinstance((d["heaters"].get(e.id) or {}).get("gleich"), dict):
-                        d["heaters"][e.id]["gleich"]["auf"] = {str(k): x for k, x in s.learned.items()}
+                    kept = (d["heaters"].get(e.id) or {}).get("gleich")
+                    if isinstance(kept, dict):
+                        kept["auf"] = {str(k): x for k, x in s.learned.items()}
+                        if s.kept():
+                            kept["zustand"] = s.kept()
+                        else:
+                            kept.pop("zustand", None)
             want = s.want()
             if want == (have["heat"], have["idle"]) and have["spielraum"] == valve.SPIELRAUM:
                 s.said = None
@@ -880,7 +890,8 @@ class Service:
         with self._steady_lock:
             s = self._steady.get(e.id)
         if s is None:   # not looked at yet (just after the start)
-            s, setpoint = valve.Steady(g.get("auf"), g.get("start", valve.START)), e.values.get("setpoint")
+            s = valve.Steady(g.get("auf"), g.get("start", valve.START), g.get("zustand"))
+            setpoint = e.values.get("setpoint")
             s.setpoint = setpoint if isinstance(setpoint, int) and not isinstance(setpoint, bool) else None
         return {**regulation, "mode": "gleich", **s.view()}
 
@@ -1031,7 +1042,7 @@ class Service:
                 e.online, e.error = False, str(exc)
                 if e.offline_since is None:
                     e.offline_since = time.time()
-                if e.reported is not False:
+                if e.reported is not False and not self._zigbee_starting(e):
                     e.reported = False
                     log.warning("Heizung %s antwortet nicht: %s", self._who(e), exc)
                     self._step(e, "fehler", f"Antwortet nicht: {exc}")
@@ -1055,6 +1066,12 @@ class Service:
                 self._log_reading(e, before, vals, offline_since, time.monotonic() - started)
             finally:
                 e.polls += 1
+
+    def _zigbee_starting(self, e: HeaterState) -> bool:
+        """The app has just started (an update, a power cut) and this thermostat has not answered since: not yet „antwortet
+        nicht“ – the app asks before Zigbee is there (20.12.2026: every start put „Zigbee ist auf diesem Pi noch nicht
+        eingerichtet“ and „Antwortet wieder“ into its Verlauf). Still silent after ZIGBEE_START_GRACE: then it is said."""
+        return e.zigbee and e.reported is None and time.monotonic() - self._started < ZIGBEE_START_GRACE
 
     def _who(self, e: HeaterState) -> str:
         """A heater in the log: its name and address."""

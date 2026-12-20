@@ -179,6 +179,26 @@ class SteadyTest(unittest.TestCase):
         self.assertEqual(c.run(10, 260, heating=False), ["1 °C zu warm – 15 % statt 20 %"])
         self.assertEqual(s.want(), (15, 10))
 
+    def test_a_restart_keeps_heating_up_or_closed(self):   # 20.12.2026: after the update it opened at 0,7 °C too warm
+        s, c = self.steady({DAY: 20})
+        c.run(10, 248)
+        self.assertIsNone(s.kept())   # evenly: nothing to keep
+        c.run(10, 272, heating=False)
+        self.assertEqual(s.kept(), {"phase": "zu", "warum": "warm"})
+        again = valve.Steady({DAY: 20}, 25, s.kept())   # the app restarts: still 0,7 °C too warm
+        self.assertEqual(Clock(again).run(10, 257, heating=False), [])
+        self.assertEqual((again.phase, again.want()), ("zu", (20, 0)))   # closed in the pauses, as without the restart
+        fresh = valve.Steady({DAY: 20}, 25)   # until 0.5.13 it forgot that
+        self.assertEqual((Clock(fresh).run(10, 257, heating=False), fresh.want()), ([], (20, 15)))
+        self.assertEqual(Clock(again, 2_000_000.0).run(10, 253, heating=False), ["wieder gleichmäßig"])
+        self.assertIsNone(again.kept())
+        up = valve.Steady({DAY: 20}, 25, {"phase": "auf"})   # heating up after a restart: still fully open …
+        self.assertEqual((Clock(up).run(10, 245), up.want()), ([], (100, 15)))
+        self.assertEqual(Clock(up, 2_000_000.0).run(10, 248), ["wieder gleichmäßig"])   # … until almost there
+        for odd in ({"phase": "zu"}, {"phase": "zu", "warum": "egal"}, {"phase": "weg"}, ["zu", "warm"], "zu"):
+            with self.subTest(state=odd):
+                self.assertEqual(valve.Steady({DAY: 20}, 25, odd).phase, "gleich")   # what data.json may hold
+
     def test_keeps_a_dozen_setpoints(self):
         s, c = self.steady()
         for k in range(14):
@@ -372,6 +392,32 @@ class ServiceTest(Base):
                                            "temperature_accuracy": -0.2})
         self.assertIn("gleichmäßig: Ventil 20 %, in den Pausen 15 % – 1 °C zu warm – 20 % statt 25 %", said.output[-1])
         self.assertEqual(json.loads((self.tmp / "data.json").read_text())["heaters"][IEEE]["gleich"]["auf"], {"210": 20})
+
+    def test_a_restart_while_closed_keeps_it_closed(self):   # 20.12.2026: after the update it opened at 0,7 °C too warm
+        self.service.set_regulation(IEEE, {"mode": "gleich"})   # 25 % at 21 °C
+        self.look(local_temperature=23.2, running_state="idle")   # 2,2 °C too warm: closed in the pauses
+        self.wait_written()
+        self.assertEqual(self.sets()[-1], {"heating_valve_position": 25, "idle_valve_position": 0,
+                                           "temperature_accuracy": -0.2})
+        kept = lambda: json.loads((self.tmp / "data.json").read_text())["heaters"][IEEE]["gleich"]   # noqa: E731
+        self.assertEqual(kept()["zustand"], {"phase": "zu", "warum": "warm"})
+        self.z2m.report(IEEE, local_temperature=21.7)   # cooled down a little – still 0,7 °C too warm
+        until(lambda: self.net.thermostat(IEEE)["values"].get("local_temperature") == 21.7)
+        again = Service(str(self.conf), str(self.tmp / "data.json"), poll_interval=3600)   # the app after an update
+        again.attach_zigbee(self.net)
+        again.poll_all(full=True)
+        self.assertEqual(next(h for h in again.state()["heaters"] if h["id"] == IEEE)["regulation"]["phase"], "zu")
+        count = len(self.sets())
+        again._steady_tick()   # its first look
+        time.sleep(0.3)
+        self.assertEqual(len(self.sets()), count)   # nothing goes out: it stays closed, as without the restart
+        self.z2m.report(IEEE, local_temperature=21.3)   # at most 0,3 °C too warm: open again
+        until(lambda: self.net.thermostat(IEEE)["values"].get("local_temperature") == 21.3)
+        again.poll_all()
+        again._steady_tick()
+        until(lambda: len(self.sets()) > count and not again._steady[IEEE].busy)
+        self.assertEqual(self.sets()[-1]["idle_valve_position"], 20)
+        self.assertNotIn("zustand", kept())
 
     def test_sanft_from_elsewhere_ends_it(self):
         self.service.set_regulation(IEEE, {"mode": "gleich"})

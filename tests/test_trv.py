@@ -27,7 +27,7 @@ from fake_mqtt import DAYS, FakeBroker, FakeZ2M, schedule_error, thermostat  # n
 from heizapp import trv  # noqa: E402
 from heizapp.device import DeviceError  # noqa: E402
 from heizapp.server import make_server  # noqa: E402
-from heizapp.service import ActionError, Service  # noqa: E402
+from heizapp.service import ZIGBEE_START_GRACE, ActionError, Service  # noqa: E402
 from heizapp.zigbee import Zigbee  # noqa: E402
 from heizapp.zigbee_net import ZigbeeNet, _seen  # noqa: E402
 
@@ -206,6 +206,31 @@ class ThermostatTest(Base):
         h = self.heater()
         self.assertEqual((h["room"], h["online"], h["paired"]), (room, False, False))
         self.assertIn("nicht (mehr) im Zigbee-Netz angelernt", h["error"])
+
+    def test_no_problem_step_while_zigbee_starts_with_the_app(self):   # 20.12.2026: after every update
+        today = self.service.now().date()
+        again = Service(str(self.conf), str(self.tmp / "data.json"), poll_interval=3600)   # the app restarts …
+        again._clock_trusted = True
+        again.attach_zigbee(self.net)
+        with mock.patch.object(self.net, "problem", return_value="Zigbee ist auf diesem Pi noch nicht eingerichtet."), \
+                self.assertNoLogs("heizapp.service", "WARNING"):
+            again.poll_all()   # … and asks before Zigbee is there
+        self.assertFalse(next(h for h in again.state()["heaters"] if h["id"] == IEEE)["online"])
+        with self.assertLogs("heizapp.service", "INFO") as said:
+            again.poll_all()   # seconds later it is
+        self.assertTrue(next(h for h in again.state()["heaters"] if h["id"] == IEEE)["online"])
+        self.assertTrue(any("erreichbar" in line for line in said.output), said.output)
+        self.assertEqual(again.history.steps(today, IEEE), [])   # neither „Antwortet nicht“ nor „Antwortet wieder“
+        later = Service(str(self.conf), str(self.tmp / "data.json"), poll_interval=3600)
+        later._clock_trusted = True
+        later._started -= ZIGBEE_START_GRACE   # five minutes after the start and still no Zigbee: that is said
+        later.attach_zigbee(self.net)
+        with mock.patch.object(self.net, "problem", return_value="Zigbee2MQTT läuft gerade nicht."), \
+                self.assertLogs("heizapp.service", "WARNING") as said:
+            later.poll_all()
+        self.assertIn("antwortet nicht: Zigbee2MQTT läuft gerade nicht.", said.output[0])
+        self.assertEqual([(x["art"], x["text"]) for x in later.history.steps(today, IEEE)],
+                         [("fehler", "Antwortet nicht: Zigbee2MQTT läuft gerade nicht.")])
 
     def test_warmer_and_colder(self):
         room = self.room()
