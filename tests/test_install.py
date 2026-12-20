@@ -1,6 +1,7 @@
 """Tests for install.py: everything happens inside a temporary folder, no service or user is touched."""
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
@@ -13,6 +14,9 @@ from contextlib import redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fake_release  # noqa: E402
+import freigeben  # noqa: E402
 import install  # noqa: E402
 
 
@@ -188,29 +192,52 @@ class InstallTest(Base):
 
 
 
+KEYS = fake_release.key_folder()
+SIGNING, OTHER = fake_release.make_key(KEYS, "freigabe"), fake_release.make_key(KEYS, "fremd")
+RELEASED = "b" * 40   # the commit freigeben.py released
+
+
 class UpdateFromAppTest(Base):
     """install.py --from-app, as holitherm-update.service runs it after the button was pressed."""
 
     def setUp(self):
         super().setUp()
         shutil.copy(Path(install.__file__), self.src / "install.py")   # the new version brings its installer
+        (self.src / "freigabe").mkdir()
+        (self.src / install.RELEASE_KEYS).write_text(fake_release.allowed_signers(SIGNING))   # what the Pi trusts
         self.run_install("--commit", "a" * 40)
         self.data = self.path("/var/lib/holitherm")
-        self.downloads = []
-        original = install.download
-        install.download = self.fake_download
-        self.addCleanup(setattr, install, "download", original)
-        self.github = ("b" * 40, None)                     # what "GitHub main" is: commit, or an error
+        self.new_version()
+        self.downloads, self.fetched, self.fetch_error, self.download_error = [], 0, None, None
+        self.archive_commit = RELEASED                    # the commit GitHub's archive names
+        for name, fake in (("download", self.fake_download), ("fetch_release", self.fake_fetch_release)):
+            self.addCleanup(setattr, install, name, getattr(install, name))
+            setattr(install, name, fake)
+
+    def new_version(self, version="1.3.0"):
+        """What GitHub's archive of the released commit holds, and its release, signed with SIGNING."""
+        self.new = self.tmp / "neu"
+        shutil.rmtree(self.new, ignore_errors=True)
+        shutil.copytree(self.src, self.new, ignore=shutil.ignore_patterns("__pycache__", "data", "*.conf", "*.pdf"))
+        (self.new / "heizapp" / "__init__.py").write_text(f'__version__ = "{version}"\n')
+        self.release = self.make_release(version)
+
+    def make_release(self, version, key=SIGNING):
+        return fake_release.release(key, version, RELEASED, install.folder_files(self.new))
+
+    def fake_fetch_release(self):
+        self.fetched += 1
+        if self.fetch_error:
+            raise install.InstallError(self.fetch_error)
+        return self.release
 
     def fake_download(self, ref, tmp):
         self.downloads.append(ref)
-        commit, error = self.github
-        if error:
-            raise install.InstallError(error)
-        dest = tmp / "src" / "HoLiTherm-main"
-        shutil.copytree(self.src, dest)
-        (dest / "heizapp" / "__init__.py").write_text('__version__ = "1.3.0"\n')
-        return dest, commit
+        if self.download_error:
+            raise install.InstallError(self.download_error)
+        dest = tmp / "src" / f"HoLiTherm-{ref}"
+        shutil.copytree(self.new, dest)
+        return dest, self.archive_commit
 
     def press_button(self):
         (self.data / install.UPDATE_REQUEST).write_text('{"requested": "jetzt"}\n')
@@ -221,34 +248,130 @@ class UpdateFromAppTest(Base):
         status = self.data / install.UPDATE_STATUS
         return code, out.getvalue(), json.loads(status.read_text()) if status.exists() else None
 
-    def test_button_installs_newest_version(self):
+    def releases(self):
+        return sorted(p.name for p in self.path("/opt/holitherm/releases").iterdir())
+
+    def assert_refused(self, words, downloaded=()):
+        before = self.releases()
+        self.press_button()
+        code, out, status = self.from_app()
+        self.assertEqual((code, status["state"]), (1, "failed"), out)
+        self.assertIn(words, status["message"])
+        self.assertIn("nichts installiert", status["message"])
+        self.assertEqual(self.downloads, list(downloaded))
+        self.assertEqual(self.releases(), before)
+        info = json.loads(self.path("/opt/holitherm/current/release.json").read_text())
+        self.assertEqual(info["commit"], "a" * 40)            # the old version stays
+        self.downloads.clear()
+        return out
+
+    def test_button_installs_the_released_version(self):
         self.press_button()
         code, out, status = self.from_app()
         self.assertEqual(code, 0, out)
-        self.assertEqual(self.downloads, ["main"])          # always main – the request cannot choose
+        self.assertEqual(self.downloads, [RELEASED])       # exactly the released commit – the request cannot choose
         self.assertFalse((self.data / install.UPDATE_REQUEST).exists())
         self.assertEqual((status["state"], status["from"], status["to"], status["commit"]),
-                         ("done", "1.2.3", "1.3.0", "b" * 40))
+                         ("done", "1.2.3", "1.3.0", RELEASED))
         self.assertTrue(status["finished"])
         info = json.loads(self.path("/opt/holitherm/current/release.json").read_text())
-        self.assertEqual((info["version"], info["commit"]), ("1.3.0", "b" * 40))
+        self.assertEqual((info["version"], info["commit"]), ("1.3.0", RELEASED))
+        self.assertIn("Freigabe von Version 1.3.0 (bbbbbbb) ist echt – unterschrieben mit SHA256:", out)
+        self.assertIn("Dateien passen zur Freigabe", out)
         self.assertIn("HoLiTherm 1.3.0 läuft", out)        # the new version's installer did the work
 
-    def test_same_commit_is_not_installed_again(self):
-        self.github = ("a" * 40, None)
-        before = sorted(p.name for p in self.path("/opt/holitherm/releases").iterdir())
+    def test_same_or_older_release_is_not_installed(self):
+        before = self.releases()
+        for version in ("1.2.3", "1.0.0"):
+            self.new_version(version)
+            self.press_button()
+            code, _, status = self.from_app()
+            self.assertEqual((code, status["state"]), (0, "done"))
+            self.assertIn("schon die neueste freigegebene", status["message"])
+        self.assertEqual((self.downloads, self.releases()), ([], before))
+
+    def test_release_signed_otherwise_is_refused(self):
+        body, sig = self.release
+        for release in (self.make_release("1.3.0", key=OTHER),                     # someone else's key
+                        (body.replace(b"1.3.0", b"1.3.1"), sig),                    # changed after signing
+                        (body, fake_release.sign(SIGNING, body, namespace="file"))):   # signed for something else
+            self.release = release
+            self.assert_refused("nicht mit einem der hinterlegten Schlüssel")
+
+    def test_keys_count_only_from_the_installed_version(self):
+        (self.new / install.RELEASE_KEYS).write_text(fake_release.allowed_signers(OTHER))   # the download's own
+        self.release = self.make_release("1.3.0", key=OTHER)
+        self.assert_refused("nicht mit einem der hinterlegten Schlüssel")
+
+    def test_new_version_must_know_the_key_of_its_release(self):
+        for change in (lambda keys: keys.write_text(fake_release.allowed_signers(OTHER)),   # SIGNING dropped
+                       lambda keys: keys.write_text("# leer\n"),
+                       lambda keys: keys.unlink()):
+            self.new_version()
+            change(self.new / install.RELEASE_KEYS)
+            self.release = self.make_release("1.3.0")   # signed with SIGNING, the files as they are now
+            self.assert_refused("kennt den Schlüssel ihrer eigenen Freigabe nicht", [RELEASED])
+        self.new_version()
+        (self.new / install.RELEASE_KEYS).write_text(fake_release.allowed_signers(SIGNING, OTHER))   # one added
+        self.release = self.make_release("1.3.0")
+        self.press_button()
+        code, out, status = self.from_app()
+        self.assertEqual((code, status["state"], status["to"]), (0, "done", "1.3.0"), out)
+
+    def test_files_must_be_exactly_the_released_ones(self):
+        for change in (lambda new: (new / "run.py").write_text("print('anders')\n"),
+                       lambda new: (new / "heizapp" / "extra.py").write_text("print('dazu')\n"),
+                       lambda new: (new / "run.py").unlink()):
+            self.new_version()
+            change(self.new)                      # GitHub delivers something else than was released
+            self.assert_refused("passen nicht zur Freigabe", [RELEASED])
+
+    def test_archive_of_another_commit_is_refused(self):
+        self.archive_commit = "c" * 40
+        self.assert_refused("andere Version geliefert als die freigegebene", [RELEASED])
+
+    def test_version_in_the_program_must_match(self):
+        self.release = self.make_release("1.4.0")   # the files say 1.3.0
+        self.assert_refused("Versionsnummer", [RELEASED])
+
+    def test_security_key_needs_touch_and_pin(self):
+        flags = {"value": install.SK_TOUCHED}       # touched, but no PIN entered
+        self.addCleanup(setattr, install, "signature_details", install.signature_details)
+        install.signature_details = lambda sig: ("sk-ssh-ed25519@openssh.com", flags["value"])
+        self.assert_refused("ohne PIN des Sicherheitsschlüssels")
+        flags["value"] = install.SK_TOUCHED | install.SK_PIN
+        self.press_button()
+        code, out, status = self.from_app()
+        self.assertEqual((code, status["state"], status["to"]), (0, "done", "1.3.0"), out)
+
+    def test_nothing_released_yet(self):
+        self.fetch_error = "Auf GitHub ist noch keine Version freigegeben."
         self.press_button()
         code, _, status = self.from_app()
-        self.assertEqual((code, status["state"]), (0, "done"))
-        self.assertIn("schon die neueste", status["message"])
-        self.assertEqual(sorted(p.name for p in self.path("/opt/holitherm/releases").iterdir()), before)
+        self.assertEqual((code, status["state"], status["message"]), (1, "failed", self.fetch_error))
+        self.assertEqual(self.downloads, [])
+
+    def test_installed_version_without_keys_installs_nothing(self):
+        (self.path("/opt/holitherm/current") / install.RELEASE_KEYS).unlink()
+        self.assert_refused("fehlen die Schlüssel für Freigaben")
+
+    def test_without_ssh_keygen_nothing_is_installed(self):
+        empty = self.tmp / "leer"
+        empty.mkdir()
+        self.addCleanup(setattr, install, "SSH_KEYGEN_PATH", install.SSH_KEYGEN_PATH)
+        install.SSH_KEYGEN_PATH = str(empty)
+        self.press_button()
+        code, _, status = self.from_app()
+        self.assertEqual((code, status["state"]), (1, "failed"))
+        self.assertIn("fehlt ssh-keygen", status["message"])
+        self.assertEqual(self.downloads, [])
 
     def test_nothing_happens_without_request(self):
         code, out, status = self.from_app()
-        self.assertEqual((code, status, self.downloads), (0, None, []))
+        self.assertEqual((code, status, self.downloads, self.fetched), (0, None, [], 0))
 
     def test_failure_is_reported_to_the_app(self):
-        self.github = (None, "Download von GitHub fehlgeschlagen (kein Netz). Hat der Pi Internet?")
+        self.download_error = "Download von GitHub fehlgeschlagen (kein Netz). Hat der Pi Internet?"
         self.press_button()
         code, _, status = self.from_app()
         self.assertEqual((code, status["state"]), (1, "failed"))
@@ -261,12 +384,69 @@ class UpdateFromAppTest(Base):
         victim = self.tmp / "fremde-datei"
         victim.write_text("geheim\n")
         (self.data / install.UPDATE_STATUS).symlink_to(victim)
-        self.github = ("a" * 40, None)
+        self.new_version("1.2.3")
         self.press_button()
         code, _, status = self.from_app()
         self.assertEqual((code, status["state"]), (0, "done"))
         self.assertEqual(victim.read_text(), "geheim\n")
         self.assertFalse((self.data / install.UPDATE_STATUS).is_symlink())
+
+
+class ReleaseFileTest(unittest.TestCase):
+    """freigabe.txt as freigeben.py writes and install.py reads it, and what a signature says about its key."""
+
+    GOOD = ("version 1.2.3", "commit " + "b" * 40, "datum 2026-12-19T19:00:00+01:00", "text Neu",
+            "datei " + "0" * 64 + " run.py")
+
+    def text(self, *lines, header=install.RELEASE_HEADER):
+        return "\n".join([header, *lines]) + "\n"
+
+    def test_reads_what_freigeben_writes(self):
+        files = {"run.py": "0" * 64, "heizapp/__init__.py": "1" * 64}
+        body = freigeben.release_text("1.2.3", "b" * 40, "Neu  und\tgut", files, "2026-12-19T19:00:00+01:00")
+        self.assertEqual(install.parse_release(body), {"version": "1.2.3", "commit": "b" * 40,
+                                                       "date": "2026-12-19T19:00:00+01:00", "text": "Neu und gut",
+                                                       "files": files})
+        self.assertEqual(install.parse_release(self.text(*self.GOOD, "kanal stabil"))["version"], "1.2.3")  # later words
+
+    def test_refuses_anything_unclear(self):
+        bad_file = lambda path, digest="0" * 64: f"datei {digest} {path}"   # noqa: E731
+        cases = [self.text(*self.GOOD, header="HoLiTherm-Freigabe 2"), self.text(*self.GOOD, "version 1.2.4"),
+                 self.text(*self.GOOD, ""), self.text(*self.GOOD[:4]), self.text(*self.GOOD[1:]),
+                 self.text("version 1", *self.GOOD[1:]), self.text(*self.GOOD[:2], "datum gestern", *self.GOOD[3:]),
+                 self.text(*self.GOOD, self.GOOD[4])]
+        cases += [self.text(*self.GOOD, bad_file(path)) for path in ("../etc/passwd", "/etc/passwd", "a//b", "./a", "a/", "")]
+        cases += [self.text(*self.GOOD, bad_file("x.py", digest)) for digest in ("0" * 63, "G" * 64)]
+        for text in cases:
+            with self.assertRaises(install.ReleaseError, msg=text):
+                install.parse_release(text)
+
+    def test_versions_compare_as_numbers(self):
+        self.assertGreater(install.version_key("0.5.11"), install.version_key("0.5.10"))
+        self.assertGreater(install.version_key("0.6"), install.version_key("0.5.99"))
+        for text in ("1", "1.2.x", "v1.2.3", None, "1.2.3.4.5"):
+            self.assertIsNone(install.version_key(text), text)
+
+    def test_signature_details(self):
+        self.assertEqual(install.signature_details(fake_release.sign(SIGNING, b"hallo")), ("ssh-ed25519", None))
+
+        def s(data):
+            return len(data).to_bytes(4, "big") + data
+
+        sk = b"sk-ssh-ed25519@openssh.com"
+        public = s(sk) + s(bytes(32)) + s(b"ssh:holitherm")
+        signature = s(sk) + s(bytes(64)) + bytes([install.SK_TOUCHED | install.SK_PIN]) + (7).to_bytes(4, "big")
+        blob = b"SSHSIG" + (1).to_bytes(4, "big") + s(public) + s(install.RELEASE_NAMESPACE.encode()) + s(b"") \
+            + s(b"sha512") + s(signature)
+
+        def armored(data):
+            return ("-----BEGIN SSH SIGNATURE-----\n" + base64.encodebytes(data).decode()
+                    + "-----END SSH SIGNATURE-----\n").encode()
+
+        self.assertEqual(install.signature_details(armored(blob)), (sk.decode(), install.SK_TOUCHED | install.SK_PIN))
+        for broken in (armored(blob[:-6]), armored(blob.replace(b"SSHSIG", b"SSHSIH")), b"kein Rahmen", armored(b"")):
+            with self.assertRaises(install.ReleaseError):
+                install.signature_details(broken)
 
 
 def nm_escape(value: str) -> str:

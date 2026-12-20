@@ -236,16 +236,26 @@ Adresse an – z. B. `http://holitherm.local`.
   iPhone und iPad auch nicht
   ([Apple TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)).
 - **Update per Knopf:** in der App *Einrichtung › Über › Nach Updates suchen*, dann *Jetzt
-  aktualisieren*. Der Pi holt den neuesten Stand von `main` und startet neu (etwa eine Minute, die
-  Heizungen heizen weiter); die Seite lädt danach von selbst neu. Startet die neue Version nicht,
-  läuft die vorherige weiter. Heizungen, Tokens, Räume, Pläne und PIN bleiben erhalten.
+  aktualisieren*. Ab 0.5.11 kommt so nur eine Version, die der Betreuer
+  [freigegeben und unterschrieben](#updates-freigeben-betreuer-am-mac) hat – was nur auf `main` gepusht ist,
+  kommt nicht auf die Pis. Der Pi prüft die Unterschrift, holt genau diese Version, vergleicht jede Datei und
+  startet neu (etwa eine Minute, die Heizungen heizen weiter); die Seite lädt danach von selbst neu. Startet die
+  neue Version nicht, läuft die vorherige weiter. Heizungen, Tokens, Räume, Pläne und PIN bleiben erhalten.
   Den Knopf gibt es ab Version 0.2.0 – ein älterer Pi bekommt ihn, wenn der Befehl oben einmal
-  ausgeführt wird. Der Befehl funktioniert auch weiterhin als Update.
+  ausgeführt wird. Bis 0.5.10 holt der Knopf noch den neuesten Stand von `main`; das Update auf 0.5.11 kommt
+  also noch so.
 - **Wie der Knopf abgesichert ist:** Die App hat keine Rechte am Programm. Sie legt nur eine Anfrage
   in ihren Datenordner. Daraufhin startet der Dienst `holitherm-update` (als root) das installierte
-  `install.py`; das lädt immer `main` von diesem Repository und installiert es mit dem Installer der
-  neuen Version – genau wie der Befehl oben. Welcher Code kommt, kann die App nicht bestimmen. Im
+  `install.py`. Das liest auf GitHub `freigabe/freigabe.txt` (Version, Commit und SHA-256 jeder Datei) und
+  prüft deren Unterschrift `freigabe/freigabe.txt.sig` mit `ssh-keygen -Y verify` gegen die Schlüssel in
+  `freigabe/schluessel.txt` der **installierten** Version, nie gegen die des Downloads. Ein Sicherheitsschlüssel
+  muss dabei berührt und seine PIN eingegeben worden sein. Nur eine höhere Versionsnummer als die installierte
+  zählt (nie zurück). Dann lädt es genau den freigegebenen Commit, prüft jede Datei – keine fehlt, keine ist
+  dazugekommen, keine ist anders – und erst danach installiert der Installer der neuen Version sie. Wer das
+  GitHub-Konto übernimmt, kann Updates also aufhalten, aber nichts auf die Pis bringen. Welcher Code kommt, kann
+  auch die App nicht bestimmen; *Nach Updates suchen* prüft die Unterschrift genauso und zeigt nur an. Im
   Datenordner folgt root keinen Verweisen (Symlinks). Meldungen: `journalctl -u holitherm-update`.
+  Der Befehl oben (Erstinstallation) prüft nichts: er holt `main` direkt von GitHub.
 - **Daten vom Mac übernehmen** (Heizungen mit Tokens, Räume, Pläne, PIN):
   ```bash
   # auf dem Mac, im App-Ordner:
@@ -263,6 +273,48 @@ Adresse an – z. B. `http://holitherm.local`.
   `/etc/default/holitherm` eintragen, dann `sudo systemctl restart holitherm`.
 - **Uhrzeit:** Ein Raspberry Pi hat keine Batterie-Uhr. Die App stellt die Heizungsuhren erst, wenn
   der Pi seine Uhrzeit aus dem Internet hat – nach einem Stromausfall also nie auf eine falsche Zeit.
+
+### Updates freigeben (Betreuer, am Mac)
+
+Neue Versionen werden wie bisher committet und auf `main` gepusht. Auf die Pis kommen sie erst, wenn der
+Betreuer sie freigibt – im Ordner des Repositorys:
+
+```bash
+python3 freigeben.py
+```
+
+Das Skript prüft, dass alles committet und gepusht ist und die Version höher ist als die zuletzt freigegebene,
+schreibt `freigabe/freigabe.txt` (Version, Commit, Datum, Betreff und SHA-256 jeder Datei, so wie GitHub sie im
+Archiv ausliefert), fragt nach, lässt `ssh-keygen` unterschreiben (PIN eingeben, auf den Stick tippen, wenn er
+blinkt), prüft die Unterschrift genau wie der Pi und committet und pusht beides als „Freigabe X“. Danach bieten
+die Pis das Update an. `python3 freigeben.py --pruefen` prüft, was auf GitHub gerade freigegeben ist.
+
+- **Schlüssel:** `freigabe/schluessel.txt` (Format *allowed signers* von `ssh-keygen`, Name `holitherm`,
+  nur für `holitherm-freigabe`). Von Anfang an zwei: ein FIDO-Sicherheitsschlüssel (Stick, mit PIN,
+  `SHA256:nDUA+Wx166B9gTGrwVN4oYVpJZEL5jJ8BGjN/OQrvYM`) und ein Notfall-Schlüssel mit Passwort auf einem eigenen
+  USB-Stick, der getrennt aufbewahrt wird (`SHA256:FmqRbzTkglIGdQsxUjs2/TKHDiDrd5HVAK5lhGX7aI4`).
+- **Einmal einrichten:** Das `ssh-keygen` von macOS kann keine Sicherheitsschlüssel, OpenSSH von Homebrew
+  schon (`brew install openssh`; das Skript nimmt es von selbst). Stick-Schlüssel, im Stick gespeichert
+  (`resident`), PIN bei jeder Unterschrift (`verify-required`):
+  ```bash
+  /opt/homebrew/opt/openssh/bin/ssh-keygen -t ed25519-sk -O resident -O verify-required \
+    -O application=ssh:holitherm-freigabe -C "HoLiTherm Freigabe Stick 1" -f ~/.ssh/holitherm_freigabe
+  ```
+  Notfall-Schlüssel – die Frage nach der „passphrase“ ist die nach dem Passwort, nicht leer lassen –, danach
+  auf den USB-Stick verschieben:
+  ```bash
+  ssh-keygen -t ed25519 -a 100 -C "HoLiTherm Freigabe Notfall" -f ~/holitherm_notfall
+  ```
+  Freigeben mit ihm: `python3 freigeben.py --schluessel /Volumes/<USB-Stick>/holitherm_notfall`.
+- **Neuer oder verlorener Schlüssel:** eine neue Version mit geänderter `freigabe/schluessel.txt` bauen und mit
+  einem Schlüssel freigeben, den die Pis schon kennen und der auch in der neuen Version steht – mit dem
+  Notfall-Schlüssel, wenn der Stick weg ist. Fehlt er in der neuen Version, lehnen `freigeben.py` und die Pis
+  ab: Danach könnte kein Pi mehr eine Freigabe prüfen. Ein Pi prüft mit den Schlüsseln seiner installierten
+  Version: Einen Schlüssel erst weglassen, wenn alle Pis die Version haben, die den neuen kennt. Ein Pi, der so
+  nicht mehr weiterkommt, bekommt die neue Version mit dem Befehl oben.
+- **Die Pis fragen** `api.github.com` nach dem neuesten Commit von `main` und lesen Freigabe und Unterschrift aus
+  genau diesem Commit (`raw.githubusercontent.com`); `ssh-keygen` bringt Raspberry Pi OS mit (der Installer
+  installiert sonst `openssh-client`).
 
 ### Umzug von FlowThermPi
 
@@ -1308,7 +1360,12 @@ Stick und ohne echtes Thermostat; es prüft und beantwortet Befehle so, wie es d
 Zigbee2MQTT vorgibt, und spielt ein Firmware-Update so, wie die Anleitung von Zigbee2MQTT es beschreibt. Wie sich das
 echte Thermostat verhält, prüfen die Tests nicht. Das Einsammeln der
 Systemprotokolle läuft gegen einen nachgebauten Pi (`FakePi` in `tests/test_logs.py`), dessen Ausgaben erfundene
-Passwörter und Tokens enthalten – geprüft wird, dass keines davon in der Datei landet. Verlauf und Kosten laufen mit
+Passwörter und Tokens enthalten – geprüft wird, dass keines davon in der Datei landet. Freigaben und Update-Knopf
+prüfen `tests/test_install.py`, `tests/test_update.py` und `tests/test_freigeben.py` mit Testschlüsseln, die
+`ssh-keygen` bei jedem Lauf neu erzeugt (`tests/fake_release.py`), und einem Übungs-Repository mit einem lokalen
+„GitHub“ – auch fremde Schlüssel, nachträglich geänderte Freigaben, andere Dateien, ältere Versionen und einen
+Schlüssel auf einem USB-Stick. Einen echten Sicherheitsschlüssel ersetzen sie nicht: dass er berührt und seine PIN
+eingegeben wurde, prüfen sie nur mit nachgebauten Unterschriften. Verlauf und Kosten laufen mit
 erfundenen Uhrzeiten und Werten (`tests/test_history.py`), auch über Monatswechsel und Sommer-/Winterzeit. Die
 Steckdosen spielt `tests/fake_mqtt.py` wie eine SONOFF S60ZBTPF (`tests/test_plug.py`), die WLAN-Steckdosen
 `tests/fake_shelly.py` wie eine Shelly Plug M Gen3 – auch eine mit Passwort und eine Steckdosenleiste
@@ -1376,7 +1433,7 @@ er Befehle verliert, prüfen die Tests nicht.
 
 ## Ideen für später
 
-- Paket für das NAS (Docker); feste Versionen (Git-Tags) für den Update-Knopf; automatische Updates.
+- Paket für das NAS (Docker); automatische Updates (nur freigegebener Versionen).
 - Raum-Ansicht, Teil 2: von der Startseite in den Raum (nach PIN); der Strom des Raums (heute, Woche).
 - Licht: ein Schalter nur für einzelne Lampen eines Raums; das Sicherheitsnetz in der Lampe (`on_time`) nach einem
   Test mit einer echten Lampe.

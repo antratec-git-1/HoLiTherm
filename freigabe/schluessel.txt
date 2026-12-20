@@ -1,0 +1,5 @@
+# Wer Versionen von HoLiTherm für den Update-Knopf freigeben darf – Format „allowed signers“ von ssh-keygen.
+# Ein Pi prüft jede Freigabe mit dieser Datei seiner INSTALLIERTEN Version. Geändert wird sie nur in einer
+# Version, die mit einem der Schlüssel hier freigegeben wird (README, „Updates freigeben“).
+holitherm namespaces="holitherm-freigabe" sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIK4MSW1jr5v3rm4bae3X21nhNyAAa3inrPA73SpoK2ZSAAAAFnNzaDpob2xpdGhlcm0tZnJlaWdhYmU= HoLiTherm Freigabe Stick 1
+holitherm namespaces="holitherm-freigabe" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHLTeYsVIe3DnAcEJi0bMQTjJyMO1vNPt4wBPkR36kgZ HoLiTherm Freigabe Notfall

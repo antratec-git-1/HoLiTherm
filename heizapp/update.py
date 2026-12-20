@@ -1,21 +1,27 @@
-"""Updates per Knopf (Einrichtung › Über): neueste Version auf GitHub finden und das Update anstoßen.
+"""Updates per Knopf (Einrichtung › Über): die neueste freigegebene Version finden und das Update anstoßen.
 
 Die App hat keine Rechte am Programmordner. Für ein Update legt sie nur update-request.json in ihren
 Datenordner. holitherm-update.path startet daraufhin als root das install.py der installierten
-Version; das holt immer den neuesten Stand von GitHub main – genau wie der Einzeiler. Welcher Code
-installiert wird, kann die App also nicht bestimmen. Fortschritt und Ergebnis schreibt der Installer
-nach update-status.json.
+Version; das installiert nur eine Version, die der Betreuer mit freigeben.py freigegeben und
+unterschrieben hat – geprüft mit den Schlüsseln der installierten Version. Welcher Code installiert
+wird, kann die App also nicht bestimmen. Fortschritt und Ergebnis schreibt der Installer nach
+update-status.json.
+
+„Nach Updates suchen“ prüft die Freigabe schon vorher genauso (mit install.py dieser Version), damit
+die App keine Version anbietet, die der Installer dann ablehnt.
 
 Den Knopf gibt es nur, wenn HoLiTherm mit install.py eingerichtet ist: dessen systemd-Unit setzt
 HEIZAPP_UPDATE_DIR. Auf GitHub wird nur gefragt, wenn jemand „Nach Updates suchen“ drückt.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import os
 import re
 import secrets
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -31,10 +37,24 @@ BRANCH = "main"
 REQUEST, STATUS, RELEASE_INFO = "update-request.json", "update-status.json", "release.json"
 COMMIT = re.compile(r"[0-9a-f]{40}")
 APP_ROOT = Path(__file__).resolve().parent.parent   # the installed release (…/releases/0004-0.2.0)
+INSTALLER = Path(__file__).resolve().parent.parent / "install.py"   # how a release is checked
 NOT_PICKED_UP = timedelta(minutes=2)   # the request should be gone within seconds
 STALE = timedelta(minutes=20)          # "running" for longer: interrupted (the update service may run 15 min)
 MAX_ANSWER = 1 << 20
 log = logging.getLogger(__name__)
+_installer_module = None
+
+
+def installer():
+    """install.py of this program, loaded once: the app checks a release exactly as the update will."""
+    global _installer_module
+    if _installer_module is None:
+        spec = importlib.util.spec_from_file_location("holitherm_install", INSTALLER)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module   # as an import would (the documented recipe)
+        spec.loader.exec_module(module)
+        _installer_module = module
+    return _installer_module
 
 
 def _now() -> datetime:
@@ -57,7 +77,8 @@ class Updater:
     def __init__(self, folder: str | os.PathLike | None, app_root: Path = APP_ROOT,
                  opener: Callable = urllib.request.urlopen):
         self.folder = Path(folder) if folder else None
-        self.installed = self._read_installed(Path(app_root))
+        self.app_root = Path(app_root)
+        self.installed = self._read_installed(self.app_root)
         self._open = opener
         self._asked: datetime | None = None   # when this process placed a request
         self._lock = threading.Lock()
@@ -88,44 +109,68 @@ class Updater:
         return data
 
     def check(self) -> dict:
-        """The newest version on GitHub (main) compared with the installed one."""
+        """The newest released version on GitHub, its signature checked, compared with the installed one.
+        latest is None while nothing is released."""
         try:
             return self._check()
         except ActionError as exc:
             log.warning("Nach Updates suchen: %s", exc)
             raise
 
-    def _check(self) -> dict:
+    def _fetch_release(self, files: tuple[str, str]) -> tuple[bytes, bytes] | None:
+        """The release and its signature from the newest commit of main (None: nothing released yet)."""
         try:
-            head = json.loads(self._get(f"https://api.github.com/repos/{REPO}/commits/{BRANCH}",
-                                        {"Accept": "application/vnd.github+json"}))
-            sha = head.get("sha") if isinstance(head, dict) else None
-            if not isinstance(sha, str) or not COMMIT.fullmatch(sha):
+            head = self._get(f"https://api.github.com/repos/{REPO}/commits/{BRANCH}",
+                             {"Accept": "application/vnd.github.sha"}).decode("ascii", "replace").strip()
+            if not COMMIT.fullmatch(head):
                 raise ValueError("keine Commit-Kennung in der Antwort")
-            init = self._get(f"https://raw.githubusercontent.com/{REPO}/{sha}/heizapp/__init__.py").decode("utf-8")
+            base = f"https://raw.githubusercontent.com/{REPO}/{head}"
+            try:
+                return self._get(f"{base}/{files[0]}"), self._get(f"{base}/{files[1]}")
+            except urllib.error.HTTPError as exc:
+                if exc.code == 404:
+                    exc.close()
+                    return None
+                raise
         except urllib.error.HTTPError as exc:
+            exc.close()
             if exc.code in (403, 429):
                 raise ActionError("GitHub lässt gerade keine weitere Abfrage zu. "
                                   "Bitte in einer Stunde noch einmal versuchen.", 502) from exc
             raise ActionError(f"GitHub antwortet mit Fehler {exc.code}.", 502) from exc
         except (OSError, ValueError) as exc:   # no network, timeout, unexpected answer
             raise ActionError("GitHub ist nicht erreichbar – hat das Gerät Internet?", 502) from exc
-        commit = head.get("commit") if isinstance(head.get("commit"), dict) else {}
-        committer = commit.get("committer") if isinstance(commit.get("committer"), dict) else {}
-        found = re.search(r'^__version__\s*=\s*"([^"]+)"', init, re.M)
-        lines = str(commit.get("message") or "").strip().splitlines()
-        latest = {"version": found.group(1)[:40] if found else "?", "commit": sha,
-                  "date": committer.get("date") if isinstance(committer.get("date"), str) else None,
-                  "message": lines[0][:160] if lines else ""}
+
+    def _check(self) -> dict:
+        check = installer()
         mine = self.installed
-        available = sha != mine["commit"] if mine["commit"] else latest["version"] != mine["version"]
-        log.info("Nach Updates gesucht: installiert %s (%s), auf GitHub %s (%s) – %s", mine["version"],
-                 (mine["commit"] or "?")[:7], latest["version"], sha[:7], "Update verfügbar" if available else "aktuell")
+        found = self._fetch_release((check.RELEASE_FILE, check.RELEASE_SIG))
+        if found is None:
+            log.info("Nach Updates gesucht: installiert %s, auf GitHub ist noch keine Version freigegeben",
+                     mine["version"])
+            return {"installed": mine, "latest": None, "available": False, "supported": self.supported}
+        text, sig = found
+        try:
+            key = check.check_release_signature(text, sig, self.app_root / check.RELEASE_KEYS)
+            release = check.parse_release(text.decode("utf-8"))
+        except UnicodeDecodeError as exc:
+            raise ActionError("Die Freigabe auf GitHub hat ein unbekanntes Format.", 502) from exc
+        except check.ReleaseError as exc:
+            if exc.detail:
+                log.warning("ssh-keygen zur Freigabe: %s", exc.detail)
+            raise ActionError(str(exc), 502) from exc
+        latest = {"version": release["version"], "commit": release["commit"], "date": release["date"],
+                  "message": release["text"], "key": key}
+        have = check.version_key(mine["version"])
+        available = have is None or check.version_key(release["version"]) > have
+        log.info("Nach Updates gesucht: installiert %s (%s), freigegeben %s (%s, unterschrieben mit %s) – %s",
+                 mine["version"], (mine["commit"] or "?")[:7], release["version"], release["commit"][:7], key,
+                 "Update verfügbar" if available else "aktuell")
         return {"installed": mine, "latest": latest, "available": available, "supported": self.supported}
 
     # ------------------------------------------------------------------ request and status
     def start(self) -> dict:
-        """Ask the installer for an update; it fetches the newest version from GitHub itself."""
+        """Ask the installer for an update; it fetches and checks the newest released version itself."""
         if not self.supported:
             raise ActionError("Updates per Knopf gibt es nur, wenn HoLiTherm mit install.py auf dem "
                               "Raspberry Pi eingerichtet ist. Hier bitte von Hand aktualisieren.", 409)
@@ -144,7 +189,7 @@ class Updater:
                 tmp.unlink(missing_ok=True)
                 raise ActionError(f"Das Update ließ sich nicht anstoßen ({exc.strerror}).", 500) from exc
             self._asked = now
-        log.info("Update angestoßen (installiert: %s) – der Dienst auf dem Pi holt die neueste Version",
+        log.info("Update angestoßen (installiert: %s) – der Dienst auf dem Pi holt die neueste freigegebene Version",
                  self.installed["version"])
         return {"message": "Update gestartet.", "update": self.status()}
 

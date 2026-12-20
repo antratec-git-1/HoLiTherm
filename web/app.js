@@ -218,7 +218,8 @@ async function startUpdate() {
   const latest = updateCheck && updateCheck.result && updateCheck.result.latest;
   const yes = await ask({
     title: "Jetzt aktualisieren?",
-    text: `HoLiTherm holt ${latest ? "Version " + latest.version : "die neueste Version"} von GitHub und startet neu. ` +
+    text: `HoLiTherm holt ${latest ? "Version " + latest.version : "die neueste freigegebene Version"} von GitHub, ` +
+      "prüft die Unterschrift und jede Datei und startet neu. " +
       "Das dauert meist ein bis zwei Minuten, die Heizungen heizen in der Zeit ganz normal weiter. " +
       "Danach lädt diese Seite von selbst neu.",
     buttons: [{ label: "Abbrechen", value: null }, { label: "Jetzt aktualisieren", value: "yes", cls: "primary" }],
@@ -256,10 +257,12 @@ function updateCardHTML(app) {
       !(app.installed && Date.parse(u.finished || u.started) < Date.parse(app.installed));  // not if installed since
     body = `${failed ? `<p class="error-text">Das letzte Update hat nicht geklappt: ${esc(u.message || "unbekannter Fehler")}</p>` : ""}
       ${updateCheck && updateCheck.error ? `<p class="error-text">${esc(updateCheck.error)}</p>` : ""}
-      ${r && !r.available ? `<p class="update-ok">✓ Das ist die neueste Version.</p>` : ""}
+      ${r && !r.available && l ? `<p class="update-ok">✓ Das ist die neueste freigegebene Version.</p>` : ""}
+      ${r && !l ? `<p class="muted">Auf GitHub ist noch keine Version freigegeben.</p>` : ""}
       ${r && r.available ? `<div class="update-new">
-        <p><b>Neu: Version ${esc(l.version)}</b>${l.date ? ` vom ${esc(fmtDate(l.date))}` : ""}</p>
+        <p><b>Neu: Version ${esc(l.version)}</b>${l.date ? `, freigegeben am ${esc(fmtDate(l.date))}` : ""}</p>
         ${l.message ? `<p class="muted">„${esc(l.message)}“</p>` : ""}
+        <p class="muted">✓ Unterschrift geprüft</p>
         ${app.updates ? `<button class="primary" data-action="update-start">Jetzt aktualisieren</button>`
           : `<p class="muted">Auf diesem Gerät gibt es keinen Update-Knopf. Den gibt es auf dem Raspberry Pi,
               wenn HoLiTherm mit dem Installationsbefehl eingerichtet ist (Anleitung im Quellcode).</p>`}

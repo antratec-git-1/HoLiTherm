@@ -15,30 +15,44 @@ from datetime import timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import fake_release  # noqa: E402
+import install  # noqa: E402
 from heizapp import __version__, update  # noqa: E402
 from heizapp.server import make_server  # noqa: E402
 from heizapp.service import ActionError, Service  # noqa: E402
 from heizapp.update import Updater  # noqa: E402
 
-OLD, NEW = "a" * 40, "b" * 40
+OLD, NEW, MAIN = "a" * 40, "b" * 40, "c" * 40   # installed, released, newest commit of main
+FILES = {"run.py": "0" * 64, "heizapp/__init__.py": "1" * 64}
+KEYS_DIR = fake_release.key_folder()
+KEY, OTHER = fake_release.make_key(KEYS_DIR, "freigabe"), fake_release.make_key(KEYS_DIR, "fremd")
+
+
+def released(version="99.0.0", key=KEY, text="Updates nur mit Unterschrift"):
+    return fake_release.release(key, version, NEW, FILES, text=text)
 
 
 class FakeGitHub:
-    """Stands in for urllib.request.urlopen: answers for the commits API and raw files."""
+    """Stands in for urllib.request.urlopen: the newest commit of main (API) and raw files of that commit."""
 
-    def __init__(self, sha=NEW, version="9.9.9", error=None):
-        self.sha, self.version, self.error, self.requests = sha, version, error, []
+    def __init__(self, release=None, sha=MAIN, error=None, missing=False):
+        self.release = release or released()
+        self.sha, self.error, self.missing, self.requests = sha, error, missing, []
 
     def __call__(self, request, timeout=None):
         self.requests.append(request)
         if self.error:
             raise self.error
-        if request.full_url.startswith("https://api.github.com/"):
-            body = {"sha": self.sha, "commit": {"message": "Update-Knopf\n\nLange Beschreibung",
-                                                "committer": {"date": "2026-11-21T09:30:00Z"}}}
-            return io.BytesIO(json.dumps(body).encode())
-        return io.BytesIO(f'APP_NAME = "HoLiTherm"\n__version__ = "{self.version}"\n'.encode())
+        url = request.full_url
+        if url == "https://api.github.com/repos/antratec-git-1/HoLiTherm/commits/main":
+            assert request.get_header("Accept") == "application/vnd.github.sha"
+            return io.BytesIO(self.sha.encode())
+        prefix = f"https://raw.githubusercontent.com/antratec-git-1/HoLiTherm/{self.sha}/"
+        if self.missing or url not in (prefix + install.RELEASE_FILE, prefix + install.RELEASE_SIG):
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        return io.BytesIO(self.release[0] if url.endswith(".txt") else self.release[1])
 
 
 class Base(unittest.TestCase):
@@ -47,10 +61,11 @@ class Base(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.app = Path(tmp.name, "release")      # an installed release with its release.json
         self.data = Path(tmp.name, "data")        # the data folder (HEIZAPP_UPDATE_DIR)
-        self.app.mkdir()
+        (self.app / "freigabe").mkdir(parents=True)
         self.data.mkdir()
         (self.app / "release.json").write_text(json.dumps(
             {"version": __version__, "commit": OLD, "ref": "main", "installed": "2026-11-20T18:00:00+01:00"}))
+        (self.app / install.RELEASE_KEYS).write_text(fake_release.allowed_signers(KEY))
 
     def updater(self, github=None, folder=True):
         return Updater(self.data if folder else None, app_root=self.app, opener=github or FakeGitHub())
@@ -63,19 +78,48 @@ class UpdaterTest(Base):
         (self.app / "release.json").write_text("kaputt")
         self.assertEqual(self.updater().installed["commit"], None)
 
-    def test_check_finds_newer_version(self):
+    def test_check_finds_newer_release(self):
         github = FakeGitHub()
         result = self.updater(github).check()
         self.assertTrue(result["available"])
-        self.assertEqual(result["latest"], {"version": "9.9.9", "commit": NEW, "date": "2026-11-21T09:30:00Z",
-                                            "message": "Update-Knopf"})
-        urls = [r.full_url for r in github.requests]
-        self.assertEqual(urls, ["https://api.github.com/repos/antratec-git-1/HoLiTherm/commits/main",
-                                f"https://raw.githubusercontent.com/antratec-git-1/HoLiTherm/{NEW}/heizapp/__init__.py"])
+        latest = result["latest"]
+        self.assertEqual({k: latest[k] for k in ("version", "commit", "date", "message")},
+                         {"version": "99.0.0", "commit": NEW, "date": "2026-12-19T19:00:00+01:00",
+                          "message": "Updates nur mit Unterschrift"})
+        self.assertTrue(latest["key"].startswith("SHA256:"))
+        raw = f"https://raw.githubusercontent.com/antratec-git-1/HoLiTherm/{MAIN}/"
+        self.assertEqual([r.full_url for r in github.requests],   # text and signature of the same commit of main
+                         ["https://api.github.com/repos/antratec-git-1/HoLiTherm/commits/main",
+                          raw + install.RELEASE_FILE, raw + install.RELEASE_SIG])
         self.assertTrue(github.requests[0].get_header("User-agent").startswith("HoLiTherm/"))
 
-    def test_check_same_commit_is_up_to_date(self):
-        self.assertFalse(self.updater(FakeGitHub(sha=OLD)).check()["available"])
+    def test_check_same_or_older_release_is_up_to_date(self):
+        for version in (__version__, "0.0.1"):
+            result = self.updater(FakeGitHub(released(version))).check()
+            self.assertFalse(result["available"], version)
+            self.assertEqual(result["latest"]["version"], version)
+
+    def test_check_before_anything_is_released(self):
+        result = self.updater(FakeGitHub(missing=True)).check()
+        self.assertEqual((result["available"], result["latest"]), (False, None))
+
+    def test_check_refuses_what_is_not_properly_signed(self):
+        body, sig = released()
+        cases = ((released(key=OTHER), "nicht mit einem der hinterlegten Schlüssel"),        # someone else's key
+                 ((body.replace(b"99.0.0", b"99.0.1"), sig), "nicht mit einem der hinterlegten Schlüssel"),
+                 ((body, fake_release.sign(KEY, body, "file")), "nicht mit einem der hinterlegten Schlüssel"),
+                 ((body, b"keine Unterschrift"), "beschädigt"))
+        for release, words in cases:
+            with self.assertRaises(ActionError) as ctx:
+                self.updater(FakeGitHub(release)).check()
+            self.assertEqual(ctx.exception.status, 502)
+            self.assertIn(words, str(ctx.exception))
+
+    def test_check_needs_the_keys_of_the_installed_version(self):
+        (self.app / install.RELEASE_KEYS).unlink()
+        with self.assertRaises(ActionError) as ctx:
+            self.updater().check()
+        self.assertIn("fehlen die Schlüssel", str(ctx.exception))
 
     def test_check_reports_github_problems(self):
         limited = urllib.error.HTTPError("https://api.github.com", 403, "rate limit", {}, None)

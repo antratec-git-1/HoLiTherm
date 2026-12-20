@@ -49,6 +49,7 @@ import tempfile
 import termios
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -172,6 +173,17 @@ ZIGBEE2MQTT_URL = "https://codeload.github.com/Koenkk/zigbee2mqtt/tar.gz/{commit
 APT = ("apt-get", "-o", "DPkg::Lock::Timeout=300")   # waits if the system is installing updates right now
 RELEASE_INFO = "release.json"            # in each release: version and Git commit, read by the app
 COMMIT = re.compile(r"[0-9a-f]{40}")
+RELEASE_FILE = "freigabe/freigabe.txt"     # on GitHub main: the newest released version (freigeben.py writes it)
+RELEASE_SIG = f"{RELEASE_FILE}.sig"        # its signature (ssh-keygen -Y sign -n RELEASE_NAMESPACE)
+RELEASE_KEYS = "freigabe/schluessel.txt"   # in every version: who may release (ssh-keygen's „allowed signers“)
+RELEASE_NAMESPACE = "holitherm-freigabe"   # a signature made for anything else does not count
+RELEASE_SIGNER = "holitherm"               # the name every key has in RELEASE_KEYS
+RELEASE_HEADER = "HoLiTherm-Freigabe 1"    # first line of RELEASE_FILE
+RELEASE_MAX, SIGNATURE_MAX = 1 << 20, 1 << 13
+SSH_KEYGEN_PATH = "/usr/bin:/bin"          # where ssh-keygen is looked for (Raspberry Pi OS: package openssh-client)
+SK_TOUCHED, SK_PIN = 0x01, 0x04            # flags in a security key's signature: touched, PIN entered (PROTOCOL.u2f)
+VERSION = re.compile(r"\d{1,6}(?:\.\d{1,6}){1,3}")
+SHA256 = re.compile(r"[0-9a-f]{64}")
 MIN_PYTHON = (3, 11)
 KEEP_RELEASES = 3
 DEFAULT_PORT = 80
@@ -762,6 +774,189 @@ def prune(app: Path) -> None:
         shutil.rmtree(directory)
 
 
+# ---------------------------------------------------------------------- released versions (update button)
+# The update button installs only what the maintainer has released. freigeben.py on the maintainer's Mac
+# writes RELEASE_FILE to GitHub main – version, Git commit and the SHA-256 of every file – and signs it with
+# ssh-keygen and the key on a security key (a touch and the PIN). The Pi checks that signature against
+# RELEASE_KEYS of the INSTALLED version, never of the download, takes only a newer version, downloads exactly
+# that commit and compares every file before the new installer runs. Whoever takes over the GitHub account
+# can hold updates back, but bring nothing onto the Pis. A new key comes the same way: in a version released
+# with a key the Pis already know. The one-line command (first installation) stays as it is: it comes from
+# GitHub itself.
+class ReleaseError(InstallError):
+    """A release that must not be installed. detail: what ssh-keygen said, for the log only."""
+
+    def __init__(self, message: str, detail: str = ""):
+        super().__init__(message)
+        self.detail = detail
+
+
+def version_key(text) -> tuple[int, ...] | None:
+    """"0.5.11" -> (0, 5, 11), for comparing versions; None for anything else."""
+    return tuple(map(int, text.split("."))) if isinstance(text, str) and VERSION.fullmatch(text) else None
+
+
+def parse_release(text: str) -> dict:
+    """RELEASE_FILE -> {"version", "commit", "date", "text", "files": {path: sha256}}.
+
+    The header, then one „wort wert“ per line, „datei <sha256> <pfad>“ for every file. Words a later format
+    adds are skipped; anything unclear stops the update."""
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    if not lines or lines[0] != RELEASE_HEADER:
+        raise ReleaseError("Die Freigabe auf GitHub hat ein unbekanntes Format – es wird nichts installiert.")
+    fields: dict[str, str] = {}
+    files: dict[str, str] = {}
+    for line in lines[1:]:
+        word, _, value = line.partition(" ")
+        if word == "datei":
+            digest, _, path = value.partition(" ")
+            pure = PurePosixPath(path)
+            if (not SHA256.fullmatch(digest) or not path or pure.is_absolute() or ".." in pure.parts
+                    or str(pure) != path or path in files):
+                raise ReleaseError(f"Die Freigabe nennt eine ungültige Datei ({path[:60]}) – es wird nichts installiert.")
+            files[path] = digest
+        elif not word or word in fields:
+            raise ReleaseError("Die Freigabe auf GitHub hat ein unbekanntes Format – es wird nichts installiert.")
+        else:
+            fields[word] = value
+    try:
+        date = datetime.fromisoformat(fields.get("datum", "")).isoformat(timespec="seconds")
+    except ValueError:
+        date = None
+    if not VERSION.fullmatch(fields.get("version", "")) or not COMMIT.fullmatch(fields.get("commit", "")) \
+            or date is None or not files:
+        raise ReleaseError("Der Freigabe fehlen Version, Commit, Datum oder Dateien – es wird nichts installiert.")
+    return {"version": fields["version"], "commit": fields["commit"], "date": date,
+            "text": fields.get("text", "")[:160], "files": files}
+
+
+def ssh_string(blob: bytes, pos: int) -> tuple[bytes, int]:
+    """One string of SSH's wire format at pos (length, then the bytes) and where the next one starts."""
+    end = pos + 4 + int.from_bytes(blob[pos:pos + 4], "big")
+    if pos + 4 > len(blob) or end > len(blob):
+        raise ValueError("zu kurz")
+    return blob[pos + 4:end], end
+
+
+def signature_details(sig: bytes) -> tuple[str, int | None]:
+    """Key type of an ssh-keygen signature and, for a security key, the flags it was made with
+    (OpenSSH's PROTOCOL.sshsig and PROTOCOL.u2f). Only read here – ssh-keygen checks the signature itself."""
+    try:
+        lines = [line.strip() for line in sig.decode("ascii").strip().splitlines()]
+        if len(lines) < 3 or lines[0] != "-----BEGIN SSH SIGNATURE-----" or lines[-1] != "-----END SSH SIGNATURE-----":
+            raise ValueError("kein Rahmen")
+        blob = binascii.a2b_base64("".join(lines[1:-1]), strict_mode=True)
+        if blob[:6] != b"SSHSIG" or int.from_bytes(blob[6:10], "big") != 1:
+            raise ValueError("kein SSHSIG")
+        public, pos = ssh_string(blob, 10)
+        for _ in range(3):                         # namespace, reserved, hash algorithm
+            _, pos = ssh_string(blob, pos)
+        signature, _ = ssh_string(blob, pos)
+        key_type, _ = ssh_string(public, 0)
+        sig_type, at = ssh_string(signature, 0)
+        _, at = ssh_string(signature, at)          # the signature itself; a security key's flags follow it
+        if not sig_type.startswith(b"sk-"):
+            return key_type.decode("ascii"), None
+        if at >= len(signature):
+            raise ValueError("keine Flags")
+        return key_type.decode("ascii"), signature[at]
+    except (ValueError, UnicodeDecodeError, binascii.Error) as exc:
+        raise ReleaseError("Die Unterschrift der Freigabe ist beschädigt – es wird nichts installiert.") from exc
+
+
+def check_release_signature(text: bytes, sig: bytes, keys: Path) -> str:
+    """ssh-keygen checks that one of the keys in keys signed text; returns that key's fingerprint.
+    A security key must have been touched and its PIN entered."""
+    if not keys.is_file():
+        raise ReleaseError(f"In der installierten Version fehlen die Schlüssel für Freigaben ({RELEASE_KEYS}) – "
+                           "es wird nichts installiert.")
+    if len(sig) > SIGNATURE_MAX:
+        raise ReleaseError("Die Unterschrift der Freigabe ist unerwartet groß – es wird nichts installiert.")
+    _, flags = signature_details(sig)
+    program = shutil.which("ssh-keygen", path=SSH_KEYGEN_PATH)
+    if not program:
+        raise ReleaseError("Hier fehlt ssh-keygen (Paket openssh-client) – ohne kann HoLiTherm die Unterschrift "
+                           "eines Updates nicht prüfen.")
+    with tempfile.TemporaryDirectory(prefix="holitherm-freigabe-") as tmp:
+        sig_file = Path(tmp, "freigabe.txt.sig")
+        sig_file.write_bytes(sig)
+        try:
+            res = subprocess.run([program, "-Y", "verify", "-f", str(keys), "-I", RELEASE_SIGNER, "-n",
+                                  RELEASE_NAMESPACE, "-s", str(sig_file)], input=text, capture_output=True,
+                                 timeout=30, env={"PATH": SSH_KEYGEN_PATH, "LC_ALL": "C"})
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ReleaseError("ssh-keygen ließ sich nicht ausführen – es wird nichts installiert.", str(exc)) from exc
+    said = (res.stdout + res.stderr).decode("utf-8", "replace").strip()
+    if res.returncode != 0:
+        raise ReleaseError("Die Freigabe auf GitHub ist nicht mit einem der hinterlegten Schlüssel unterschrieben – "
+                           "es wird nichts installiert.", said)
+    if flags is not None and flags & (SK_TOUCHED | SK_PIN) != SK_TOUCHED | SK_PIN:
+        raise ReleaseError("Die Freigabe ist ohne PIN des Sicherheitsschlüssels unterschrieben – "
+                           "es wird nichts installiert.", said)
+    found = re.search(r"key (SHA256:[A-Za-z0-9+/]+)", said)
+    return found.group(1) if found else "?"
+
+
+def fetch_release() -> tuple[bytes, bytes]:
+    """The newest release on GitHub main and its signature, both from the same commit of main
+    (GitHub's raw files are cached a few minutes each – a text and a signature of two releases do not match)."""
+    head = fetch(f"https://api.github.com/repos/{REPO}/commits/main", f"Den Zweig main gibt es in {REPO} nicht.",
+                 limit=100, headers={"Accept": "application/vnd.github.sha"}).decode("ascii", "replace").strip()
+    if not COMMIT.fullmatch(head):
+        raise InstallError("GitHub hat keine gültige Commit-Kennung geliefert – es wird nichts installiert.")
+    base, missing = f"https://raw.githubusercontent.com/{REPO}/{head}", "Auf GitHub ist noch keine Version freigegeben."
+    return (fetch(f"{base}/{RELEASE_FILE}", missing, limit=RELEASE_MAX),
+            fetch(f"{base}/{RELEASE_SIG}", missing, limit=SIGNATURE_MAX))
+
+
+def signed_release(current: Path) -> dict:
+    """The newest release on GitHub, checked against the keys of the installed version (current)."""
+    text, sig = fetch_release()
+    try:
+        key = check_release_signature(text, sig, current / RELEASE_KEYS)
+        release = parse_release(text.decode("utf-8"))
+    except UnicodeDecodeError as exc:
+        raise ReleaseError("Die Freigabe auf GitHub hat ein unbekanntes Format – es wird nichts installiert.") from exc
+    except ReleaseError as exc:
+        if exc.detail:
+            say(f"  ssh-keygen: {exc.detail}")
+        raise
+    say(f"• Freigabe von Version {release['version']} ({release['commit'][:7]}) ist echt – unterschrieben mit {key}")
+    return {**release, "key": key, "signed": (text, sig)}
+
+
+def folder_files(src: Path) -> dict[str, str]:
+    """Every file below src with its SHA-256 (extract() writes plain files and folders only)."""
+    return {path.relative_to(src).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(src.rglob("*")) if path.is_file() and not path.is_symlink()}
+
+
+def check_release_files(src: Path, commit: str | None, release: dict) -> None:
+    """The downloaded program is exactly what was released: that commit, every file, nothing more."""
+    if commit != release["commit"]:
+        raise ReleaseError("GitHub hat eine andere Version geliefert als die freigegebene – es wird nichts installiert.")
+    found, wanted = folder_files(src), release["files"]
+    wrong = sorted(set(found) ^ set(wanted) | {path for path in set(found) & set(wanted) if found[path] != wanted[path]})
+    if wrong:
+        raise ReleaseError(f"{len(wrong)} Datei(en) passen nicht zur Freigabe, z. B. {wrong[0][:60]} – "
+                           "es wird nichts installiert.")
+    if program_version(src) != release["version"]:
+        raise ReleaseError("Die Versionsnummer im Programm passt nicht zur Freigabe – es wird nichts installiert.")
+
+
+def check_signer_stays(src: Path, release: dict) -> None:
+    """The new version must still know the key its own release is signed with – otherwise this Pi could not
+    check any later release and the button would stay shut for good (freigeben.py checks the same)."""
+    text, sig = release["signed"]
+    try:
+        check_release_signature(text, sig, src / RELEASE_KEYS)
+    except ReleaseError as exc:
+        raise ReleaseError("Die neue Version kennt den Schlüssel ihrer eigenen Freigabe nicht – danach ließe sich "
+                           "kein Update mehr prüfen. Es wird nichts installiert.", exc.detail) from exc
+
+
 # ---------------------------------------------------------------------- data folder
 # The data folder belongs to the service user, so nothing in it is trusted: root never follows a link
 # there (a planted link could otherwise make root change or hand over files elsewhere). Files are opened
@@ -925,6 +1120,17 @@ def set_timezone(system: System, wanted: str) -> None:
         say(f"• Zeitzone von {zone or 'unbekannt'} auf {wanted} gestellt (Heizpläne und Heizungsuhren richten sich danach)")
     else:
         say(f"• Zeitzone: {zone}")
+
+
+def ensure_ssh_keygen(system: System) -> None:
+    """The update button checks every release with ssh-keygen – Raspberry Pi OS brings it, a bare Debian may not."""
+    if not system.live or shutil.which("ssh-keygen", path=SSH_KEYGEN_PATH):
+        return
+    say("• Installiere ssh-keygen (Paket openssh-client) – damit prüft der Pi die Unterschrift jedes Updates …")
+    try:
+        system.run(*APT, "install", "-y", "--no-install-recommends", "openssh-client", env=apt_env())
+    except CommandError as exc:
+        say(f"  ! ssh-keygen ließ sich nicht installieren ({apt_reason(exc.detail)}) – der Update-Knopf meldet das.")
 
 
 def wait_until_up(port: int, seconds: float = 45) -> str | None:
@@ -1235,6 +1441,7 @@ def install(args: argparse.Namespace, system: System) -> None:
             say(f"• Benutzer „{NAME}“ für den Dienst angelegt")
         prepare_data(data_dir, system, args.import_dir)
         set_timezone(system, args.timezone)
+        ensure_ssh_keygen(system)
 
         port = args.port or configured_port(unit) or moved.get("port") or DEFAULT_PORT
         running = system.ok("systemctl", "is-active", "--quiet", NAME)
@@ -1278,16 +1485,18 @@ def install(args: argparse.Namespace, system: System) -> None:
     say(f"✓ HoLiTherm {version} läuft.")
     say(f"  Öffnen im Heimnetz:  http://{socket.gethostname().split('.')[0]}.local{suffix}"
         + (f"   oder   http://{address}{suffix}" if address else ""))
-    say("  Update später:       in der App unter Einrichtung › Über – oder diesen Befehl noch einmal")
+    say("  Update später:       in der App unter Einrichtung › Über (nur freigegebene Versionen)")
     say(f"  Meldungen ansehen:   journalctl -u {NAME} -f   – oder in der App „Protokoll speichern“")
 
 
 def update_from_app(args: argparse.Namespace, system: System) -> None:
     """Run by holitherm-update.service when the app has placed its request (button „Jetzt aktualisieren“).
 
-    Fetches GitHub main of REPO and lets the installer of that new version install it – exactly what the
-    one-line command does. The request only says „please update“; what gets installed is decided here.
-    Progress and result go to update-status.json for the app."""
+    Installs the newest released version (freigeben.py): its signature is checked against the keys of the
+    installed version, only a newer version is taken, exactly its commit is downloaded and every file
+    compared, and the new version must still know the key of its release – then the installer of that
+    version installs it. The request only says „please update“;
+    what gets installed is decided here. Progress and result go to update-status.json for the app."""
     root = Path(args.root)
     app, data_dir = root / APP_DIR.lstrip("/"), root / DATA_DIR.lstrip("/")
     try:
@@ -1305,15 +1514,20 @@ def update_from_app(args: argparse.Namespace, system: System) -> None:
                   "from_commit": before.get("commit")}
         write_private(folder, UPDATE_STATUS, json.dumps(status, indent=1) + "\n", system)
         try:
-            with tempfile.TemporaryDirectory(prefix="holitherm-") as tmp:
-                src, commit = download(args.ref, Path(tmp))
-                status.update(to=program_version(src), commit=commit)
-                if commit and commit == before.get("commit"):
-                    status.update(state="done", message="Das ist schon die neueste Version.")
-                    say("✓ Schon die neueste Version – nichts zu tun.")
-                else:
+            release = signed_release(app / "current")
+            status.update(to=release["version"], commit=release["commit"])
+            have = version_key(before.get("version"))
+            if have is not None and version_key(release["version"]) <= have:
+                status.update(state="done", message="Das ist schon die neueste freigegebene Version.")
+                say("✓ Schon die neueste freigegebene Version – nichts zu tun.")
+            else:
+                with tempfile.TemporaryDirectory(prefix="holitherm-") as tmp:
+                    src, commit = download(release["commit"], Path(tmp))
+                    check_release_files(src, commit, release)
+                    say(f"• Alle {len(release['files'])} Dateien passen zur Freigabe")
+                    check_signer_stays(src, release)
                     run_new_installer(src, commit, args)
-                    status.update(state="done", message=f"Version {status['to']} ist installiert.")
+                status.update(state="done", message=f"Version {release['version']} ist installiert.")
         except InstallError as exc:
             status.update(state="failed", message=str(exc))
             raise
@@ -1808,12 +2022,12 @@ def os_release(root: Path) -> dict:
     return {}
 
 
-def fetch(url: str, missing: str, limit: int = 1 << 16) -> bytes:
+def fetch(url: str, missing: str, limit: int = 1 << 16, headers: dict | None = None) -> bytes:
     """A small file over HTTPS (checked against the system's certificates)."""
     error: Exception | None = None
     for attempt in range(1, 4):
         try:
-            with urllib.request.urlopen(url, timeout=30) as res:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers or {}), timeout=30) as res:
                 data = res.read(limit + 1)
             if len(data) > limit:
                 raise InstallError(f"{url} ist unerwartet groß – abgebrochen.")
@@ -1821,6 +2035,9 @@ def fetch(url: str, missing: str, limit: int = 1 << 16) -> bytes:
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 raise InstallError(missing) from exc
+            if exc.code in (403, 429):
+                raise InstallError(f"{urllib.parse.urlsplit(url).hostname} lässt gerade keine weitere Abfrage zu – "
+                                   "bitte in einer Stunde noch einmal versuchen.") from exc
             error = exc
         except (urllib.error.URLError, OSError) as exc:
             error = exc
