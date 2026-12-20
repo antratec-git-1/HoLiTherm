@@ -17,6 +17,15 @@ positions it was given (it does not say it itself, see heizapp.trv.Thermostat.op
 thermostat that regulates „sanft“ and in the lines of the versions before (they have one column less). Energy and
 costs are not stored: they are heating seconds × the power set for the heater × the price, reckoned when shown – a
 corrected power or price counts for the past days as well.
+
+Schritte (ab 0.5.13), for the own Verlauf of a heater or thermostat: what the app did there („app“ – e.g. the valve's
+new positions in „Gleichmäßig“), what the device reported that changed („meldet“ – also through its own plan or a hand
+at it) and what did not work („fehler“). One line per step in history/schritte-<YYYY-MM>.tsv, written with the entries
+(tab-separated: the text has commas; a line cut off by a power cut spoils only itself and the one written after it):
+
+    t<Tab>id<Tab>art<Tab>text
+
+The log says the same, with the device's name.
 """
 from __future__ import annotations
 
@@ -38,6 +47,10 @@ FIELDS = ("t", "id", "ist", "soll", "heizt", "fenster", "da", "feuchte", "ventil
 NUMBERS = ("ist", "soll", "heizt", "fenster", "da", "feuchte", "ventil")
 MAX_WAITING = 20000   # entries kept while the file cannot be written (about two days of four devices), then dropped
 FILE_NAME = re.compile(r"(\d{4})-(\d{2})\.csv")
+STEP_FILE = "schritte-{}.tsv"           # the steps of a month (see above)
+STEP_FIELDS = ("t", "id", "art", "text")
+STEP_KINDS = ("app", "meldet", "fehler")
+MAX_STEPS = 5000      # steps kept while the file cannot be written, then dropped
 DAY_NAMES = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
 MONTH_NAMES = ("Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober",
                "November", "Dezember")
@@ -53,6 +66,7 @@ class History:
         self._lock = threading.Lock()
         self._open: dict[str, dict] = {}        # id -> the entry being filled now
         self._waiting: list[dict] = []          # finished entries not yet in the file
+        self._steps: list[dict] = []            # steps not yet in their file
         self._day: date | None = None           # the local date of _today
         self._today: dict[str, dict[int, dict]] = {}   # id -> t -> finished entry of that day (also from the file)
         self._seen: dict[str, str] = {}         # sensor id -> time of the reading counted last
@@ -153,28 +167,51 @@ class History:
         if self._day is not None and self.day_of(row["t"]) == self._day:
             _merge(self._today.setdefault(row["id"], {}), row)
 
+    def note(self, t: float, ident: str, kind: str, text: str) -> None:
+        """A step of a device (kind: one of STEP_KINDS) for its own Verlauf – into the file with the next entries."""
+        text = " ".join(str(text).split())   # one line, no tab
+        if kind not in STEP_KINDS or not text:
+            return
+        with self._lock:
+            if len(self._steps) < MAX_STEPS:
+                self._steps.append({"t": int(t), "id": ident, "art": kind, "text": text})
+
     def flush(self) -> None:
         """Write what is finished (when the app stops; otherwise every 15 minutes by itself)."""
         with self._lock:
             self._write()
 
+    def _months(self, rows: list[dict]) -> list[tuple[str, list[dict]]]:
+        by_month: dict[str, list[dict]] = {}
+        for row in rows:
+            by_month.setdefault(self.local(row["t"]).strftime("%Y-%m"), []).append(row)
+        return sorted(by_month.items())
+
     def _write(self) -> None:
         self._written = self._clock()
-        if not self._waiting:
+        if not self._waiting and not self._steps:
             return
-        by_month: dict[str, list[dict]] = {}
-        for row in self._waiting:
-            by_month.setdefault(self.local(row["t"]).strftime("%Y-%m"), []).append(row)
         try:
             os.makedirs(self.folder, exist_ok=True)
-            for month, rows in sorted(by_month.items()):
-                path = os.path.join(self.folder, f"{month}.csv")
+            if self._waiting:
+                for month, rows in self._months(self._waiting):
+                    path = os.path.join(self.folder, f"{month}.csv")
+                    new = not os.path.exists(path)
+                    with open(path, "a", encoding="utf-8", newline="") as fh:
+                        out = csv.writer(fh)
+                        if new:
+                            out.writerow(FIELDS)
+                        out.writerows([[("" if row[f] is None else row[f]) for f in FIELDS] for row in rows])
+                first = self.day_of(min(row["t"] for row in self._waiting))
+                self._first = min(self._first, first) if self._first else first
+                self._waiting = []   # gone before the steps: written twice, the seconds would add up
+            for month, steps in self._months(self._steps):
+                path = os.path.join(self.folder, STEP_FILE.format(month))
                 new = not os.path.exists(path)
                 with open(path, "a", encoding="utf-8", newline="") as fh:
-                    out = csv.writer(fh)
-                    if new:
-                        out.writerow(FIELDS)
-                    out.writerows([[("" if row[f] is None else row[f]) for f in FIELDS] for row in rows])
+                    fh.write(("\t".join(STEP_FIELDS) + "\n" if new else "") +
+                             "".join(f"{s['t']}\t{s['id']}\t{s['art']}\t{s['text']}\n" for s in steps))
+                self._steps = [s for s in self._steps if s not in steps]   # a month that fails after it: no twice
         except OSError as exc:
             if not self._warned:
                 self._warned = True
@@ -184,9 +221,6 @@ class History:
         if self._warned:
             self._warned = False
             log.info("Verlauf: wird wieder geschrieben")
-        first = self.day_of(min(row["t"] for row in self._waiting))
-        self._first = min(self._first, first) if self._first else first
-        self._waiting = []
 
     # ------------------------------------------------------------------ reading
     @property
@@ -217,6 +251,28 @@ class History:
                 if (ids is None or row["id"] in ids) and self.day_of(row["t"]) == day:
                     _merge(rows.setdefault(row["id"], {}), row)
             return rows
+
+    def steps(self, day: date, ident: str) -> list[dict]:
+        """The steps of one device on a local day, oldest first: [{t, art, text}] – from the file and what is not in
+        it yet."""
+        start, end = self.moment(day), self.moment(day, 24)
+        found = []
+        with self._lock:   # also while reading the file: nothing moves from _steps into it meanwhile
+            path = os.path.join(self.folder, STEP_FILE.format(f"{day:%Y-%m}"))
+            try:
+                with open(path, encoding="utf-8", newline="") as fh:
+                    for line in fh:
+                        parts = line.rstrip("\r\n").split("\t")
+                        if len(parts) == len(STEP_FIELDS) and parts[0].isdigit() and parts[1] == ident \
+                                and parts[2] in STEP_KINDS and start <= int(parts[0]) < end:
+                            found.append({"t": int(parts[0]), "art": parts[2], "text": parts[3]})
+            except FileNotFoundError:
+                pass
+            except (OSError, UnicodeDecodeError) as exc:
+                log.warning("Verlauf: %s nicht lesbar: %s", path, exc)
+            found += [{"t": s["t"], "art": s["art"], "text": s["text"]} for s in self._steps
+                      if s["id"] == ident and start <= s["t"] < end]
+        return sorted(found, key=lambda s: s["t"])   # steps of the same second keep their order
 
     def _read_day(self, day: date, ids=None) -> dict[str, dict[int, dict]]:
         start, end = self.moment(day), self.moment(day, 24)
@@ -297,24 +353,29 @@ def _merge(by_t: dict[int, dict], row: dict) -> None:
 
 
 # ---------------------------------------------------------------------- what a room or heater shows
-def series(rows: dict[str, dict[int, dict]], heaters: list[str], sensors: list[str]) -> list[dict]:
+def series(rows: dict[str, dict[int, dict]], heaters: list[str], sensors: list[str], compare=()) -> list[dict]:
     """One point per five minutes, as the home page shows the room: the temperature of its sensors when one
     measured, else of its heaters that answered; the setpoint of the first heater that answered; – like „heizt“ on
     the page – the longest any heater heated (heaters side by side heat mostly at the same time); and how far the
-    valve of its thermostats was open (the widest; None without one that knows it)."""
+    valve of its thermostats was open (the widest; None without one that knows it). compare: sensors shown beside
+    that (the own Verlauf of a heater: its room's sensors) – their mean as „fuehler“, also while the heater was gone."""
     points = []
-    for t in sorted({t for i in heaters + sensors for t in rows.get(i, {})}):
+    for t in sorted({t for i in [*heaters, *sensors, *compare] for t in rows.get(i, {})}):
         own = [rows[i][t] for i in heaters if t in rows.get(i, {})]
         answered = [r for r in own if r["da"]]
         temps = [rows[i][t]["ist"] for i in sensors if t in rows.get(i, {}) and rows[i][t]["ist"] is not None] \
             or [r["ist"] for r in answered if r["ist"] is not None]
         soll = next((r["soll"] for r in answered if r["soll"] is not None), None)
-        points.append({"t": t, "ist": round(sum(temps) / len(temps) / 10, 1) if temps else None,
-                       "soll": soll / 10 if soll is not None else None,
-                       "heizt": max((r["heizt"] or 0 for r in own), default=0),
-                       "fenster": max((r["fenster"] or 0 for r in own), default=0),
-                       "da": max((r["da"] or 0 for r in own), default=0) if own else None,
-                       "ventil": max((r["ventil"] for r in own if r.get("ventil") is not None), default=None)})
+        point = {"t": t, "ist": round(sum(temps) / len(temps) / 10, 1) if temps else None,
+                 "soll": soll / 10 if soll is not None else None,
+                 "heizt": max((r["heizt"] or 0 for r in own), default=0),
+                 "fenster": max((r["fenster"] or 0 for r in own), default=0),
+                 "da": max((r["da"] or 0 for r in own), default=0) if own else None,
+                 "ventil": max((r["ventil"] for r in own if r.get("ventil") is not None), default=None)}
+        if compare:
+            near = [rows[i][t]["ist"] for i in compare if t in rows.get(i, {}) and rows[i][t]["ist"] is not None]
+            point["fuehler"] = round(sum(near) / len(near) / 10, 1) if near else None
+        points.append(point)
     return points
 
 

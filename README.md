@@ -115,7 +115,9 @@ App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener 
     *Geräte*;
   - unter Heizen: Solltemperatur, Modus, Heizplan mit **Senden**, die Liste der Geräte mit **Ist** und **Soll**
     (Heizungen und Thermostate mit Hinweisen wie Automatik, Boost, „Fenster offen“ oder „Batterie schwach“ und der
-    Abweichung zum Fühler, dann die Fühler mit ihrer letzten Messung) und **Verlauf**. Die große „Raumtemperatur“
+    Abweichung zum Fühler, dann die Fühler mit ihrer letzten Messung) und **Verlauf**. Ab 0.5.13 öffnet ein Tipp auf
+    den Namen einer Heizung oder eines Thermostats in dieser Liste seinen eigenen Verlauf mit allen Schritten (siehe
+    [Verlauf und Kosten](#verlauf-und-kosten)). Die große „Raumtemperatur“
     kommt wie auf der Startseite vom Fühler, wenn er frisch gemessen hat. Kommt eine Heizung neu in einen Raum, steht
     da, dass der Heizplan noch gesendet werden muss;
   - unter Licht: Lampen, Schalter, Bewegungsmelder und „Licht bei Bewegung“.
@@ -1243,14 +1245,26 @@ Heizungen werden dafür nicht öfter gefragt.
 - **Ein Raum** zeigt die Temperatur seiner Fühler, wenn sie gemessen haben, sonst die seiner Heizungen; „geheizt“
   ist die Zeit, in der mindestens eine seiner Heizungen geheizt hat. Zieht eine Heizung um, nimmt sie ihren Verlauf
   mit.
+- **Eigener Verlauf je Heizung und Thermostat** (ab 0.5.13, nur in der Einrichtung): über „Verlauf ›“ in der Karte
+  des Geräts oder einen Tipp auf seinen Namen in der Geräteliste des Raums. Er zeigt die Temperatur, die das Gerät
+  selbst misst („am Thermostat“, „an der Heizung“), daneben grün die Fühler seines Raums („Raumfühler“) zum Vergleich,
+  das Eingestellte, die Heizzeit und beim Thermostat das Ventil. Dazu kommen die **Schritte**: was die App am Gerät
+  eingestellt hat (Temperatur, Modus, Heizplan, Uhr, Regelung, jede neue Ventilstellung von „Gleichmäßig“ mit ihrem
+  Grund, Einstellungen nach einem Update), was das Gerät selbst gemeldet hat (etwa „Soll 17,0 °C → 21,0 °C“ durch
+  seinen Heizplan, „Modus Manuell → Automatik“, „Fenster zu → offen“, „Antwortet wieder“) und was nicht geklappt hat
+  (rot: „Antwortet nicht“, ein Befehl, der nicht ankam). Sie stehen als Liste unter der Kurve, als kleine Striche
+  über den Heiz-Balken, beim Tipp auf die Kurve und als Spalte in „Stunde für Stunde“. Gespeichert werden sie in
+  `history/schritte-JJJJ-MM.tsv` (Zeit, Gerät, Art, Text, durch Tabulatoren getrennt), mit den Werten alle 15 Minuten
+  und erst, wenn die Uhrzeit stimmt; eine Zeile, die ein Stromausfall abschneidet, wird übersprungen. Schritte gibt es
+  erst ab dem Update auf 0.5.13 – davor steht nur das Protokoll. Die Ansicht der Bewohner bleibt, wie sie war.
 - **Datenschutz:** Der Verlauf zeigt, wann jemand zu Hause ist. Er bleibt auf dem Pi und kommt nicht in „Protokoll
   speichern“.
 - **Noch nicht da** (geplant für 0.4.15): Woche und Monat als Balken, der Vergleich mit Vorwoche und Vormonat, „Als
   Tabelle speichern“ und das Aufräumen (5-Minuten-Werte 13 Monate, Tagessummen unbegrenzt). Bis dahin bleiben alle
   Dateien liegen.
 - **Schnittstelle:** `GET /api/rooms/<id>/history/JJJJ-MM-TT` und `GET /api/heaters/<id>/history/JJJJ-MM-TT` (ohne
-  PIN, wie die Startseite), `PUT /api/costs` (Einrichtung); in `GET /api/state` stehen `costs`, `history` und je Raum
-  und Heizung `today`.
+  PIN, wie die Startseite; bei einer Heizung ab 0.5.13 dazu `room`, `device`, `steps` und je fünf Minuten `fuehler`),
+  `PUT /api/costs` (Einrichtung); in `GET /api/state` stehen `costs`, `history` und je Raum und Heizung `today`.
 
 ## Protokoll: wenn etwas schiefgeht
 
@@ -1368,7 +1382,9 @@ prüfen `tests/test_install.py`, `tests/test_update.py` und `tests/test_freigebe
 „GitHub“ – auch fremde Schlüssel, nachträglich geänderte Freigaben, andere Dateien, ältere Versionen und einen
 Schlüssel auf einem USB-Stick. Einen echten Sicherheitsschlüssel ersetzen sie nicht: dass er berührt und seine PIN
 eingegeben wurde, prüfen sie nur mit nachgebauten Unterschriften. Verlauf und Kosten laufen mit
-erfundenen Uhrzeiten und Werten (`tests/test_history.py`), auch über Monatswechsel und Sommer-/Winterzeit. Die
+erfundenen Uhrzeiten und Werten (`tests/test_history.py`), auch über Monatswechsel und Sommer-/Winterzeit; ab 0.5.13
+dazu die Schritte: Datei, Lesen nach einem Neustart, eine abgeschnittene Zeile, eine Speicherkarte, die gerade nicht
+schreibt, und die Schritte, die die App an nachgebauten Heizungen und Thermostaten aufschreibt. Die
 Steckdosen spielt `tests/fake_mqtt.py` wie eine SONOFF S60ZBTPF (`tests/test_plug.py`), die WLAN-Steckdosen
 `tests/fake_shelly.py` wie eine Shelly Plug M Gen3 – auch eine mit Passwort und eine Steckdosenleiste
 (`tests/test_wifi_plug.py`); wie oft und wie genau die echten melden, prüfen die Tests nicht. Den Strom in

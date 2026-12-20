@@ -153,6 +153,11 @@ def _since(start: float | None) -> str:
     return f"{hours} Std. {minutes} Min." if hours else f"{minutes} Min."
 
 
+def _first_up(text: str) -> str:
+    """A step starts with a capital letter: "regelt jetzt sanft" -> "Regelt jetzt sanft"."""
+    return text[:1].upper() + text[1:]
+
+
 class ActionError(Exception):
     def __init__(self, message: str, status: int = 400, fix: str | None = None):
         super().__init__(message)
@@ -632,6 +637,7 @@ class Service:
                               "diesen Raum legen.", 409)
         e.device.memo.put(room=True if room else None)
         log.info("Thermostat %s regelt %s", self._who(e), "nach dem Raumfühler" if room else "nach dem eigenen Fühler")
+        self._step(e, "app", "Regelt nach dem Raumfühler" if room else "Regelt nach dem eigenen Fühler")
         return {"message": f"{self._name(e)} regelt gleich nach " + ("dem Raumfühler." if room else
                                                                      "seinem eigenen Fühler.")}
 
@@ -645,6 +651,7 @@ class Service:
         except (DeviceError, coap.CoapError) as exc:
             raise ActionError(f"Nicht übernommen: {exc}", 502) from None
         log.info("Thermostat %s: Ventil einmessen gestartet", self._who(e))
+        self._step(e, "app", "Ventil einmessen gestartet")
         return {"message": f"{self._name(e)} misst sein Ventil ein – das dauert ein paar Minuten, es brummt dabei."}
 
     def _room_sensor_temp(self, heater_id: str) -> float | None:
@@ -685,9 +692,13 @@ class Service:
                 reason = str(exc) if isinstance(exc, (DeviceError, coap.CoapError)) else f"{type(exc).__name__}: {exc}"
                 log.warning("Thermostat %s: %s – nicht übernommen (%s), nächster Versuch in %d Minuten", self._who(e),
                             job.what, reason, w600.RETRY_AFTER // 60)
+                self._step(e, "fehler", f"{_first_up(job.what)} – nicht übernommen ({reason}), nächster Versuch in "
+                                        f"{w600.RETRY_AFTER // 60} Minuten")
             return
         e.device.failed = False
         (log.debug if job.quiet else log.info)("Thermostat %s: %s", self._who(e), said or job.what)
+        if not job.quiet:
+            self._step(e, "app", _first_up(said or job.what))
         self.refresh(e)
 
     def set_regulation(self, heater_id: str, body) -> dict:
@@ -727,6 +738,7 @@ class Service:
         words = (f"regelt jetzt in {trv.stufen_text(r['heat'], r['idle'], r['spielraum'])}" if r["mode"] == "stufen"
                  else REGULATION_WORDS.get(r["mode"], "hat die neue Regelung bekommen"))
         log.info("Thermostat %s %s", self._who(e), words)
+        self._step(e, "app", _first_up(words))
         self.refresh(e, full=True)
         return {"message": f"{self._name(e)} {words}."}
 
@@ -754,8 +766,10 @@ class Service:
         s.changed = False
         with self._steady_lock:
             self._steady[e.id] = s
+        why = f" – {said}" if said else f" (Öffnung für {_deg10(s.setpoint)}: {s.p()} %)"
         log.info("Thermostat %s regelt jetzt gleichmäßig: Ventil %d %%, in den Pausen %d %%%s", self._who(e), heat, idle,
-                 f" – {said}" if said else f" (Öffnung für {_deg10(s.setpoint)}: {s.p()} %)")
+                 why)
+        self._step(e, "app", f"Regelt jetzt gleichmäßig: Ventil {heat} %, in den Pausen {idle} %{why}")
         self.refresh(e, full=True)
         words = (f"heizt erst auf (ganz auf) und hält das Ventil dann bei etwa {s.p()} %" if s.phase == "auf"
                  else f"hält das Ventil bei etwa {s.p()} %")
@@ -808,6 +822,7 @@ class Service:
             if have["smart"] == "ON":   # „sanft“ came from elsewhere (the page of Zigbee2MQTT): the app leaves it so
                 self._steady_switch(e, False)
                 log.info("Thermostat %s regelt sanft – „Gleichmäßig“ ist damit aus", self._who(e))
+                self._step(e, "meldet", "Regelt sanft – „Gleichmäßig“ ist damit aus")
                 continue
             v, mode = e.values, e.values.get("operating_mode")
             said = s.look(now, v.get("room_temp"), v.get("setpoint"), v.get("heater_state") == 1,
@@ -842,6 +857,7 @@ class Service:
                 s.failed, said, s.said = False, s.said, None
                 log.info("Thermostat %s gleichmäßig: Ventil %d %%, in den Pausen %d %%%s", self._who(e), heat, idle,
                          f" – {said}" if said else "")
+                self._step(e, "app", f"Ventil {heat} %, in den Pausen {idle} %" + (f" – {said}" if said else ""))
         except Exception as exc:   # not confirmed (or something unexpected): again in 5 minutes
             s.retry = time.time() + STEADY_RETRY
             if not s.failed:
@@ -849,6 +865,8 @@ class Service:
                 reason = str(exc) if isinstance(exc, (DeviceError, coap.CoapError)) else f"{type(exc).__name__}: {exc}"
                 log.warning("Thermostat %s gleichmäßig: Ventil %d %%, in den Pausen %d %% nicht übernommen (%s) – "
                             "nächster Versuch in %d Minuten", self._who(e), heat, idle, reason, STEADY_RETRY // 60)
+                self._step(e, "fehler", f"Ventil {heat} %, in den Pausen {idle} % nicht übernommen ({reason}) – "
+                                        f"nächster Versuch in {STEADY_RETRY // 60} Minuten")
         finally:
             s.busy = False   # after the log line: whoever waits for the write sees it said
 
@@ -901,6 +919,8 @@ class Service:
             e.device.forget_settings()
         log.info("Thermostat %s: neue Firmware wird eingespielt (Firmware bisher %s, Batterie %d %%)", self._who(e),
                  e.values.get("active_fw_ver") or "?", info["battery"])
+        self._step(e, "app", f"Neue Firmware wird eingespielt (bisher {e.values.get('active_fw_ver') or '?'}, "
+                             f"Batterie {info['battery']} %)")
         if kept:
             log.info("Thermostat %s: gemerkt für nach dem Update: %s", self._who(e), self._describe(e, kept))
         return {"message": "Das Einspielen hat begonnen. Es dauert 10 bis 100 Minuten – das Thermostat heizt dabei "
@@ -932,6 +952,7 @@ class Service:
                     self._restore.pop(e.id, None)
                 if job["done"]:
                     log.warning("Thermostat %s: %s", self._who(e), RESTORE_FAILED)
+                    self._step(e, "fehler", RESTORE_FAILED)
                 continue
             with self._restore_lock:
                 job["done"] = job["done"] or now
@@ -957,6 +978,8 @@ class Service:
                 e.device.forget_settings()
                 log.warning("Thermostat %s: Einstellungen nach dem Update nicht zurückgestellt (%s) – bitte Regelung, "
                             "Aus/Automatik/Ein und Heizplan prüfen", self._who(e), reason)
+                self._step(e, "fehler", f"Einstellungen nach dem Update nicht zurückgestellt ({reason}) – bitte "
+                                        "Regelung, Aus/Automatik/Ein und Heizplan prüfen")
             else:
                 log.info("Thermostat %s: Zurückstellen nach dem Update hat nicht geklappt (%s) – nächster Versuch in "
                          "%d Minuten", self._who(e), reason, RESTORE_RETRY // 60)
@@ -967,6 +990,7 @@ class Service:
         log.info("Thermostat %s nach dem Update zurückgestellt: %s – %s", self._who(e), text,
                  f"es meldete vorher: {self._describe(e, differed, 'einen anderen Heizplan')}" if differed
                  else "es meldete nichts Abweichendes")
+        self._step(e, "app", f"Nach dem Update zurückgestellt: {text}")
         self.refresh(e, full=True)
 
     @staticmethod
@@ -1010,12 +1034,14 @@ class Service:
                 if e.reported is not False:
                     e.reported = False
                     log.warning("Heizung %s antwortet nicht: %s", self._who(e), exc)
+                    self._step(e, "fehler", f"Antwortet nicht: {exc}")
                 log.debug("Heizung %s: keine Antwort (%.1f s)", self._who(e), time.monotonic() - started)
             except (DeviceError, ValueError, KeyError, TypeError) as exc:
                 e.online, e.error = True, f"unerwartete Antwort: {exc}"
                 if e.error != e.reported_error:
                     e.reported_error = e.error
                     log.warning("Heizung %s: %s", self._who(e), e.error)
+                    self._step(e, "fehler", _first_up(e.error))
             else:
                 offline_since = e.offline_since
                 e.values.update(vals)
@@ -1052,8 +1078,10 @@ class Service:
                      v.get("active_fw_ver") or "?", v.get("idu") or "?", "" if e.device.writable else " · ohne Token")
         elif e.reported is False:
             log.info("Heizung %s antwortet wieder (nach %s)", self._who(e), _since(offline_since))
+            self._step(e, "meldet", f"Antwortet wieder (nach {_since(offline_since)})")
         if e.reported_error:
             log.info("Heizung %s antwortet wieder normal", self._who(e))
+            self._step(e, "meldet", "Antwortet wieder normal")
         e.reported, e.reported_error = True, None
         if before.get("operating_mode") is not None:   # not the first reading: compare
             changes = []
@@ -1069,6 +1097,7 @@ class Service:
                     changes.append(f"{label} {show(before[name])} → {show(vals[name])}")
             if changes:
                 log.info("Heizung %s: %s", self._who(e), " · ".join(changes))
+                self._step(e, "meldet", " · ".join(changes))
         if log.isEnabledFor(logging.DEBUG):
             log.debug("Heizung %s: %s, Soll %s, %s%s%s, %d Werte in %.2f s", self._who(e), _deg10(v.get("room_temp")),
                       _deg10(v.get("setpoint")), MODE_WORDS.get(v.get("operating_mode"), "?"),
@@ -1098,7 +1127,8 @@ class Service:
 
     # ------------------------------------------------------------------ helpers
     def _run_parallel(self, entries: list[HeaterState], action: Callable[[HeaterState], str],
-                      what: str = "Befehl") -> list[dict]:
+                      what: str = "Befehl", step: Callable[[str], str] | None = None) -> list[dict]:
+        """action on every heater at once; step makes the step of the heater's own Verlauf from the message."""
         def one(e: HeaterState) -> dict:
             started = time.monotonic()
             try:
@@ -1107,11 +1137,19 @@ class Service:
                 message, ok = str(exc), False
             if ok:
                 log.info("Heizung %s: %s (%.1f s)", self._who(e), message, time.monotonic() - started)
+                self._step(e, "app", step(message) if step else message)
             else:
                 log.warning("Heizung %s: %s hat nicht geklappt – %s", self._who(e), what, message)
-            self.refresh(e, full=True)
+                self._step(e, "fehler", f"{what} hat nicht geklappt – {message}")
+            self.refresh(e, full=True)   # after the step: what it reports now comes after it
             return {"heater": e.id, "name": self._name(e), "ok": ok, "message": message}
         return list(self._pool.map(one, entries))
+
+    def _step(self, e: HeaterState, kind: str, text: str) -> None:
+        """A step for the heater's own Verlauf (heizapp.history, Schritte): what the app did there („app“), what changed
+        at it („meldet“), what did not work („fehler“) – the log says it as well. Only with a clock that is right."""
+        if self.clock_trusted():
+            self.history.note(time.time(), e.id, kind, text)
 
     def _name(self, e: HeaterState) -> str:
         return self.store.data["heaters"].get(e.id, {}).get("name") or self._device_name(e)
@@ -1187,7 +1225,13 @@ class Service:
             else:
                 self._heater_meta_set(e, "before_off", None)
             return MODE_LABELS[mode]
-        return {"results": self._run_parallel(self._targets(kind, ident), apply, f"Modus „{MODE_LABELS[mode]}“")}
+
+        def step(message: str) -> str:   # the step in the heater's own Verlauf
+            if mode == "boost":
+                return f"Boost für {int(minutes or 30)} Min."
+            return message if mode in ("on", "boost_off") else f"Auf „{message}“ gestellt"
+        return {"results": self._run_parallel(self._targets(kind, ident), apply, f"Modus „{MODE_LABELS[mode]}“",
+                                              step)}
 
     def _mode_before_off(self, e: HeaterState) -> dict | None:
         """What "on" should restore later; None if the heater is already off (manual at frost level)."""
@@ -1269,7 +1313,8 @@ class Service:
                 raise ActionError(f"Der Heizplan „{plan['name']}“ passt nicht auf „{self._name(e)}“: "
                                   + "; ".join(problems) + ". Bitte Zeitfenster zusammenlegen – nichts wurde gesendet.")
         log.info("Heizplan „%s“ an %s senden: %s", plan["name"], room["name"], ", ".join(self._name(e) for e in targets))
-        results = self._run_parallel(targets, write, f"Heizplan „{plan['name']}“ übertragen")
+        results = self._run_parallel(targets, write, f"Heizplan „{plan['name']}“ übertragen",
+                                     lambda message: f"Heizplan „{plan['name']}“ {message}")
         if any(r["ok"] for r in results):
             with self.store.edit() as d:
                 d["rooms"][room_id]["sent"] = {
@@ -4443,12 +4488,16 @@ class Service:
                 "detectors": [x["id"] for x in mine]}
 
     def history_view(self, kind: str, ident: str, day_text: str) -> dict:
-        """Verlauf of a room (or of a heater without one) on one day: the points of the chart and what it cost."""
+        """Verlauf of a room – or the own one of a heater or thermostat – on one day: the points of the chart and what
+        it cost. A heater's own Verlauf has its own temperature, beside it what the sensors of its room measured
+        („fuehler“), and its steps (heizapp.history: Schritte)."""
         try:
             day = date.fromisoformat(day_text)
         except ValueError:
             raise ActionError("Unbekanntes Datum") from None
         data = self.store.snapshot()
+        compare, more = [], {}
+        today = self.now().date()
         if kind == "room":
             room = data["rooms"].get(ident)
             if room is None:
@@ -4458,12 +4507,18 @@ class Service:
             sensors = [sid for sid, meta in data["sensors"].items() if meta.get("room") == ident]
         else:
             e = self._entry(ident)
-            name, heaters, sensors = data["heaters"].get(e.id, {}).get("name") or self._device_name(e), [e.id], []
-        today = self.now().date()
-        rows = self.history.day_rows(day, set(heaters + sensors)) if day <= today else {}
-        points = history.series(rows, heaters, sensors)
+            meta = data["heaters"].get(e.id, {})
+            name, heaters, sensors = meta.get("name") or self._device_name(e), [e.id], []
+            room = data["rooms"].get(meta.get("room") or "")
+            if room is not None:
+                compare = [sid for sid, s in data["sensors"].items() if s.get("room") == meta["room"]]
+            more = {"room": room["name"] if room else None, "device": "thermostat" if e.zigbee else "heizung",
+                    "steps": self.history.steps(day, e.id) if day <= today else []}
+        rows = self.history.day_rows(day, set(heaters + sensors + compare)) if day <= today else {}
+        points = history.series(rows, heaters, sensors, compare)
         costs = self._costs(data)
-        return {"kind": kind, "id": ident, "name": name, "day": day.isoformat(), "label": self.history.label(day, today),
+        return {**more, "kind": kind, "id": ident, "name": name, "day": day.isoformat(),
+                "label": self.history.label(day, today),
                 "tz": getattr(self.tz, "key", None),   # the page shows the times in it (None: the browser's own)
                 "start": self.history.moment(day), "end": self.history.moment(day, 24),
                 "now": time.time() if day == today else None, "slot": history.SLOT,

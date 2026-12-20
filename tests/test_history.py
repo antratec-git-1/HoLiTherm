@@ -192,6 +192,66 @@ class RecordingTest(unittest.TestCase):
         self.assertEqual(sorted(self.h.day_rows(date(2026, 12, 1))["h1"]), [night, night + 300])
         self.assertEqual(history.History(self.folder, BERLIN).first_day(), date(2026, 11, 30))
 
+    def steps_file(self, month="2026-11"):
+        return Path(self.folder, f"schritte-{month}.tsv").read_text(encoding="utf-8").splitlines()
+
+    def test_steps_of_a_device_go_into_the_file_with_the_entries(self):   # ab 0.5.13: its own Verlauf
+        self.h.note(self.t0 + 5, "h1", "app", "Ventil 20 %, in den Pausen 15 % – 1 °C zu warm")
+        self.h.note(self.t0 + 5, "h1", "meldet", "Soll 17,0 °C → 24,0 °C")   # the same second: stays second
+        self.h.note(self.t0 + 6, "h2", "fehler", "Antwortet nicht:\tkeine\nAntwort")   # one line, no tab
+        self.h.note(self.t0 + 7, "h1", "quatsch", "unbekannte Art")
+        self.h.note(self.t0 + 8, "h1", "app", "  ")
+        first = [{"t": self.t0 + 5, "art": "app", "text": "Ventil 20 %, in den Pausen 15 % – 1 °C zu warm"},
+                 {"t": self.t0 + 5, "art": "meldet", "text": "Soll 17,0 °C → 24,0 °C"}]
+        self.assertEqual(self.h.steps(self.day, "h1"), first)   # before the write: from memory
+        self.assertFalse(os.path.exists(self.folder))
+        self.polls(self.t0, 300)
+        self.mono[0] = history.FLUSH_EVERY
+        self.h.sample(self.t0 + 300, [heater()], [])
+        self.assertEqual(self.steps_file(), ["t\tid\tart\ttext",
+                                             f"{self.t0 + 5}\th1\tapp\tVentil 20 %, in den Pausen 15 % – 1 °C zu warm",
+                                             f"{self.t0 + 5}\th1\tmeldet\tSoll 17,0 °C → 24,0 °C",
+                                             f"{self.t0 + 6}\th2\tfehler\tAntwortet nicht: keine Antwort"])
+        self.assertEqual(len(self.lines()), 2)   # the entries as before, in their own file
+        again = history.History(self.folder, BERLIN)
+        self.assertEqual(again.steps(self.day, "h1"), first)
+        self.assertEqual([s["text"] for s in again.steps(self.day, "h2")], ["Antwortet nicht: keine Antwort"])
+        self.assertEqual(again.steps(self.day + timedelta(days=1), "h1"), [])
+        self.h.note(self.t0 + 400, "h1", "app", "Auf „Automatik (Heizplan)“ gestellt")   # one more, not written yet
+        self.assertEqual([s["t"] for s in self.h.steps(self.day, "h1")], [self.t0 + 5, self.t0 + 5, self.t0 + 400])
+        self.h.flush()
+        self.assertEqual(len(self.steps_file()), 5)   # added, the header once
+
+    def test_a_step_cut_off_by_a_power_cut_spoils_only_itself_and_the_next(self):
+        os.makedirs(self.folder)
+        Path(self.folder, "schritte-2026-11.tsv").write_text(
+            f"t\tid\tart\ttext\n{self.t0}\th1\tapp\tVentil 25 %\n{self.t0 + 60}\th1\tapp\tVentil 2"
+            f"{self.t0 + 70}\th1\tapp\tVentil 20 %\n{self.t0 + 80}\th1\tmeldet\tSoll 21,0 °C → 22,0 °C\n", encoding="utf-8")
+        self.assertEqual([s["t"] for s in history.History(self.folder, BERLIN).steps(self.day, "h1")],
+                         [self.t0, self.t0 + 80])
+
+    def test_steps_wait_while_the_card_cannot_be_written(self):
+        Path(self.folder).write_text("kein Ordner")
+        self.h.note(self.t0, "h1", "app", "Solltemperatur 22 °C")
+        with self.assertLogs("heizapp.history", "WARNING") as logged:
+            self.h.flush()
+            self.h.flush()
+        self.assertEqual(len(logged.records), 1)
+        os.remove(self.folder)
+        self.h.flush()
+        self.assertEqual(self.steps_file()[1:], [f"{self.t0}\th1\tapp\tSolltemperatur 22 °C"])
+        self.assertEqual(self.h.steps(self.day, "h1"), [{"t": self.t0, "art": "app", "text": "Solltemperatur 22 °C"}])
+
+    def test_steps_follow_the_local_clock(self):
+        night = int(self.h.moment(date(2026, 12, 1)))   # midnight into December
+        self.h.note(night - 10, "h1", "app", "vorher")
+        self.h.note(night + 10, "h1", "app", "nachher")
+        self.h.flush()
+        self.assertEqual(sorted(os.listdir(self.folder)), ["schritte-2026-11.tsv", "schritte-2026-12.tsv"])
+        self.assertEqual([s["text"] for s in self.h.steps(date(2026, 11, 30), "h1")], ["vorher"])
+        self.assertEqual([s["text"] for s in self.h.steps(date(2026, 12, 1), "h1")], ["nachher"])
+        self.assertIsNone(history.History(self.folder, BERLIN).first_day())   # steps are no entries of the Verlauf
+
     def test_day_names(self):
         today = date(2026, 11, 25)
         self.assertEqual(history.History.label(today, today), "Heute")
@@ -224,6 +284,16 @@ class ReckoningTest(unittest.TestCase):
                 "y": {t: row(t, "y", 205, 215, 300, 0, 300, ventil=40)}}
         self.assertEqual(history.series(rows, ["a", "z", "y"], [])[0]["ventil"], 40)
         self.assertIsNone(history.series(rows, ["a"], [])[0]["ventil"])
+
+    def test_a_heater_beside_its_room_sensors(self):   # its own Verlauf (ab 0.5.13)
+        t = self.T
+        rows = {"z": {t: row(t, "z", 250, 240, 300, 0, 300, ventil=5)},
+                "s": {t: row(t, "s", 226), t + 300: row(t + 300, "s", 224)},   # the thermostat said nothing then
+                "p": {t: row(t, "p", 228)}}
+        points = history.series(rows, ["z"], [], ["s", "p"])
+        self.assertEqual((points[0]["ist"], points[0]["fuehler"], points[0]["da"], points[0]["ventil"]), (25.0, 22.7, 300, 5))
+        self.assertEqual((points[1]["ist"], points[1]["fuehler"], points[1]["da"], points[1]["heizt"]), (None, 22.4, None, 0))
+        self.assertNotIn("fuehler", history.series(rows, ["z"], [])[0])   # a room: none
 
     def test_energy_only_with_a_power_costs_only_with_a_price(self):
         rows = {"a": {self.T + 300 * k: row(self.T + 300 * k, "a", 200, 210, 300, 0, 300) for k in range(12)},
@@ -336,6 +406,36 @@ class ServiceTest(unittest.TestCase):
         self.call("GET", "/api/rooms/nirgends/history/2026-11-01", expect=404)
         self.call("GET", "/api/heaters/nirgends/history/2026-11-01", expect=404)
 
+    def test_the_own_verlauf_of_a_heater_beside_its_room_sensor_with_its_steps(self):   # ab 0.5.13
+        with self.service.store.edit() as d:
+            d["sensors"]["s1"] = {"name": "Fühler", "room": self.room}
+        for k in range(0, 1200, 10):
+            self.service._sensor_live["s1"] = {"at": f"t{k // 60}", "temp": 21.4, "humidity": 50.0}
+            self.service._record(now=self.start + k)
+        door = next(e for e in self.service.entries if e.id == "92220002")
+        self.call("POST", "/api/heaters/92220002/setpoint", {"temp": 22})
+        self.b.values["setpoint"] = 235   # a hand at the heater
+        self.service.refresh(door, full=True)
+        self.b.close()                    # and then it does not answer
+        self.service.refresh(door, full=True)
+        view = self.call("GET", f"/api/heaters/92220002/history/{self.today.isoformat()}")
+        self.assertEqual((view["kind"], view["room"], view["device"]), ("heater", "Wohnzimmer", "heizung"))
+        self.assertEqual({p["fuehler"] for p in view["points"]}, {21.4})
+        self.assertEqual({p["ist"] for p in view["points"]}, {19.8})   # its own temperature, not the room's
+        steps = [(s["art"], s["text"]) for s in view["steps"]]
+        self.assertEqual(steps[:3], [("app", "Solltemperatur 22 °C"), ("meldet", "Soll 20,0 °C → 22,0 °C"),
+                                     ("meldet", "Soll 22,0 °C → 23,5 °C")])
+        self.assertEqual(steps[3][0], "fehler")
+        self.assertTrue(steps[3][1].startswith("Antwortet nicht: "), steps[3])
+        self.assertEqual(len(steps), 4)
+        self.assertEqual(self.call("GET", f"/api/heaters/91110001/history/{self.today.isoformat()}")["steps"], [])
+        room = self.call("GET", f"/api/rooms/{self.room}/history/{self.today.isoformat()}")
+        self.assertNotIn("steps", room)
+        self.assertNotIn("fuehler", room["points"][0])
+        self.assertEqual(room["points"][0]["ist"], 21.4)   # the room shows its sensor, as before
+        past = self.call("GET", f"/api/heaters/92220002/history/{(self.today - timedelta(days=2)).isoformat()}")
+        self.assertEqual((past["points"], past["steps"]), ([], []))
+
     def test_stop_keeps_what_was_recorded(self):
         self.record()
         self.service.stop()
@@ -351,9 +451,11 @@ class ServiceTest(unittest.TestCase):
             self.service._clock_trusted = False
             self.service._record(now=self.start + 100)
             self.service._record(now=self.start + 110)
+            self.service._step(self.service.entries[0], "app", "Solltemperatur 22 °C")   # its time could be wrong
         finally:
             service_module.host_clock_synced = original
         self.assertEqual(self.service.history.day_rows(self.today), {})
+        self.assertEqual(self.service.history.steps(self.today, self.service.entries[0].id), [])
         state = self.call("GET", "/api/state")
         self.assertFalse(state["history"]["recording"])
         self.assertIsNone(state["rooms"][0]["today"])   # no „Heute noch nicht geheizt“: nothing is known

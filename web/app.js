@@ -1388,6 +1388,14 @@ function closeHistory() {
   renderHistory();
 }
 
+function openDeviceHistory(id) {   // the own Verlauf of a heater or thermostat: what it measured, its valve, its steps
+  if (!state || !id) return;
+  hist = { kind: "heater", id, from: "setup", day: state.now.slice(0, 10), data: null, error: "", loading: true, table: false };
+  histHover = null;
+  renderHistory();
+  loadHistory();
+}
+
 function openPlugEnergy(id) {   // „Strom“ of a plug: what flowed through it in every quarter hour, day by day
   if (!state) return;
   hist = { kind: "plug", id, from: "setup", day: state.now.slice(0, 10), data: null, error: "", loading: true, table: false,
@@ -1433,7 +1441,8 @@ function renderHistory() {
   const first = plug ? h.first : state.history && state.history.first_day;
   const prev = run ? d && d.prev : first && h.day > first ? addDays(h.day, -1) : null;
   const next = run ? d && d.next : h.day < today ? addDays(h.day, 1) : null;   // a run: the one before and after
-  const g = plug || run ? (state.plugs || []).find(x => x.id === h.id) : groups().find(x => x.kind === h.kind && x.id === h.id);
+  const g = plug || run ? (state.plugs || []).find(x => x.id === h.id) : groups().find(x => x.kind === h.kind && x.id === h.id)
+    || (h.kind === "heater" ? state.heaters.find(x => x.id === h.id) : null);   // a heater in a room: its own Verlauf
   const name = d ? d.name : g ? g.name : "";
   const step = (to, label, sym) => `<button class="day-step" data-action="hist-day" data-day="${to || ""}" ${
     to && !h.loading ? "" : "disabled"} aria-label="${label}">${sym}</button>`;
@@ -1532,17 +1541,38 @@ function showRunHover() {   // a line through the minute at histHover and the po
   tip.style.left = `${Math.round(x + 14 + w <= g.W ? x + 14 : Math.max(0, x - 14 - w))}px`;
 }
 
+function ownLabel(d) {   // the temperature line: the room's – or in a heater's own Verlauf what it measured itself
+  return d.kind === "heater" && d.room ? (d.device === "thermostat" ? "am Thermostat" : "an der Heizung") : "im Raum";
+}
+
+const STEP_WHO = { app: "App", fehler: "Problem" };   // „meldet“: the device itself
+
+function stepWho(s, d) { return STEP_WHO[s.art] || (d.device === "thermostat" ? "Thermostat" : "Heizung"); }
+
+function stepsHTML(d) {   // a heater's own Verlauf: what the app did there, what it reported, what did not work
+  const list = d.steps || [], it = d.device === "thermostat";
+  return `<section class="hist-steps" aria-labelledby="hist-steps-title">
+    <h3 id="hist-steps-title">Schritte${list.length ? ` <span class="count">${list.length}</span>` : ""}</h3>
+    <p class="hist-notes">Was die App ${it ? "am Thermostat" : "an der Heizung"} eingestellt hat, was ${it ? "es" : "sie"}
+      selbst gemeldet hat – auch durch ${it ? "seinen" : "ihren"} Heizplan oder eine Hand am Gerät – und was nicht geklappt hat.</p>
+    ${list.length ? `<ol>${list.map(s => `<li class="${esc(s.art)}"><time>${esc(histClock(s.t, d))}</time><span
+      class="who">${esc(stepWho(s, d))}</span><span class="what">${esc(s.text)}</span></li>`).join("")}</ol>`
+      : `<p class="hist-empty">${d.now ? "Heute noch keine." : "An diesem Tag keine."} Die App schreibt sie seit Version 0.5.13 mit.</p>`}
+  </section>`;
+}
+
 function historyBodyHTML(d, from) {
-  const costs = costsShown(from), setup = from === "setup", m = histModel(d);
+  const costs = costsShown(from), setup = from === "setup", m = histModel(d), own = d.kind === "heater";
   const win = d.points.reduce((a, p) => a + (p.fenster || 0), 0);
   const stats = [["Geheizt", durText(d.heat_s)]];
   if (costs && d.kwh != null) stats.push(["Strom", "etwa " + kwhText(d.kwh)]);
   if (costs && d.eur != null) stats.push(["Kosten", "etwa " + euroText(d.eur)]);
   if (win >= 60) stats.push(["Fenster offen", durText(win)]);
-  const legend = [["ist", "im Raum"], ["soll", "eingestellt"], ["heat", "heizt"]]
-    .concat(m.hasWin ? [["win", "Fenster offen"]] : [], m.hasValve ? [["valve", "Ventil offen"]] : [],
-      m.gaps.length ? [["gap", "keine Werte"]] : []);
-  const devices = d.devices.length > 1 || setup ? `<ul class="hist-devices">${d.devices.map(x => `<li>${
+  if (own && setup && d.steps) stats.push(["Schritte", String(d.steps.length)]);
+  const legend = [["ist", ownLabel(d)]].concat(m.hasRoom ? [["fuehler", "Raumfühler"]] : [],
+    [["soll", "eingestellt"], ["heat", "heizt"]], m.hasWin ? [["win", "Fenster offen"]] : [],
+    m.hasValve ? [["valve", "Ventil offen"]] : [], m.hasSteps ? [["schritt", "Schritt"]] : [], m.gaps.length ? [["gap", "keine Werte"]] : []);
+  const devices = !own && (d.devices.length > 1 || setup) ? `<ul class="hist-devices">${d.devices.map(x => `<li>${
     deviceIcon({ kind: x.kind, online: true })}<span>${esc(x.name)}</span><span class="dval">${esc(durText(x.heat_s))}${
     costs && x.kwh != null ? ` · etwa ${esc(kwhText(x.kwh))}` : ""}${
     setup && x.kind !== "zigbee" && !x.power_w ? " · Leistung fehlt" : ""}</span></li>`).join("")}</ul>` : "";
@@ -1559,10 +1589,13 @@ function historyBodyHTML(d, from) {
   if (costs && d.devices.some(x => x.kind === "zigbee")) notes.push("Thermostate zählen nur die Heizdauer, die Wärme kommt vom Heizkessel.");
   if (m.hasValve) notes.push("Ventil: so weit war es im Schnitt offen – nach den Werten, die das Thermostat bekommen hat. " +
     "Es meldet das nicht selbst.");
-  return `<dl class="hist-stats">${stats.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>
+  if (m.hasRoom) notes.push(`Raumfühler: was die Fühler im Raum „${d.room}“ gemessen haben – zum Vergleich.`);
+  return `${own && d.room ? `<p class="hist-where">im Raum „${esc(d.room)}“</p>` : ""}
+    <dl class="hist-stats">${stats.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>
     <div class="hist-chart" id="hist-chart"></div>
     <ul class="hist-legend">${legend.map(([k, label]) => `<li><span class="key ${k}" aria-hidden="true"></span>${label}</li>`).join("")}</ul>
     ${devices}
+    ${own && setup ? stepsHTML(d) : ""}
     ${notes.length ? `<ul class="hist-notes">${notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
     ${hourTableHTML(d)}`;
 }
@@ -1717,7 +1750,14 @@ function histModel(d) {  // the day in five-minute steps: points by time, the st
   }
   if (d.now != null && gaps.length && gaps[gaps.length - 1][1] === until && !byT.has(until - d.slot))
     gaps[gaps.length - 1][1] = Math.min(until, Math.max(gaps[gaps.length - 1][0], d.now));   // not past „jetzt“
-  return { byT, gaps, until, hasWin: d.points.some(p => p.fenster > 0), hasValve: d.points.some(p => p.ventil != null) };
+  const steps = hist && hist.from === "setup" && d.kind === "heater" ? d.steps || [] : [];   // in the setup only
+  return { byT, gaps, until, hasWin: d.points.some(p => p.fenster > 0), hasValve: d.points.some(p => p.ventil != null),
+           hasRoom: d.points.some(p => p.fuehler != null), steps, hasSteps: steps.length > 0 };
+}
+
+function lonePoints(points, byT, slot, key) {  // values with none beside them: a line would not show them – a dot does
+  const has = q => !!q && q[key] != null;
+  return points.filter(p => has(p) && !has(byT.get(p.t - slot)) && !has(byT.get(p.t + slot)));
 }
 
 function runs(points, slot, test) {  // neighbouring five minutes that pass test(), as lists
@@ -1742,8 +1782,10 @@ function drawHistoryChart() {
   const axisY = valveBase + 20, H = axisY + 6;
   const x0 = left, x1 = W - right, span = d.end - d.start;
   const X = t => x0 + (t - d.start) / span * (x1 - x0);
-  // temperature scale around what the room measured; a setpoint far below (switched off) sits on the bottom edge
-  const ist = d.points.map(p => p.ist).filter(v => v != null), soll = d.points.map(p => p.soll).filter(v => v != null);
+  // temperature scale around what the room measured (and its sensors beside a heater's own); a setpoint far below
+  // (switched off) sits on the bottom edge
+  const ist = d.points.flatMap(p => [p.ist, p.fuehler]).filter(v => v != null);
+  const soll = d.points.map(p => p.soll).filter(v => v != null);
   const base = ist.length ? ist : soll.length ? soll : [18, 22];
   let lo = Math.min(...base), hi = Math.max(...base);
   for (const v of soll) if (v >= lo - 3 && v <= hi + 3) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
@@ -1786,20 +1828,27 @@ function drawHistoryChart() {
       `<text class="ylab" x="${x0 - 8}" y="${valveTop + 4}">100%</text>` +
       `<text class="ylab" x="${x0 - 8}" y="${valveBase - 4}">Ventil</text>`);
   }
-  // setpoint as steps (dashed) and room temperature as a line – both broken where values are missing
-  let sollPath = "", istPath = "", before = null;
+  for (const s of m.steps) {   // every step of a heater's own Verlauf: a short stroke between curve and heating strip
+    const x = n(X(Math.max(d.start, Math.min(d.end, s.t))));
+    parts.push(`<line class="step-tick${s.art === "fehler" ? " bad" : ""}" x1="${x}" x2="${x}" y1="${top + plotH + 2}" y2="${laneTop - 1}"/>`);
+  }
+  // setpoint as steps (dashed) and room temperature as a line – both broken where values are missing; beside a
+  // heater's own temperature what its room's sensors measured
+  let sollPath = "", istPath = "", roomPath = "", before = null;
   for (const p of d.points) {
-    const joined = before && before.t + d.slot === p.t;
+    const joined = before && before.t + d.slot === p.t, x = n(X(p.t + d.slot / 2));
     if (p.soll != null) sollPath += joined && before.soll != null ? `V${n(Y(p.soll))}H${n(X(p.t + d.slot))}`
       : `M${n(X(p.t))} ${n(Y(p.soll))}H${n(X(p.t + d.slot))}`;
-    if (p.ist != null) istPath += `${joined && before.ist != null ? "L" : "M"}${n(X(p.t + d.slot / 2))} ${n(Y(p.ist))}`;
+    if (p.ist != null) istPath += `${joined && before.ist != null ? "L" : "M"}${x} ${n(Y(p.ist))}`;
+    if (p.fuehler != null) roomPath += `${joined && before.fuehler != null ? "L" : "M"}${x} ${n(Y(p.fuehler))}`;
     before = p;
   }
   if (sollPath) parts.push(`<path class="soll" d="${sollPath}"/>`);
+  if (roomPath) parts.push(`<path class="fuehler" d="${roomPath}"/>`);
   if (istPath) parts.push(`<path class="ist" d="${istPath}"/>`);
-  for (const p of d.points)   // a lone value between gaps would not show as a line
-    if (p.ist != null && !m.byT.has(p.t - d.slot) && !m.byT.has(p.t + d.slot))
-      parts.push(`<circle class="ist-dot" cx="${n(X(p.t + d.slot / 2))}" cy="${n(Y(p.ist))}" r="2.5"/>`);
+  for (const [key, cls] of [["fuehler", "fuehler-dot"], ["ist", "ist-dot"]])   // a lone value would not show as a line
+    for (const p of lonePoints(d.points, m.byT, d.slot, key))
+      parts.push(`<circle class="${cls}" cx="${n(X(p.t + d.slot / 2))}" cy="${n(Y(p[key]))}" r="2.5"/>`);
   if (d.now != null && d.now < d.end) {
     const x = X(d.now);
     parts.push(`<line class="now" x1="${n(x)}" x2="${n(x)}" y1="${top - 4}" y2="${valveBase}"/>` +
@@ -1807,7 +1856,8 @@ function drawHistoryChart() {
   }
   parts.push(`<g class="cross" visibility="hidden"><line y1="${top}" y2="${valveBase}"/><circle r="5"/></g>`);
   box.innerHTML = `<svg class="hist-svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${
-    esc(`Temperatur im Raum und Heizzeiten${m.hasValve ? " und Ventilöffnung" : ""}, ${d.label}`)}">${
+    esc(`Temperatur ${ownLabel(d)}${m.hasRoom ? " und am Raumfühler" : ""}, Heizzeiten${m.hasValve ? ", Ventilöffnung" : ""}${
+      m.hasSteps ? " und Schritte" : ""}, ${d.label}`)}">${
     parts.join("")}</svg><div class="hist-tip" hidden></div>`;
   box._geo = { d, m, X, Y, x0, x1, top, W };
   box.onpointermove = box.onpointerdown = ev => {
@@ -1842,13 +1892,19 @@ function showHistHover() {  // crosshair and the values of the five minutes at h
   const lines = [`<b>${esc(histClock(t, d))} Uhr</b>`];
   if (!p) lines.push("nicht aufgezeichnet");
   else {
-    if (p.ist != null) lines.push(`im Raum ${deg(p.ist)}`);
+    if (p.ist != null) lines.push(`${ownLabel(d)} ${deg(p.ist)}`);
+    if (p.fuehler != null) lines.push(`Raumfühler ${deg(p.fuehler)}`);
+    if (d.kind === "heater" && p.da == null) lines.push(`${d.device === "thermostat" ? "Thermostat" : "Heizung"} nicht aufgezeichnet`);
     if (p.soll != null) lines.push(`eingestellt ${degShort(p.soll)}`);
     if (p.da === 0) lines.push("keine Verbindung");
     else if (p.da != null) lines.push(p.heizt >= 30 ? `heizt ${durText(p.heizt)}` : "heizt nicht");
     if (p.ventil != null) lines.push(`Ventil ${p.ventil} % offen`);
     if (p.fenster >= 30) lines.push("Fenster offen");
   }
+  const steps = g.m.steps.filter(s => s.t >= t && s.t < t + d.slot);   // the steps in these five minutes
+  for (const s of steps.slice(0, 3))
+    lines.push(`<span class="tip-step">${esc(histClock(s.t, d))} ${esc(stepWho(s, d))}: ${esc(s.text)}</span>`);
+  if (steps.length > 3) lines.push(`und ${steps.length - 3} weitere Schritte`);
   tip.innerHTML = lines.map(l => `<span>${l}</span>`).join("");
   tip.hidden = false;
   const w = tip.offsetWidth;
@@ -1857,27 +1913,35 @@ function showHistHover() {  // crosshair and the values of the five minutes at h
 }
 
 function hourTableHTML(d) {  // „Stunde für Stunde“: the same day as a table (also for screen readers)
-  const rows = new Map();
+  const rows = new Map(), m = histModel(d);
+  const row = t => {
+    const hour = Number(histClock(t, d).slice(0, 2));
+    if (!rows.has(hour)) rows.set(hour, { hour, ist: [], room: [], soll: null, heat: 0, win: 0, valve: [], steps: 0 });
+    return rows.get(hour);
+  };
   for (const p of d.points) {
-    const hour = Number(histClock(p.t, d).slice(0, 2));
-    const r = rows.get(hour) || { hour, ist: [], soll: null, heat: 0, win: 0, valve: [] };
+    const r = row(p.t);
     if (p.ist != null) r.ist.push(p.ist);
+    if (p.fuehler != null) r.room.push(p.fuehler);
     if (p.soll != null) r.soll = p.soll;
     if (p.ventil != null) r.valve.push(p.ventil);
     r.heat += p.heizt || 0;
     r.win += p.fenster || 0;
-    rows.set(hour, r);
   }
+  for (const s of m.steps) row(s.t).steps += 1;   // how often the app (or the device) changed something in the hour
   const list = [...rows.values()].sort((a, b) => a.hour - b.hour);
   if (!list.length) return "";
   const anyWin = list.some(r => r.win >= 60), anyValve = list.some(r => r.valve.length);
+  const anyRoom = list.some(r => r.room.length), anySteps = m.hasSteps;
   return `<details class="hist-table" ${hist && hist.table ? "open" : ""}><summary>Stunde für Stunde</summary><table>
-    <thead><tr><th>Uhrzeit</th><th>im Raum</th><th>eingestellt</th><th>geheizt</th>${
-      anyValve ? "<th>Ventil</th>" : ""}${anyWin ? "<th>Fenster offen</th>" : ""}</tr></thead>
-    <tbody>${list.map(r => `<tr><td>${r.hour} Uhr</td><td>${r.ist.length ? deg(avg(r.ist)) : "–"}</td><td>${
+    <thead><tr><th>Uhrzeit</th><th>${ownLabel(d)}</th>${anyRoom ? "<th>Raumfühler</th>" : ""}<th>eingestellt</th><th>geheizt</th>${
+      anyValve ? "<th>Ventil</th>" : ""}${anyWin ? "<th>Fenster offen</th>" : ""}${anySteps ? "<th>Schritte</th>" : ""}</tr></thead>
+    <tbody>${list.map(r => `<tr><td>${r.hour} Uhr</td><td>${r.ist.length ? deg(avg(r.ist)) : "–"}</td>${
+      anyRoom ? `<td>${r.room.length ? deg(avg(r.room)) : "–"}</td>` : ""}<td>${
       r.soll == null ? "–" : degShort(r.soll)}</td><td>${durText(r.heat)}</td>${
       anyValve ? `<td>${r.valve.length ? Math.round(avg(r.valve)) + " %" : "–"}</td>` : ""}${
-      anyWin ? `<td>${r.win >= 60 ? durText(r.win) : "–"}</td>` : ""}</tr>`).join("")}</tbody></table></details>`;
+      anyWin ? `<td>${r.win >= 60 ? durText(r.win) : "–"}</td>` : ""}${
+      anySteps ? `<td>${r.steps || "–"}</td>` : ""}</tr>`).join("")}</tbody></table></details>`;
 }
 
 // „Strom und Kosten“ at the end of „Strom“: one price for the household, the power of every AeroFlow, the switches
@@ -2512,7 +2576,9 @@ function roomDevicesHTML(g) {
   const fresh = homeSensors(g);   // the deviation only from a current reading, like the room temperature
   const row = (icon, name, kind, ist, soll, extra = "") => `<li>${icon}<span class="dname">${name}<span
     class="dkind">${kind}</span>${extra}</span><span class="dval">${ist}</span><span class="dval">${soll}</span></li>`;
-  const rows = g.heaters.map(h => row(deviceIcon(h), esc(h.name),
+  const title = h => recordingKnown() ? `<button class="dlink" data-action="device-history" data-heater="${esc(h.id)}"
+    aria-label="Verlauf von ${esc(h.name)}">${esc(h.name)} ›</button>` : esc(h.name);   // a tap: its own Verlauf
+  const rows = g.heaters.map(h => row(deviceIcon(h), title(h),
       (h.kind === "zigbee" ? "Thermostat" : "Heizung") + heaterTags(h), h.online ? deg(h.room_temp) : "–",
       !h.online ? "offline" : heaterOff(h) ? "aus" : deg(h.setpoint), deviationHTML(h, fresh)))
     .concat(sensors.map(s => row(deviceIcon(null), esc(s.name), "Fühler" + sensorWhen(s), deg(s.temp), "–")));
@@ -4111,6 +4177,11 @@ async function deleteSensor() {
   await refresh();
 }
 
+function deviceHistoryRow(h) {   // the own Verlauf of a heater or thermostat (openDeviceHistory), with its steps
+  return recordingKnown() ? `<dt>Verlauf</dt><dd><button class="small" data-action="device-history">Verlauf ›</button>
+    <span class="muted">· ${h.kind === "zigbee" ? "Temperatur, Ventil und jeder Schritt" : "Temperatur und jeder Schritt"}</span></dd>` : "";
+}
+
 function thermostatFactsHTML(h, roomOptions) {  // a thermostat over Zigbee: no address, token or clock
   const signal = zigbeeSignal(h.signal);
   const battery = h.battery == null ? "" : ` · Batterie ${h.battery} %${h.battery_low ? ' <span class="error-text">– bald wechseln</span>' : ""}`;
@@ -4120,6 +4191,7 @@ function thermostatFactsHTML(h, roomOptions) {  // a thermostat over Zigbee: no 
     <dt>Verbindung</dt><dd>Zigbee${battery}${signal ? " · " + esc(signal) : ""}</dd>
     <dt>Status</dt><dd>${h.online ? "online" : "offline"}${h.error ? ` <span class="error-text">${esc(h.error)}</span>` : ""}</dd>
     ${others.length ? `<dt>Störung</dt><dd class="error-text">${esc(others.join(", "))}</dd>` : ""}
+    ${deviceHistoryRow(h)}
     <dt>Kalibrierung</dt><dd>${h.temp_corr == null ? "–" : `Korrektur ${fmtDelta(h.temp_corr)}`}
       ${h.online ? '<button class="small" data-action="calib-open">Kalibrieren</button>' : ""}</dd>
     ${h.w600 ? w600HTML(h) : `<dt>Heizpläne</dt><dd>${h.plan_slot ? `Plan ${h.plan_slot} ausgewählt${h.mode === "auto"
@@ -4314,6 +4386,7 @@ function heaterTileHTML(h, roomOptions) {
       <dt>Raum</dt><dd><select data-action="heater-room" aria-label="Raum">${roomOptions(h.room)}</select></dd>
       <dt>Adresse</dt><dd>${esc(h.host)}${h.hostname ? " · " + esc(h.hostname) : ""}</dd>
       <dt>Status</dt><dd>${h.online ? "online" : "offline"}${h.error ? ` <span class="error-text">${esc(h.error)}</span>` : ""}</dd>
+      ${deviceHistoryRow(h)}
       <dt>Steuerung</dt><dd>${h.writable ? "möglich (Token hinterlegt)" : "nur lesen – kein Token (unter „Bearbeiten“ eintragen)"}</dd>
       <dt>Uhr</dt><dd>${esc(clockText(h))}${h.device_time && Math.abs(h.clock_drift ?? 0) > 5 ? ` <span class="muted">(Heizung: ${esc(h.device_time)})</span>` : ""}
         ${h.writable && h.online ? '<button class="small" data-action="clock-one">stellen</button>' : ""}</dd>
@@ -6105,6 +6178,7 @@ document.addEventListener("click", e => {
     case "help-end": return helpEnd();
     case "logs-save": return logsBusy ? undefined : logsSave();
     case "history": return openHistory(t.closest("article.tile, article.card"), view);
+    case "device-history": return openDeviceHistory(t.dataset.heater || (t.closest(".device") || {}).dataset?.heater);
     case "hist-close": return closeHistory();
     case "hist-day": return loadHistory(t.dataset.day);
     case "power-day": return t.dataset.day ? loadPower(t.dataset.day) : undefined;

@@ -329,6 +329,9 @@ class ServiceTest(Base):
         self.assertEqual(self.sets()[-1], {"heating_valve_position": 100, "idle_valve_position": 20,
                                            "temperature_accuracy": -0.2})
         self.assertIn("gleichmäßig: Ventil 100 %, in den Pausen 20 % – 2,5 °C zu kalt, heizt auf", said.output[-1])
+        steps = [(s["art"], s["text"]) for s in self.service.history.steps(self.service.now().date(), IEEE)]
+        self.assertTrue(steps[0][1].startswith("Regelt jetzt gleichmäßig: Ventil 25 %, in den Pausen 20 %"), steps)
+        self.assertEqual(steps[-1], ("app", "Ventil 100 %, in den Pausen 20 % – 2,5 °C zu kalt, heizt auf"))   # its Verlauf
         self.assertEqual((self.regulation()["phase"], self.heater()["valve"]), ("auf", 100))
         self.look(local_temperature=20.9, running_state="heat")
         self.wait_written()

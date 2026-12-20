@@ -108,6 +108,8 @@ input[type="number"] { width: 72px; }
 .room-devices li.head { color: var(--muted); font-size: 12px; }
 .room-devices li.head span:nth-child(n+3) { text-align: right; }
 .room-devices .dico { align-self: start; margin-top: 1px; }
+.room-devices .dlink { padding: 0; border: 0; background: none; color: var(--primary); text-align: left; }   /* its Verlauf */
+.room-devices .dlink:hover:not(:disabled) { text-decoration: underline; }
 /* Symbol vor jedem Gerät: Heizkörper (warm, solange er heizt; rot ohne Verbindung) oder Thermometer für Fühler */
 .dico { display: inline-flex; color: var(--muted); }
 .dico svg { width: 18px; height: 18px; }
@@ -453,9 +455,11 @@ dd { margin: 0; word-break: break-word; }
 /* „Verlauf“ of a room (opened from its tile or its card in the setup) and „Strom und Kosten“.
    Chart colours checked for colour blindness and 3:1 against the card, light and dark: heating warm, window open blue;
    no values hatched grey (texture, named in the legend and the tooltip). */
-:root { --chart-heat: #8a3412; --chart-win: #2f7fc0; --chart-power: #0d5960; --chart-valve: #5b4a9e; }
+:root { --chart-heat: #8a3412; --chart-win: #2f7fc0; --chart-power: #0d5960; --chart-valve: #5b4a9e; --chart-room: #2e7d32; }
 @media (prefers-color-scheme: dark) { :root { --chart-heat: #c8743e; --chart-win: #4a9ad6; --chart-power: #5fb8bf;
-  --chart-valve: #b3a1e6; } }
+  --chart-valve: #b3a1e6; --chart-room: #c5e478; } }
+/* --chart-room: the room sensor beside a heater's own temperature (0.5.13) – in OKLab ×100 at least 15 apart from the
+   temperature line and the setpoint for normal sight, 8 and more with colour blindness (the setpoint also dashed) */
 .tile-history { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 52px;
                 padding: 8px 14px; border: 0; border-radius: 14px; background: var(--pill); font-size: 17px; text-align: left;
                 touch-action: manipulation; }
@@ -527,6 +531,10 @@ body.sheet-open { overflow: hidden; }
 .hist-svg .now-lab { fill: var(--text); }
 .hist-svg .ist { fill: none; stroke: var(--text); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .hist-svg .ist-dot { fill: var(--text); }
+.hist-svg .fuehler { fill: none; stroke: var(--chart-room); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.hist-svg .fuehler-dot { fill: var(--chart-room); }
+.hist-svg .step-tick { stroke: var(--text); stroke-width: 1.5; }
+.hist-svg .step-tick.bad { stroke: var(--danger); stroke-width: 2.5; }
 .hist-svg .soll { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 5 4; }
 .hist-svg .heat { fill: var(--chart-heat); }
 .hist-svg .win { fill: var(--chart-win); }
@@ -541,12 +549,15 @@ body.sheet-open { overflow: hidden; }
 .hist-tip { position: absolute; top: 0; left: 0; pointer-events: none; display: grid; gap: 1px; padding: 8px 10px;
             border-radius: 10px; background: var(--text); color: var(--bg); font-size: 15px; line-height: 1.35;
             white-space: nowrap; box-shadow: 0 4px 16px rgba(0, 0, 0, .25); }
+.hist-tip .tip-step { display: block; white-space: normal; max-width: 260px; }
 .hist-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: -6px 0 0; padding: 0; list-style: none; font-size: 15px;
                color: var(--muted); }
 .hist-legend li { display: flex; align-items: center; gap: 7px; }
 .key { display: inline-block; width: 18px; height: 12px; border-radius: 3px; flex: none; }
 .key.ist { height: 0; border-radius: 0; border-top: 2.5px solid var(--text); }
 .key.soll { height: 0; border-radius: 0; border-top: 2px dashed var(--muted); }
+.key.fuehler { height: 0; border-radius: 0; border-top: 2.5px solid var(--chart-room); }
+.key.schritt { width: 2px; height: 12px; border-radius: 0; background: var(--text); margin: 0 8px; }   /* not .step: the + and − buttons */
 .key.heat { background: var(--chart-heat); }
 .key.win { background: var(--chart-win); }
 .key.valve { background: var(--chart-valve); }
@@ -558,6 +569,19 @@ body.sheet-open { overflow: hidden; }
 .hist-devices .dval { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
 .hist-notes { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 15px; color: var(--muted); }
 .hist-empty { margin: 0; color: var(--muted); }
+/* the own Verlauf of a heater or thermostat: its steps, oldest first */
+.hist-steps { display: grid; gap: 6px; }
+.hist-steps h3 { margin: 4px 0 0; font-size: 18px; font-weight: 600; }
+.hist-steps h3 .count { color: var(--muted); font-weight: 400; }
+.hist-steps p { margin: 0; }
+.hist-steps ol { list-style: none; margin: 0; padding: 0; font-size: 15px; }
+.hist-steps li { display: grid; grid-template-columns: 46px 84px minmax(0, 1fr); gap: 8px; align-items: baseline;
+                 padding: 5px 0; border-bottom: 1px solid var(--line); }
+.hist-steps time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.hist-steps .who { color: var(--muted); font-size: 13px; }
+.hist-steps li.fehler .who, .hist-steps li.fehler .what { color: var(--danger); }
+@media (max-width: 420px) { .hist-steps li { grid-template-columns: 46px minmax(0, 1fr); }
+  .hist-steps .who { grid-column: 2; } .hist-steps .what { grid-column: 2; } }
 .hist-where { margin: -6px 0 0; color: var(--muted); font-size: 16px; }
 .hist-download { margin: 0; font-size: 15px; color: var(--muted); }
 .hist-download a { color: var(--text); }

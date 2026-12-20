@@ -282,6 +282,9 @@ class ThermostatTest(Base):
                                        {"system_mode": "auto", "schedule_active_group": "1"}])
         self.assertEqual(self.z2m.refused, [])
         self.assertEqual(self.heater()["mode"], "auto")
+        steps = [(s["art"], s["text"]) for s in self.service.history.steps(self.service.now().date(), IEEE)]
+        self.assertEqual(steps[0], ("app", "Heizplan „Bewohnt“ übertragen (7 Tag(e) geändert), auf Automatik gestellt"))
+        self.assertTrue(any(art == "meldet" and text.startswith("Modus Manuell → Automatik") for art, text in steps), steps)
         state = self.service.state()
         self.assertFalse(next(r for r in state["rooms"] if r["id"] == room)["plan_outdated"])
         self.assertEqual(self.results(self.service.send_plan(room)), [("Thermostat 00AA", True, "war bereits aktuell")])
