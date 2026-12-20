@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fake_heater import FakeHeater  # noqa: E402
 from fake_mqtt import DAYS, FakeBroker, FakeZ2M, schedule_error, thermostat  # noqa: E402
 from heizapp import trv  # noqa: E402
+from heizapp.device import DeviceError  # noqa: E402
 from heizapp.server import make_server  # noqa: E402
 from heizapp.service import ActionError, Service  # noqa: E402
 from heizapp.zigbee import Zigbee  # noqa: E402
@@ -272,20 +273,64 @@ class ThermostatTest(Base):
         plan = self.service.create_plan({"name": "Bewohnt", "days": week(BEWOHNT)})["id"]
         room = self.room()
         self.service.update_room(room, {"plan": plan})
+        self.assertEqual(self.heater()["mode"], "manual")   # as a new SONOFF comes – the plan alone would sit unused
         answer = self.service.send_plan(room)
-        self.assertEqual(self.results(answer), [("Thermostat 00AA", True, "übertragen (7 Tag(e) geändert)")])
+        self.assertEqual(self.results(answer), [("Thermostat 00AA", True,
+                                                  "übertragen (7 Tag(e) geändert), auf Automatik gestellt")])
         self.assertEqual(self.sets(), [{"schedule_group_to_edit": "1", **{f"weekly_schedule_{d}":
-                                        "00:00/17 06:00/22 22:00/17" for d in DAYS}}])
+                                        "00:00/17 06:00/22 22:00/17" for d in DAYS}},
+                                       {"system_mode": "auto", "schedule_active_group": "1"}])
         self.assertEqual(self.z2m.refused, [])
+        self.assertEqual(self.heater()["mode"], "auto")
         state = self.service.state()
         self.assertFalse(next(r for r in state["rooms"] if r["id"] == room)["plan_outdated"])
         self.assertEqual(self.results(self.service.send_plan(room)), [("Thermostat 00AA", True, "war bereits aktuell")])
-        self.assertEqual(len(self.sets()), 1)
+        self.assertEqual(len(self.sets()), 2)   # already on Automatik with plan 1: nothing more goes out
         day = [{"start": "06:00", "end": "22:00", "temp": 21}]   # Monday only changes: only Monday goes out
         self.service.update_plan(plan, {"name": "Bewohnt", "days": {**week(BEWOHNT), "1": day}})
         self.assertEqual(self.results(self.service.send_plan(room)),
                          [("Thermostat 00AA", True, "übertragen (1 Tag(e) geändert)")])
         self.assertEqual(self.sets()[-1], {"schedule_group_to_edit": "1", "weekly_schedule_monday": "00:00/7 06:00/21 22:00/7"})
+
+    def test_sending_the_plan_switches_from_aus_boost_or_another_plan(self):
+        plan = self.service.create_plan({"name": "Bewohnt", "days": week(BEWOHNT)})["id"]
+        room = self.room()
+        self.service.update_room(room, {"plan": plan})
+        auto = {"system_mode": "auto", "schedule_active_group": "1"}
+        meta = lambda: json.loads((self.tmp / "data.json").read_text())["heaters"][IEEE]   # noqa: E731
+        self.service.set_mode("room", room, "off")
+        self.assertIn("before_off", meta())
+        answer = self.service.send_plan(room)
+        self.assertEqual(self.results(answer), [("Thermostat 00AA", True,
+                                                  "übertragen (7 Tag(e) geändert), auf Automatik gestellt")])
+        self.assertEqual((self.sets()[-1], self.heater()["mode"]), (auto, "auto"))
+        self.assertNotIn("before_off", meta())   # „Ein“ later has nothing old to bring back
+        self.service.set_mode("room", room, "boost", 30)
+        self.assertEqual(self.heater()["mode"], "boost")
+        answer = self.service.send_plan(room)
+        self.assertEqual(self.results(answer), [("Thermostat 00AA", True, "war bereits aktuell, auf Automatik gestellt")])
+        self.assertEqual((self.sets()[-1], self.heater()["mode"]), ({**auto, "temporary_mode_mode": "disabled"}, "auto"))
+        e = self.service._entry(IEEE)
+        e.device.set_mode("auto", plan=2)   # Automatik, but with plan 2 of the thermostat
+        self.service.refresh(e, full=True)
+        self.assertEqual(self.heater()["plan_slot"], 2)
+        answer = self.service.send_plan(room)
+        self.assertEqual(self.results(answer), [("Thermostat 00AA", True, "war bereits aktuell, auf Automatik gestellt")])
+        self.assertEqual((self.sets()[-1], self.heater()["plan_slot"]), (auto, 1))
+
+    def test_when_automatik_does_not_go_through_the_plan_counts_as_not_sent(self):
+        plan = self.service.create_plan({"name": "Bewohnt", "days": week(BEWOHNT)})["id"]
+        room = self.room()
+        self.service.update_room(room, {"plan": plan})
+        outdated = lambda: next(r for r in self.service.state()["rooms"] if r["id"] == room)["plan_outdated"]  # noqa: E731
+        with mock.patch.object(trv.Thermostat, "set_mode", side_effect=DeviceError("keine Antwort")):
+            answer = self.service.send_plan(room)
+        self.assertEqual(self.results(answer), [("Thermostat 00AA", False, "Heizplan übertragen (7 Tag(e) geändert), "
+                                                                           "aber Automatik hat nicht geklappt: keine Antwort")])
+        self.assertEqual((self.heater()["mode"], outdated()), ("manual", True))   # the room says: „Senden“ tippen
+        answer = self.service.send_plan(room)   # once more: the plan is there already, Automatik goes through now
+        self.assertEqual(self.results(answer), [("Thermostat 00AA", True, "war bereits aktuell, auf Automatik gestellt")])
+        self.assertEqual((self.heater()["mode"], outdated()), ("auto", False))
 
     def test_too_many_changes_are_said_before_anything_is_sent(self):
         day = [{"start": f"{h:02d}:00", "end": f"{h:02d}:30", "temp": 21} for h in range(1, 7)]

@@ -142,7 +142,9 @@ App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener 
   Steckdose zu welcher Heizung gehört, wählt man ab 0.4.15 an der Steckdose (Tab „Geräte“ → „Steckdosen“).
 - **Heizpläne:** in der App verwalten (bis zu 10 Zeitfenster pro Tag, Viertelstunden-Raster)
   und an die Heizungen eines Raums **senden**. Die Heizung führt den Plan im Modus
-  „Automatik“ selbst aus – auch wenn die App aus ist.
+  „Automatik“ selbst aus – auch wenn die App aus ist. Ab 0.5.12 stellt **Senden** jede Heizung, die den Plan
+  bekommen hat, auch gleich auf „Automatik“ – aus Manuell, Aus oder Boost, ohne Rückfrage (ein neues Thermostat
+  stand auf Manuell und ließ den Plan liegen).
 - **Kalibrieren** (Tab „Geräte“, je Heizung): gemessene Raumtemperatur eintragen – die App setzt die
   Temperatur-Korrektur der Heizung (±9,9 °C) so, dass sie danach diesen Wert anzeigt und danach
   regelt. Verglichen wird mit dem Mittel der Heizung über die letzten 30 Minuten (sobald die App
@@ -830,9 +832,9 @@ mit diesen Unterschieden:
   Zigbee umstellen (dafür braucht es ein Handy mit Bluetooth und ein Aqara-Konto). Danach sucht er ein Zigbee-Netz und
   wird angelernt wie ein SONOFF (*+ Gerät hinzufügen › Thermostat*); sonst die mittlere Taste 10 Sekunden halten. Den
   Thread-Stick braucht er nicht.
-- **Heizplan:** Den Plan führt die App selbst. „Heizplan senden“ im Raum gibt ihn der App für den W600; in „Automatik“
-  stellt sie dann zu jeder Wechselzeit die Temperatur ein (zwischen den Zeitfenstern den Frostschutz). Was jemand
-  dazwischen ändert – am Rad oder in der App –, gilt bis zum nächsten Wechsel. Volle Kraft (Boost) stellt 30 °C ein
+- **Heizplan:** Den Plan führt die App selbst. „Heizplan senden“ im Raum gibt ihn der App für den W600 und stellt ihn
+  auf „Automatik“ (ab 0.5.12); dann stellt sie zu jeder Wechselzeit die Temperatur ein (zwischen den Zeitfenstern
+  den Frostschutz). Was jemand dazwischen ändert – am Rad oder in der App –, gilt bis zum nächsten Wechsel. Volle Kraft (Boost) stellt 30 °C ein
   und nach der Boost-Zeit wieder die Temperatur von vorher (war er aus, wieder Aus). Ist der Pi aus, bleibt der W600
   auf der zuletzt eingestellten Temperatur. Seinen eigenen Wochenplan nutzt die App nicht.
 - **Ventil:** Der W600 meldet seine Ventilöffnung nicht von selbst. Die App fragt ihn alle 5 Minuten danach; die

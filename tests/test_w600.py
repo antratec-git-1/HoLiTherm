@@ -191,13 +191,14 @@ class W600Test(Base):
         answer = self.service.set_mode("room", room, "auto")   # no plan from the app yet
         self.assertEqual(self.results(answer), [("Thermostat A600", False, w600.NO_PLAN)])
         self.service.update_room(room, {"plan": plan})
-        answer = self.service.send_plan(room)
-        self.assertEqual(self.results(answer), [("Thermostat A600", True, "übertragen (7 Tag(e) geändert)")])
-        self.assertEqual(self.sets(), [])   # the W600 gets no plan: the app keeps it
+        answer = self.service.send_plan(room)   # the W600 gets no plan – the app keeps it, and Automatik runs it
+        self.assertEqual(self.results(answer), [("Thermostat A600", True,
+                                                  "übertragen (7 Tag(e) geändert), auf Automatik gestellt")])
+        self.assertEqual(self.sets(), [{"occupied_heating_setpoint": 17}])   # 05:59: from 00:00 17 °C
         self.assertEqual(self.results(self.service.send_plan(room)), [("Thermostat A600", True, "war bereits aktuell")])
         answer = self.service.set_mode("room", room, "auto")
         self.assertEqual(self.results(answer), [("Thermostat A600", True, "Automatik (Heizplan)")])
-        self.assertEqual(self.sets(), [{"occupied_heating_setpoint": 17}])   # 05:59: from 00:00 17 °C
+        self.assertEqual(self.sets(), [{"occupied_heating_setpoint": 17}])   # it has 17 °C already: nothing new
         h = self.heater()
         self.assertEqual((h["mode"], h["setpoint"], h["w600"]["plan"]), ("auto", 17.0, True))
         self.look()   # nothing new
@@ -423,13 +424,12 @@ class MixedTest(Base):
         plan = self.service.create_plan({"name": "Alltag", "days": week(ALLTAG)})["id"]
         room = self.room(IEEE, SONOFF)
         self.service.update_room(room, {"plan": plan})
-        answer = self.service.send_plan(room)
+        answer = self.service.send_plan(room)   # both go to Automatik with it
         self.assertEqual([r["ok"] for r in answer["results"]], [True, True])
-        self.assertEqual(self.sets(), [])   # the W600 keeps no plan …
-        self.assertEqual(len(self.sets(SONOFF)), 1)   # … the SONOFF does
-        answer = self.service.set_mode("room", room, "auto")
-        self.assertEqual([r["ok"] for r in answer["results"]], [True, True])
-        self.assertEqual(self.sets(), [{"occupied_heating_setpoint": 17}])
+        self.assertEqual(self.sets(), [{"occupied_heating_setpoint": 17}])   # the W600 keeps no plan, the app runs it …
+        self.assertEqual(self.sets(SONOFF)[0]["schedule_group_to_edit"], "1")   # … the SONOFF holds it itself
+        self.assertEqual(self.sets(SONOFF)[1:], [{"system_mode": "auto", "schedule_active_group": "1"}])
+        self.assertEqual([self.heater(i)["mode"] for i in (IEEE, SONOFF)], ["auto", "auto"])
         self.assertEqual(self.service.set_regulation(SONOFF, {"mode": "sanft"})["message"],
                          "Thermostat 00BB regelt jetzt sanft.")
         self.assertEqual([self.service._entry(i).w600 for i in (IEEE, SONOFF)], [True, False])

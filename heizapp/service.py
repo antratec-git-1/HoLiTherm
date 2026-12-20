@@ -1213,6 +1213,12 @@ class Service:
         self._heater_meta_set(e, "before_off", None)
         return text
 
+    @staticmethod
+    def _runs_plan(e: HeaterState) -> bool:
+        """In „Automatik“ with the app's plan (plan 1) – the W600 holds no plan of its own, the app runs it."""
+        v = e.values
+        return v.get("operating_mode") == 1 and (e.w600 or v.get("heating_plan") == DEVICE_PLAN_SLOT - 1)
+
     def _plan_sent_to(self, e: HeaterState) -> bool:
         """Has this heater received the plan that is assigned to its room?"""
         data = self.store.data
@@ -1236,6 +1242,9 @@ class Service:
                 meta[key] = value
 
     def send_plan(self, room_id: str) -> dict:
+        """The room's plan into plan 1 of each of its heaters. Each one that does not run it yet goes to „Automatik“
+        right away – from Manuell, Aus or Boost, without asking (since 0.5.12: a new thermostat came in Manuell and
+        kept its 15 °C, the plan sat on it unused)."""
         room = self._room(room_id)
         plan = self.store.data["plans"].get(room.get("plan") or "")
         if not plan:
@@ -1244,7 +1253,15 @@ class Service:
 
         def write(e: HeaterState) -> str:
             changed = e.device.write_plan(DEVICE_PLAN_SLOT, windows)
-            return f"übertragen ({len(changed)} Tag(e) geändert)" if changed else "war bereits aktuell"
+            text = f"übertragen ({len(changed)} Tag(e) geändert)" if changed else "war bereits aktuell"
+            if self._runs_plan(e):
+                return text
+            try:
+                e.device.set_mode("auto", plan=DEVICE_PLAN_SLOT)
+            except (DeviceError, coap.CoapError, ValueError) as exc:
+                raise DeviceError(f"Heizplan {text}, aber Automatik hat nicht geklappt: {exc}") from None
+            self._heater_meta_set(e, "before_off", None)
+            return f"{text}, auf Automatik gestellt"
         targets = self._targets("room", room_id)
         for e in targets:
             problems = e.device.plan_problems(windows, e.values.get("antifrost_sp")) if e.zigbee else []

@@ -339,7 +339,8 @@ class ApiTest(unittest.TestCase):
         self.call("PATCH", "/api/heaters/91110001", {"room": room})
         self.call("PATCH", f"/api/rooms/{room}", {"plan": pid})
         res = self.call("POST", f"/api/rooms/{room}/send-plan")["results"]
-        self.assertEqual(res[0]["message"], "war bereits aktuell")
+        self.assertEqual(res[0]["message"], "war bereits aktuell, auf Automatik gestellt")   # it ran its plan 3 so far
+        self.assertEqual((self.a.values["operating_mode"], self.a.values["heating_plan"]), (1, 0))
 
     def test_calibration(self):
         url = "/api/heaters/91110001/calibrate"

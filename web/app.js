@@ -140,7 +140,9 @@ function report(title, data) {
   const failed = results.filter(r => !r.ok);
   if (!results.length) toast(`${title}: nichts zu tun`);
   else if (failed.length) toast(failed.map(r => `${r.name}: ${r.message}`).join(" · "), true);
-  else toast(`${title}: ${results.map(r => r.name).join(", ")} – ${results[0].message}`);
+  else if (results.every(r => r.message === results[0].message))
+    toast(`${title}: ${results.map(r => r.name).join(", ")} – ${results[0].message}`);
+  else toast(`${title}: ${results.map(r => `${r.name} ${r.message}`).join(" · ")}`);   // e.g. one now on Automatik
 }
 
 async function act(cardKey, fn) {
@@ -2627,7 +2629,7 @@ function renderPlans(el) {
   setHTML(el, `<article class="card">
       <div class="card-head"><h2>Heizpläne</h2><button class="primary" data-action="plan-new">Neuer Heizplan</button></div>
       <p class="hint">Pläne werden hier verwaltet, unter „Räume“ einem Raum zugeordnet und an dessen Heizungen gesendet.
-      Die Heizungen führen den Plan im Modus „Automatik“ selbst aus – auch wenn diese App nicht läuft.</p>
+      „Senden“ stellt sie auch gleich auf „Automatik“ – so führen sie den Plan selbst aus, auch wenn diese App nicht läuft.</p>
     </article>` + state.plans.map(p => `<article class="card" data-plan="${esc(p.id)}">
       <div class="card-head"><h2>${esc(p.name)}</h2></div>
       ${weekBars(p.days)}
