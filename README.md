@@ -1211,6 +1211,10 @@ wieder aus, wenn eine Weile nichts mehr los ist – auch mehrere Melder im selbe
 - **Eine Lampe brennt schon** (ab 0.4.30): Bei Bewegung gehen die Lampen an, die aus sind; eine, die schon brennt,
   bleibt, wie sie ist. Bis 0.4.29 schaltete eine Bewegung dann gar nichts (gefunden am 29.11.2026 mit zwei Lampen in
   einem Raum). Eine Lampe ohne Verbindung versucht die App dann nicht – nur, wenn alle aus sind.
+- **Jeder Raum für sich** (ab 0.5.16): Auf die Antwort einer Lampe ohne Strom wartet die App bis zu 6 Sekunden. Das hält
+  keinen anderen Raum mehr auf – weder bei Bewegung noch bei [Schaltern](#licht-schalter), die über die App schalten. Bis
+  0.5.15 kam ein Raum nach dem anderen dran: Auf dem echten Pi ging das Licht im nächsten Raum dadurch 3 Sekunden zu
+  spät an (21.12.2026).
 - **Was nicht passiert:** Was die App eingeschaltet hat, schaltet sie erst aus, wenn sich die eingestellte Zeit lang
   nichts bewegt hat. Sagt ein Melder „Bewegung“ und
   schweigt dann über eine Stunde, zählt das nicht mehr als Bewegung – sonst bliebe das Licht an, wenn sein „vorbei“
@@ -1230,7 +1234,7 @@ wieder aus, wenn eine Weile nichts mehr los ist – auch mehrere Melder im selbe
   ist nur simuliert geprüft; offen ist auch, wie lange der echte Melder nach der letzten Bewegung „Bewegung“ meldet.
   Mit einem echten SONOFF SNZB-03P (Firmware 2.2.1) am 21.12.2026, noch mit 0.5.14: Er wird erkannt, seine Bewegung
   schaltet das Licht ein, und sein „dunkel“ kam 0,48 Sekunden nach der Bewegung – so spricht auch der nachgebaute. „Nur,
-  wenn es dunkel ist“ mit ihm ist nur simuliert geprüft.
+  wenn es dunkel ist“ mit ihm ist nur simuliert geprüft, ebenso, dass ab 0.5.16 kein Raum mehr auf einen anderen wartet.
 - **Schnittstelle:** mit PIN `PUT /api/detectors/<IEEE-Adresse>/name` (`{"name": "…"}`, leer für keinen), `…/room`
   (`{"room": "<Raum>"}`, `null` für keinen), `…/settings` (`{"sensitivity": "high"}` – einer der Werte in
   `sensitivities` – oder `{"led": true}`) und `PUT /api/rooms/<Raum>/motion` mit einem oder mehreren von `on`,
@@ -1427,10 +1431,11 @@ Batterie-Meldung; wie echte Schalter sich verhalten, prüfen die Tests nicht. Di
 `tests/test_motion.py` mit Meldern, die `tests/fake_mqtt.py` wie zwei Hue-Melder, einen IKEA VALLHORN und einen SONOFF
 SNZB-03P nachbaut – Licht an und nach der Zeit wieder aus, mehrere Melder in einem Raum, tagsüber und nachts, nur wenn es
 dunkel ist (auch mit einem Melder, der erst nach der Bewegung „hell“ oder „dunkel“ sagt: das „hell“ vom eigenen Licht,
-ein altes „dunkel“ am Morgen, ein Wort, das verloren geht oder erst nach der Bewegung kommt), von
-Hand ein- und ausgeschaltet, Pause, ein Neustart, ein verstummter Melder, Entfernen und die Batterie-Meldung; wie ein
-echter Melder sich verhält, prüfen die Tests nicht. Dass die App bei mehreren Geräten aus einer Suche jedes nach Name und
-Raum fragt, macht die Seite im Browser – angesehen in der Demo, ohne eigenen Test. Die Zigbee-Raumfühler prüft
+ein altes „dunkel“ am Morgen, ein Wort, das verloren geht oder erst nach der Bewegung kommt), eine Lampe ohne Strom, die
+keinen anderen Raum aufhält (ebenso bei den Schaltern), von Hand ein- und ausgeschaltet, Pause, ein Neustart, ein
+verstummter Melder, Entfernen und die Batterie-Meldung; wie ein echter Melder sich verhält, prüfen die Tests nicht.
+Dass die App bei mehreren Geräten aus einer Suche jedes nach Name und Raum fragt, macht die Seite im Browser –
+angesehen in der Demo, ohne eigenen Test. Die Zigbee-Raumfühler prüft
 `tests/test_climate.py` mit Fühlern, die `tests/fake_mqtt.py` wie einen SONOFF SNZB-02P und einen Aqara-Fühler
 nachbaut – Erkennen (ein Melder oder Schalter, der auch Temperatur misst, bleibt, was er ist), Messwerte für Raum, Verlauf und Kalibrierung, ein Fühler, der lange
 schweigt und wiederkommt, Batterie-Meldung, Entfernen, ein Fühler, der im Zigbee-Netz fehlt, und „Auf 0,2 °C stellen“ (wach, schlafend

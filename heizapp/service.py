@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 from collections import Counter, deque
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from typing import Callable
 
@@ -180,6 +180,26 @@ def _local_tz():
         return None
 
 
+class RoomThreads:
+    """A thread for every room: what happens in a room goes one after the other – and no room waits for another: a lamp
+    without power keeps its room busy for LIGHT_ANSWER seconds. (The one of a deleted room idles until the next start.)"""
+
+    def __init__(self, name: str):
+        self._name, self._lock = name, threading.Lock()
+        self._pools: dict[str | None, ThreadPoolExecutor] = {}
+
+    def submit(self, room: str | None, work: Callable, *args) -> Future | None:
+        """Work for the thread of this room (None: of the devices without one). Never waits."""
+        with self._lock:
+            pool = self._pools.get(room)
+            if pool is None:
+                pool = self._pools[room] = ThreadPoolExecutor(max_workers=1, thread_name_prefix=self._name)
+            try:
+                return pool.submit(work, *args)
+            except RuntimeError:   # the app is ending
+                return None
+
+
 class HeaterState:
     """Runtime state of one configured heater."""
 
@@ -311,7 +331,7 @@ class Service:
         self._light_asked: dict[str, tuple[int, float]] = {}   # lamp -> (times asked, when last: monotonic)
         self._light_hue: dict[str, str] = {}   # lamp -> the colour (LIGHT_HUES) the app gave it last
         self._lamps_asking = False   # _ask_quiet is asking the lamps that said nothing for a while, just now
-        self._buttons = ThreadPoolExecutor(max_workers=1, thread_name_prefix="schalter")   # one press after the other
+        self._buttons = RoomThreads("schalter")   # one press after the other, in each room
         self._coupler = ThreadPoolExecutor(max_workers=1, thread_name_prefix="koppeln")   # groups and couplings, in turn
         self._coupling: set[str] = set()   # switches waiting there to be coupled
         self._button_error: dict[str, str] = {}   # switch -> why coupling it failed last time
@@ -326,8 +346,8 @@ class Service:
         self._care_lock = threading.Lock()
         self._care_pending: dict[str, tuple[float, str]] = {}
         self._care_lost: dict[str, tuple[float, str]] = {}
-        self._motion_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="bewegung")   # motions and looks
-        self._motion_ticking = False   # a look waits in the motion thread
+        self._motions = RoomThreads("bewegung")   # motions and looks, in each room one after the other
+        self._motion_ticking: set[str] = set()   # rooms in whose motion thread a look waits
         self._motion_pause: dict[str, float] = {}   # room -> until when (time.time()) the automation waits: switched
                                                     # off by hand
         self._pause_over: dict[str, float] = {}   # room -> the pause whose end the looks have seen (its until)
@@ -3841,7 +3861,7 @@ class Service:
 
     def _on_button(self, bid: str, action: str) -> None:
         """A press (heizapp.zigbee_net, in its MQTT thread – nothing here may wait): what the room's lamps were at the
-        start of the press, then the rest in the switch thread, one press after the other."""
+        start of the press, then the rest in the switch thread of its room, one press after the other."""
         try:
             now = time.monotonic()
             last = self._button_press.get(bid)
@@ -3860,7 +3880,7 @@ class Service:
                 self._button_press[bid] = (before, now)
             else:
                 self._button_press[bid] = (last[0], now)
-            self._buttons.submit(self._pressed, bid, action, now)
+            self._buttons.submit(self.store.copy("button_rooms", bid), self._pressed, bid, action, now)
         except Exception:   # never into Zigbee's thread
             log.exception("Fehler beim Tastendruck von %s", bid)
 
@@ -4312,34 +4332,29 @@ class Service:
                 last = t
         return last
 
-    # „Licht bei Bewegung“ – the automation, in the motion thread
+    # „Licht bei Bewegung“ – the automation, in the motion thread of each room
     def _on_motion(self, did: str, occupied: bool) -> None:
         """Someone began to move at a sensor – or stopped (heizapp.zigbee_net, in its MQTT thread – nothing here may
-        wait). A beginning goes to the motion thread; the end its looks see."""
-        if not occupied:
-            return
-        try:
-            self._motion_pool.submit(self._moved, did)
-        except RuntimeError:   # the app is ending
-            pass
+        wait). A beginning goes to the motion thread of the sensor's room; the end its looks see."""
+        if occupied:
+            self._motion_begins(did)
 
     def _on_daylight(self, did: str) -> None:
         """A sensor without lux said during a motion whether it is bright – or it did not within DAYLIGHT_WAIT: the
         motion that waited for its word goes on (only „Nur wenn es dunkel ist“ asks for it)."""
-        try:
-            self._motion_pool.submit(self._moved, did, True)
-        except RuntimeError:   # the app is ending
-            pass
+        self._motion_begins(did, True)
 
-    def _moved(self, did: str, daylight: bool = False) -> None:
-        """Someone began to move: the lamps of the sensor's room that are off go on – when the room wants it and its
-        light was not switched off by hand just now (see _motion_light). daylight: see _on_daylight."""
+    def _motion_begins(self, did: str, daylight: bool = False) -> None:
+        room = self.store.copy("detector_rooms", did)
+        if room:   # a sensor without room switches no light
+            self._motions.submit(room, self._moved, room, did, daylight)
+
+    def _moved(self, room: str, did: str, daylight: bool = False) -> None:
+        """Someone began to move in a room: its lamps that are off go on – when the room wants it and its light was
+        not switched off by hand just now (see _motion_light). daylight: see _on_daylight."""
         try:
             data = self.store.snapshot()
-            room = self._detector_room(did, data)
-            if room is None:
-                return
-            s = self._motion_settings(room, data)
+            s = self._motion_settings(room, data)   # the sensor may be in another room by now, too
             if not s["on"] or did not in self._motion_detectors(room, data, s) or (daylight and not s["dark_only"]):
                 return
             now = time.time()
@@ -4394,51 +4409,56 @@ class Service:
                 auto[room] = {"lamps": sorted(set(before) | set(lit)), "at": time.time()}
         log.debug("Licht im Raum %s bei Bewegung an (%s)", room, "nachts" if night else "tagsüber")
 
-    def _motion_clock(self) -> None:   # a thread of its own: every MOTION_TICK seconds a look in the motion thread
+    def _motion_clock(self) -> None:   # a thread of its own: every MOTION_TICK seconds a look into the rooms
         while not self._stop.wait(MOTION_TICK):
-            if self.zigbee is None or self._motion_ticking:
-                continue
-            self._motion_ticking = True
             try:
-                self._motion_pool.submit(self._motion_tick)
-            except RuntimeError:   # the app is ending
-                return
+                if self.zigbee is not None:
+                    self._motion_looks()
+            except Exception:   # the clock goes on: without it no light goes off
+                log.exception("Fehler beim Licht bei Bewegung")
 
-    def _motion_tick(self, now: float | None = None) -> None:
-        """In the motion thread, every few seconds: what was switched by hand (see _motion_look) – and the light the
-        automation switched on goes off once nobody moved for the room's minutes; with „geht auch aus“ the light
-        switched on by hand as well. A pause after a switching off by hand that is over while someone still moves
+    def _motion_looks(self, now: float | None = None) -> None:
+        """A look into every room with „Licht bei Bewegung“ (or light it left on), each in the motion thread of the
+        room – one that is still busy gets no second one."""
+        for room in {**(self.store.copy("motion_light") or {}), **(self.store.copy("motion_auto") or {})}:
+            if room not in self._motion_ticking:
+                self._motion_ticking.add(room)
+                self._motions.submit(room, self._motion_tick, room, now)
+
+    def _motion_tick(self, room: str, now: float | None = None) -> None:
+        """In the motion thread of the room, every few seconds: what was switched by hand (see _motion_look) – and the
+        light the automation switched on goes off once nobody moved for the room's minutes; with „geht auch aus“ the
+        light switched on by hand as well. A pause after a switching off by hand that is over while someone still moves
         counts as a motion (see _motion_resume)."""
         try:
             now = time.time() if now is None else now
             data = self.store.snapshot()
-            rooms = [r for r in {**(data.get("motion_light") or {}), **(data.get("motion_auto") or {})}
-                     if r in data["rooms"]]
-            for room in rooms:
-                s = self._motion_settings(room, data)
-                lamps = self._motion_look(room, data, s, now)
-                data = self.store.snapshot()
-                auto = (data.get("motion_auto") or {}).get(room) or {}
-                last, limit = self._last_motion(room, data, s, now) or 0.0, s["minutes"] * 60
-                off = []
-                if auto and now - max(last, auto.get("at") or 0.0) >= limit:
-                    off = [x for x in self._light_list(data) if x["id"] in auto["lamps"] and x["state"] == "ON"]
-                    self._motion_keep(room, [])
-                if s["on"] and s["hand_off"]:   # what was switched on by hand goes off too
-                    off += [x for x in lamps if x["state"] == "ON" and not x["lost"] and x["id"] not in
-                            (auto.get("lamps") or []) and now - max(last, self._lamp_on_since.get(x["id"], now)) >= limit]
-                if off:
-                    self._room_switched[room] = time.monotonic()
-                    self._send_lights({x["id"]: {"state": "OFF"} for x in off})
-                    log.debug("Licht im Raum %s aus – %s Minuten ohne Bewegung", room, s["minutes"])
-                else:
-                    self._motion_resume(room, data, s, now, lamps)
+            if room not in data["rooms"]:
+                return
+            s = self._motion_settings(room, data)
+            lamps = self._motion_look(room, data, s, now)
+            data = self.store.snapshot()
+            auto = (data.get("motion_auto") or {}).get(room) or {}
+            last, limit = self._last_motion(room, data, s, now) or 0.0, s["minutes"] * 60
+            off = []
+            if auto and now - max(last, auto.get("at") or 0.0) >= limit:
+                off = [x for x in self._light_list(data) if x["id"] in auto["lamps"] and x["state"] == "ON"]
+                self._motion_keep(room, [])
+            if s["on"] and s["hand_off"]:   # what was switched on by hand goes off too
+                off += [x for x in lamps if x["state"] == "ON" and not x["lost"] and x["id"] not in
+                        (auto.get("lamps") or []) and now - max(last, self._lamp_on_since.get(x["id"], now)) >= limit]
+            if off:
+                self._room_switched[room] = time.monotonic()
+                self._send_lights({x["id"]: {"state": "OFF"} for x in off})
+                log.debug("Licht im Raum %s aus – %s Minuten ohne Bewegung", room, s["minutes"])
+            else:
+                self._motion_resume(room, data, s, now, lamps)
         except ActionError as exc:
             log.warning("Licht bei Bewegung: %s", exc)
         except Exception:
             log.exception("Fehler beim Licht bei Bewegung")
         finally:
-            self._motion_ticking = False
+            self._motion_ticking.discard(room)
 
     def _motion_resume(self, room: str, data: dict, s: dict, now: float, lamps: list[dict]) -> None:
         """The pause after a switching off by hand is over – once per pause: if someone still moves there, that is a

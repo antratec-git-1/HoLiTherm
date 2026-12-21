@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fake_mqtt import FakeBroker, FakeZ2M, button, detector, light, light_state  # noqa: E402
 from heizapp.server import make_server  # noqa: E402
-from heizapp.service import ActionError, Service  # noqa: E402
+from heizapp.service import ActionError, RoomThreads, Service  # noqa: E402
 from heizapp.zigbee import Zigbee  # noqa: E402
 from heizapp.zigbee_net import ZigbeeNet, _definition  # noqa: E402
 
@@ -96,9 +96,14 @@ class Base(unittest.TestCase):
         return service
 
     def settle(self):
-        """Wait until the motion thread (and the switch and coupling threads) have done everything sent so far."""
-        for pool in (self.service._motion_pool, self.service._buttons, self.service._coupler, self.service._motion_pool):
-            pool.submit(lambda: None).result(timeout=40)
+        """Wait until the motion threads (and the switch and coupling threads) have done everything sent so far."""
+        def rooms(threads):
+            for done in [threads.submit(room, lambda: None) for room in list(threads._pools)]:
+                done.result(timeout=40)
+        rooms(self.service._motions)
+        rooms(self.service._buttons)
+        self.service._coupler.submit(lambda: None).result(timeout=40)
+        rooms(self.service._motions)
 
     def move(self, sensor, occupied=True, lux=None):
         """Someone moves in front of the sensor (occupied) – or the sensor says the motion is over."""
@@ -109,8 +114,9 @@ class Base(unittest.TestCase):
         self.settle()      # … and it has done what it means
 
     def tick(self, later=0.0):
-        """A look of the motion thread – later: as if so many seconds had gone by."""
-        self.service._motion_pool.submit(self.service._motion_tick, time.time() + later).result(timeout=40)
+        """A look into every room – later: as if so many seconds had gone by."""
+        self.service._motion_looks(time.time() + later)
+        self.settle()
 
     def lamps(self) -> dict:
         return {x["id"]: x["state"] for x in self.service.state()["lights"]}
@@ -730,6 +736,112 @@ class BatteryTest(Base):
         until(lambda: (self.net.detector(SML) or {}).get("battery") == 100)
         self.service._coupler.submit(self.service._tend_buttons).result(timeout=40)
         self.assertNotIn(SML, self.service.store.data.get("detector_battery_ok") or {})
+
+
+class RoomThreadsTest(unittest.TestCase):
+    def test_in_a_room_one_after_the_other(self):
+        threads, done, free = RoomThreads("test"), [], threading.Event()
+        self.addCleanup(free.set)
+        threads.submit("flur", lambda: (free.wait(30), done.append("Flur 1")))
+        second = threads.submit("flur", done.append, "Flur 2")
+        for room in ("wohnzimmer", None):   # these do not wait for the Flur
+            threads.submit(room, done.append, room).result(timeout=20)
+        self.assertEqual((done, second.done()), (["wohnzimmer", None], False))
+        free.set()
+        second.result(timeout=20)
+        self.assertEqual(done, ["wohnzimmer", None, "Flur 1", "Flur 2"])
+
+
+class SeveralRoomsTest(Base):
+    """On the real Pi (21.12.2026): a lamp without power in one room kept the app busy for 6 s – the light of the next
+    room, entered 3 s later, came on that much too late. No room waits for another."""
+
+    def setUp(self):
+        super().setUp()
+        self.on(self.flur)
+        self.on(self.wohn)
+
+    @mock.patch("heizapp.service.LIGHT_ANSWER", 15.0)
+    def test_a_lamp_without_power_holds_up_no_other_room(self):
+        self.z2m.asleep.add(INNR)   # switched off at the wall
+        self.z2m.move(SML)
+        until(lambda: self.lamps()[FLOALT] == "ON")   # the other lamp of its room – and the app waits for the Innr
+        self.z2m.move(VALL)
+        until(lambda: self.lamps()[HUE] == "ON")   # not only after 15 s
+        self.assertEqual(self.lamps()[INNR], "OFF")
+        self.z2m.report(INNR, state="ON", brightness=254)   # power again, as wanted: the wait is over
+        self.settle()
+        auto = self.service.store.data["motion_auto"]
+        self.assertEqual({room: auto[room]["lamps"] for room in auto},
+                         {self.flur: sorted([FLOALT, INNR]), self.wohn: [HUE]})
+
+    @mock.patch("heizapp.service.LIGHT_ANSWER", 15.0)
+    def test_switching_off_holds_up_no_other_room(self):
+        self.move(SML)
+        self.move(SML, False)
+        self.assertEqual(self.lamps(), {FLOALT: "ON", INNR: "ON", HUE: "OFF"})
+        self.z2m.asleep.add(INNR)
+        self.service._motion_looks(time.time() + 3600)   # nobody moved for long
+        until(lambda: self.lamps()[FLOALT] == "OFF")     # … and the app waits for the Innr
+        self.z2m.move(VALL)
+        until(lambda: self.lamps()[HUE] == "ON")
+        self.z2m.report(INNR, state="OFF")
+        self.settle()
+
+    def test_the_clock_looks_into_every_room(self):
+        """By itself, every MOTION_TICK seconds – and a room that is still busy gets one look, not one each time."""
+        self.move(SML)
+        self.move(SML, False)
+        self.move(VALL)
+        self.move(VALL, False)
+        self.assertEqual(self.lamps(), {FLOALT: "ON", INNR: "ON", HUE: "ON"})
+        with self.service.store.edit() as d:
+            for auto in d["motion_auto"].values():
+                auto["at"] -= 3600
+        seen, look, free = [], self.service._motion_look, threading.Event()
+        self.addCleanup(free.set)
+        self.service._motions.submit(self.flur, free.wait, 30)   # the Flur is busy
+        with mock.patch.object(self.service, "_motion_look", lambda room, *rest: (seen.append(room), look(room, *rest))[1]), \
+                mock.patch.object(self.service, "_last_motion", return_value=None), \
+                mock.patch("heizapp.service.MOTION_TICK", 0.05):
+            clock = threading.Thread(target=self.service._motion_clock, daemon=True)
+            clock.start()
+            until(lambda: self.lamps()[HUE] == "OFF" and seen.count(self.wohn) > 5)
+            self.assertNotIn(self.flur, seen)
+            self.assertEqual((self.lamps()[FLOALT], self.lamps()[INNR]), ("ON", "ON"))
+            self.service._stop.set()
+            clock.join(timeout=10)
+            free.set()
+            self.settle()
+        self.assertEqual(seen.count(self.flur), 1)
+        self.assertEqual(self.lamps(), {FLOALT: "OFF", INNR: "OFF", HUE: "OFF"})
+
+    def test_an_error_does_not_stop_the_clock(self):
+        calls = []
+
+        def looks():
+            calls.append(1)
+            raise OSError("no data")
+        with mock.patch.object(self.service, "_motion_looks", looks), mock.patch("heizapp.service.MOTION_TICK", 0.02), \
+                self.assertLogs("heizapp.service", "ERROR"):
+            clock = threading.Thread(target=self.service._motion_clock, daemon=True)
+            clock.start()
+            until(lambda: len(calls) > 2)
+            self.service._stop.set()
+            clock.join(timeout=10)
+
+    def test_a_sensor_that_just_went_to_another_room(self):
+        """Its motion was still for the room it was in: it switches neither there nor in the new one."""
+        free = threading.Event()
+        self.addCleanup(free.set)
+        self.service._motions.submit(self.wohn, free.wait, 30)
+        with mock.patch.object(self.service._motions, "submit", wraps=self.service._motions.submit) as submit:
+            self.z2m.move(VALL)
+            until(lambda: submit.called)   # its motion waits in the Wohnzimmer
+        self.service.set_detector_room(VALL, {"room": self.flur})
+        free.set()
+        self.settle()
+        self.assertEqual(self.lamps(), {FLOALT: "OFF", INNR: "OFF", HUE: "OFF"})
 
 
 class ApiTest(Base):

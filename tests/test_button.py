@@ -85,9 +85,13 @@ class Base(unittest.TestCase):
         self.settle()
 
     def settle(self):
-        """Wait until the switch thread and the coupling thread have done everything sent to them so far."""
-        for pool in (self.service._buttons, self.service._coupler, self.service._buttons):
-            pool.submit(lambda: None).result(timeout=40)
+        """Wait until the switch threads and the coupling thread have done everything sent to them so far."""
+        def rooms():
+            for done in [self.service._buttons.submit(room, lambda: None) for room in list(self.service._buttons._pools)]:
+                done.result(timeout=40)
+        rooms()
+        self.service._coupler.submit(lambda: None).result(timeout=40)
+        rooms()
 
     def tend(self):
         self.service._coupler.submit(self.service._tend_buttons)
@@ -390,6 +394,22 @@ class BatteryTest(Base):
         self.tend()
         self.z2m.report(RODRET, battery=10)    # … nearly empty some day: the notice again
         until(lambda: self.service.state()["notices"])
+
+
+class SeveralRoomsTest(Base):
+    @mock.patch("heizapp.service.LIGHT_ANSWER", 15.0)
+    def test_a_lamp_without_power_holds_up_no_other_room(self):
+        """No room waits for another: the app still waits for the lamp of the Flur, the Wohnzimmer switches at once."""
+        self.service.set_button_room(SONOFF, {"room": self.flur})
+        self.service.set_button_room(RODRET, {"room": self.wohn})
+        self.settle()
+        self.z2m.asleep.add(INNR)   # switched off at the wall
+        self.z2m.press(SONOFF)
+        until(lambda: self.app_sets(INNR))
+        self.z2m.press(RODRET, "on")   # not coupled yet: the app switches
+        until(lambda: self.lamps() == {FLOALT: "ON", INNR: "OFF", HUE: "ON"})   # not only after 15 s
+        self.z2m.report(INNR, state="ON")   # power again: the wait is over
+        self.settle()
 
 
 class ApiTest(Base):
