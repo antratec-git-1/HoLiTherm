@@ -169,7 +169,8 @@ App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener 
   und Steckdose, in vier Schritten: *Was?* · *So geht's* (eine kurze Anleitung; die App sucht dabei selbst – im WLAN,
   über Zigbee oder bei einem Raumfühler und einer Steckdose in beidem) · *Gefunden* (**Übernehmen**; ein Zigbee-Gerät meldet sich von
   selbst) · *Wohin?* (der Raum, bei einer Steckdose ab 0.4.19 erst, was an ihr hängt, dann ihre Heizung oder – ohne
-  Heizung – ihr Raum). Eine AeroFlow lässt
+  Heizung – ihr Raum). Kommen in einer Suche mehrere Zigbee-Geräte dazu, fragt die App ab 0.5.15 bei jedem nach Name und
+  Raum („1 von 2“) – bis 0.5.14 nur beim ersten, die anderen musste man danach einzeln suchen. Eine AeroFlow lässt
   sich weiter von Hand mit
   Adresse und Token eintragen. Jedes Gerät trägt das Schild „WLAN“ oder „Zigbee“; Raum, Heizung, Firmware und
   **Entfernen …** stehen direkt beim Gerät.
@@ -749,9 +750,10 @@ einem Thermostat auslesen und ein Raumfühler für die SONOFF-Thermostate (beim 
   einmal auf Zigbee umgestellt werden (unten, „Aqara W600“). An einer
   [Steckdose](#zigbee-steckdosen-mit-strommessung): ihre Taste 5 Sekunden halten, bis das blaue Licht langsam blinkt.
   Nach etwa einer Minute steht das Gerät da („✓ angelernt“), und **Weiter** fragt nach Name und Raum (bei einer
-  Steckdose: nach ihrer Heizung); ließ es sich nicht anlernen, steht dort **Entfernen …**. Mehrere Geräte gehen nacheinander in
-  derselben Suche; klappt es nicht, das Gerät zum Anlernen näher an den Pi bringen. **Abbrechen** oder **Fertig**
-  schließt das Zigbee-Netz wieder. Ist Zigbee noch nicht eingerichtet, führt der Ablauf zu „Verbindungen“ ›
+  Steckdose: nach ihrer Heizung); ließ es sich nicht anlernen, steht dort **Entfernen …**. Mehrere Geräte gehen in
+  derselben Suche: Nach **Fertig** oder **Später** kommt das nächste dran (ab 0.5.15); wird eins noch angelernt, wartet
+  die App darauf. Klappt es nicht, das Gerät zum Anlernen näher an den Pi bringen. **Abbrechen** oder das letzte
+  **Fertig** schließt das Zigbee-Netz wieder. Ist Zigbee noch nicht eingerichtet, führt der Ablauf zu „Verbindungen“ ›
   „Zigbee-Funk“.
 - **Entfernen …** (unter „Geräte“, bei einem Thermostat oder einer Steckdose) meldet es im Zigbee-Netz ab. Antwortet es nicht (es
   schläft oder ist zu weit weg), bietet die Seite **Trotzdem entfernen** an: Dann vergisst der Pi es, ohne auf die
@@ -1070,7 +1072,8 @@ bleibt an, geschaltet wird in der App.
 - **Anlernen:** *Einrichtung › Geräte* › **+ Gerät hinzufügen** › „Lampe“. Die App sagt je Hersteller, wie man die
   Lampe zurücksetzt, damit sie ein neues Netz sucht – Hue: in der Hue-App löschen, ohne Hue-App 5-mal 2 Sekunden aus
   und 8 Sekunden an; FLOALT: 6-mal kurz aus und wieder an; JETSTRÖM: die Reset-Taste am Netzteil; Innr: nach der
-  Anleitung von Innr. Im letzten Schritt „Wohin?“ bekommt die Lampe ihren Namen und ihren Raum.
+  Anleitung von Innr. Im letzten Schritt „Wohin?“ bekommt die Lampe ihren Namen und ihren Raum. Kommen mehrere Lampen in
+  einer Suche dazu, zeigt **Blinken lassen** dort, welche gerade gemeint ist (ab 0.5.15).
 - **Einrichtung:** *Geräte › Licht* – je Lampe Name, Raum, Schalten, Helligkeit, Lichtfarbe und Farbe (wie unter
   „Einstellen ›“, zum Ausprobieren), **Beim Einschalten** und **Entfernen …**. Unter „Beim Einschalten“ stehen die
   Helligkeit (10 bis 100 %) und die Lichtfarbe, die die App bei jedem Einschalten einstellt; „wie zuletzt“ lässt die
@@ -1172,14 +1175,16 @@ Ab 0.4.24. Ein Bewegungsmelder mit Zigbee schaltet das Licht seines Raums ein, w
 wieder aus, wenn eine Weile nichts mehr los ist – auch mehrere Melder im selben Raum, etwa an beiden Enden des Flurs.
 
 - **Welche:** jeder Melder, den Zigbee2MQTT mit Bewegung ja/nein (`occupancy`) kennt; nachgebaut sind der Hue
-  Bewegungsmelder (SML001 und SML003) und der IKEA VALLHORN. Was ein Melder sonst noch kann – Helligkeit in Lux,
-  Temperatur, Empfindlichkeit, ein Licht, das bei Bewegung blinkt –, liest die App aus seiner Beschreibung in
-  Zigbee2MQTT.
+  Bewegungsmelder (SML001 und SML003), der IKEA VALLHORN und (ab 0.5.15) der SONOFF SNZB-03P. Was ein Melder sonst noch
+  kann – Helligkeit in Lux oder nur hell und dunkel, Temperatur, Empfindlichkeit, ein Licht, das bei Bewegung blinkt –,
+  liest die App aus seiner Beschreibung in Zigbee2MQTT.
 - **Über den Pi:** Anders als die Schalter koppelt die App einen Melder nicht direkt mit den Lampen – das Licht
   schaltet die App. Ist der Pi aus, geht das Licht bei Bewegung nicht an.
 - **Anlernen:** *Einrichtung › Geräte* (oder im Raum) › **+ Gerät hinzufügen** › „Bewegungsmelder“. Hue: die Setup-Taste hinten 3 bis
   5 Sekunden halten, bis das Licht rot blinkt (der ältere SML001: danach noch einmal halten, bis es orange blinkt);
-  VALLHORN: die Kopplungstaste 4-mal kurz drücken. Im letzten Schritt „Wohin?“ bekommt der Melder Name und Raum; der
+  VALLHORN: die Kopplungstaste 4-mal kurz drücken; SNZB-03P: die Taste 5 Sekunden halten, bis das rote Licht langsam
+  blinkt – blinkt nichts, steckt noch der Schutzstreifen an der Batterie (den Deckel mit einer Münze aufdrehen und ihn
+  herausziehen). Im letzten Schritt „Wohin?“ bekommt der Melder Name und Raum; der
   Haken „Dort das Licht bei Bewegung einschalten“ (vorgewählt) schaltet es für den Raum ein.
 - **Licht bei Bewegung** (je Raum mit Melder, ab Werk aus; ab 0.4.25 in der Raum-Ansicht im Abschnitt „Licht“ –
   unter *Geräte › Sensoren* steht nur noch der Weg dorthin, bis 0.4.30 unter *Geräte › Licht*):
@@ -1189,6 +1194,11 @@ wieder aus, wenn eine Weile nichts mehr los ist – auch mehrere Melder im selbe
   - **Nur, wenn es dunkel ist** (ab Werk aus): dunkler als 1 bis 2000 Lux (ab Werk 30). Bei brennendem Licht misst der
     Melder mehr – darum nimmt die App, was er zuletzt bei ausgeschaltetem Licht gemessen hat (höchstens 2 Stunden alt;
     bei mehreren Meldern den dunkelsten). Weiß sie es nicht, geht das Licht an.
+  - **Melder ohne Lux** (SONOFF SNZB-03P, ab 0.5.15 – vorher hatte „Nur, wenn es dunkel ist“ mit ihm keine Wirkung): Er
+    sagt nur „hell“ oder „dunkel“, einmal je Bewegung und erst etwa eine halbe Sekunde nach ihr. Darauf wartet das
+    Licht, höchstens 1,5 Sekunden; kommt nichts, geht es an, außer er hat in den letzten 2 Stunden „hell“ gesagt. War es
+    in der letzten halben Stunde „dunkel“, geht es ohne Warten an. „Hell“, während eine Lampe brennt, zählt nicht. Ab
+    wann es für ihn dunkel ist, steckt im Melder und lässt sich nicht einstellen.
   - **Licht, das jemand von Hand eingeschaltet hat,** bleibt an (ab Werk) oder geht auch aus. Schaltet jemand ein Licht
     von Hand ein, das die Bewegung eingeschaltet hatte, gilt es als von Hand eingeschaltet.
   - **Von Hand ausgeschaltet:** Schaltet jemand das Licht aus (Startseite, Einrichtung, Schalter oder ein Licht, das
@@ -1218,13 +1228,17 @@ wieder aus, wenn eine Weile nichts mehr los ist – auch mehrere Melder im selbe
   (`uebergabe/demo_server.py … licht`). Mit einem echten Hue Bewegungsmelder (SML001) am 29.11.2026: Seine Bewegung
   kommt an, und sind alle Lampen aus, geht das Licht an. Was 0.4.30 ändert (eine Lampe brennt schon, nach der Pause),
   ist nur simuliert geprüft; offen ist auch, wie lange der echte Melder nach der letzten Bewegung „Bewegung“ meldet.
+  Mit einem echten SONOFF SNZB-03P (Firmware 2.2.1) am 21.12.2026, noch mit 0.5.14: Er wird erkannt, seine Bewegung
+  schaltet das Licht ein, und sein „dunkel“ kam 0,48 Sekunden nach der Bewegung – so spricht auch der nachgebaute. „Nur,
+  wenn es dunkel ist“ mit ihm ist nur simuliert geprüft.
 - **Schnittstelle:** mit PIN `PUT /api/detectors/<IEEE-Adresse>/name` (`{"name": "…"}`, leer für keinen), `…/room`
   (`{"room": "<Raum>"}`, `null` für keinen), `…/settings` (`{"sensitivity": "high"}` – einer der Werte in
   `sensitivities` – oder `{"led": true}`) und `PUT /api/rooms/<Raum>/motion` mit einem oder mehreren von `on`,
   `minutes`, `day_level`, `day_color`, `night`, `night_from`, `night_to` (`"22:00"`), `night_level`, `night_color`,
   `dark_only`, `lux`, `hand_off`, `pause`, `lamps` und `detectors` (Listen von IEEE-Adressen, `null` für alle des
   Raums); ohne PIN `POST /api/notices/batterie-<IEEE-Adresse>/ok`. In `GET /api/state` steht `detectors`: je Melder
-  `id`, `name`, `model`, `room`, `moving`, `moved`, `lux`, `temperature`, `battery`, `sensitivity`, `sensitivities`,
+  `id`, `name`, `model`, `room`, `moving`, `moved`, `lux`, `bright` (`true`/`false`), `measures` (was er misst: `"lux"`,
+  `"bright"` für nur hell und dunkel, oder `null`), `temperature`, `battery`, `sensitivity`, `sensitivities`,
   `led`, `led_settable`, `silent` und `heard`; je Raum mit Melder `motion`: die Einstellungen und `auto`, `night_now`,
   `off_at`, `pause_until`, `moving`, `moved` und `detectors`.
 
@@ -1410,12 +1424,15 @@ wie schnell und wie zuverlässig echte Lampen antworten, prüfen die Tests nicht
 einen SONOFF-Taster nachbaut – Koppeln beim nächsten Druck, ein Raumwechsel ohne Druck, Lampen, die den Raum wechseln,
 ein Druck ins Leere, eine Kopplung, die nicht klappt, ein alter Tastendruck nach einem Neustart und die
 Batterie-Meldung; wie echte Schalter sich verhalten, prüfen die Tests nicht. Die Bewegungsmelder prüft
-`tests/test_motion.py` mit Meldern, die `tests/fake_mqtt.py` wie zwei Hue-Melder und einen IKEA VALLHORN nachbaut –
-Licht an und nach der Zeit wieder aus, mehrere Melder in einem Raum, tagsüber und nachts, nur wenn es dunkel ist, von
+`tests/test_motion.py` mit Meldern, die `tests/fake_mqtt.py` wie zwei Hue-Melder, einen IKEA VALLHORN und einen SONOFF
+SNZB-03P nachbaut – Licht an und nach der Zeit wieder aus, mehrere Melder in einem Raum, tagsüber und nachts, nur wenn es
+dunkel ist (auch mit einem Melder, der erst nach der Bewegung „hell“ oder „dunkel“ sagt: das „hell“ vom eigenen Licht,
+ein altes „dunkel“ am Morgen, ein Wort, das verloren geht oder erst nach der Bewegung kommt), von
 Hand ein- und ausgeschaltet, Pause, ein Neustart, ein verstummter Melder, Entfernen und die Batterie-Meldung; wie ein
-echter Melder sich verhält, prüfen die Tests nicht. Die Zigbee-Raumfühler prüft `tests/test_climate.py` mit Fühlern,
-die `tests/fake_mqtt.py` wie einen SONOFF SNZB-02P und einen Aqara-Fühler nachbaut – Erkennen (ein Melder oder Schalter,
-der auch Temperatur misst, bleibt, was er ist), Messwerte für Raum, Verlauf und Kalibrierung, ein Fühler, der lange
+echter Melder sich verhält, prüfen die Tests nicht. Dass die App bei mehreren Geräten aus einer Suche jedes nach Name und
+Raum fragt, macht die Seite im Browser – angesehen in der Demo, ohne eigenen Test. Die Zigbee-Raumfühler prüft
+`tests/test_climate.py` mit Fühlern, die `tests/fake_mqtt.py` wie einen SONOFF SNZB-02P und einen Aqara-Fühler
+nachbaut – Erkennen (ein Melder oder Schalter, der auch Temperatur misst, bleibt, was er ist), Messwerte für Raum, Verlauf und Kalibrierung, ein Fühler, der lange
 schweigt und wiederkommt, Batterie-Meldung, Entfernen, ein Fühler, der im Zigbee-Netz fehlt, und „Auf 0,2 °C stellen“ (wach, schlafend
 und ein Aqara, der es nicht kann); wie oft echte Fühler melden, prüfen die Tests nicht. Was nach dem Anlernen und
 nach einem Neustart von Zigbee2MQTT passiert (ab 0.5.2), prüfen `tests/test_zigbee.py` (eine neue Lampe oder Steckdose,

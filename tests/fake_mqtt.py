@@ -13,7 +13,7 @@ with a fresh last_seen; …/get brings the state, too. A thermostat in `asleep` 
 Its plugs behave like the SONOFF S60ZBTPF (plug with power metering, a router): …/set takes state (ON, OFF, TOGGLE)
 and power_on_behavior (off, on, toggle, previous); switched off, it measures nothing. What it measures is made up –
 report() sets it, as if a heater behind it heated. join_kind says what joins during a search: a thermostat, a plug or
-a lamp (light_kind: which one).
+a lamp (light_kind: which one); join_more: what else joins in the same search.
 
 Its lamps behave as Zigbee2MQTT's light converters describe them (zigbee-herdsman-converters, read on 27.11.2026):
 …/set takes state (ON, OFF, TOGGLE), brightness (0–254; it switches the lamp on, 0 off), brightness_step and
@@ -24,7 +24,9 @@ answers nothing.
 Its motion sensors behave as the device pages of Zigbee2MQTT describe them (Hue motion sensor 1st and 2nd
 generation, IKEA VALLHORN, read on 28.11.2026): move() is someone moving or no longer – occupancy, with the brightness
 (illuminance, in lux) –; …/set takes motion_sensitivity, led_indication and occupancy_timeout (the Hue) and publishes
-the new state. A sensor in `asleep` answers nothing.
+the new state. A sensor in `asleep` answers nothing. The SONOFF SNZB-03P measures no lux: it says „dim“ or „bright“
+(illumination) once per motion, word_after seconds after the motion itself, which it says twice – as a real one did
+(firmware 2.2.1, 21.12.2026); until then Zigbee2MQTT repeats its last word.
 
 Its room sensors (temperature and humidity – SONOFF SNZB-02P, Aqara) sleep and report by themselves: report() is a
 new reading, as if the room had warmed up.
@@ -462,12 +464,13 @@ def button(ieee: str, kind: str = "rodret", interview: str = "SUCCESSFUL") -> di
             "interview_completed": done, "interview_state": interview, "endpoints": {}}
 
 
-# three motion sensors as bridge/devices lists them: Zigbee model id, Zigbee2MQTT's model, maker, description, the
+# four motion sensors as bridge/devices lists them: Zigbee model id, Zigbee2MQTT's model, maker, description, the
 # sensitivities it takes (None: none to set) – as on the device pages of Zigbee2MQTT
 DETECTORS = {"hue": ("SML001", "9290012607", "Philips", "Hue motion sensor", ["low", "medium", "high"]),
              "hue2": ("SML003", "9290030675", "Philips", "Hue motion sensor",
                       ["low", "medium", "high", "very_high", "max"]),
-             "vallhorn": ("VALLHORN Wireless Motion Sensor", "E2134", "IKEA", "VALLHORN wireless motion sensor", None)}
+             "vallhorn": ("VALLHORN Wireless Motion Sensor", "E2134", "IKEA", "VALLHORN wireless motion sensor", None),
+             "snzb03p": ("SNZB-03P", "SNZB-03P", "SONOFF", "Zigbee PIR sensor", None)}
 DETECTOR_MODELS = {model_id for model_id, *_ in DETECTORS.values()}
 
 
@@ -524,6 +527,11 @@ def detector_state(occupied: bool = False, lux: int = 12, battery: int = 100) ->
             "motion_sensitivity": "high", "led_indication": False, "occupancy_timeout": 0, "linkquality": 116}
 
 
+def snzb03p_state(battery: int = 100) -> dict:
+    """The state of a SONOFF SNZB-03P – without illumination until its first motion."""
+    return {"occupancy": False, "motion_timeout": 60, "battery": battery, "voltage": 3000, "linkquality": 220}
+
+
 def detector(ieee: str, kind: str = "hue", interview: str = "SUCCESSFUL") -> dict:
     """A motion sensor as bridge/devices lists it – an end device on a battery that sleeps."""
     model_id, model, vendor, description, sensitivities = DETECTORS[kind]
@@ -536,7 +544,14 @@ def detector(ieee: str, kind: str = "hue", interview: str = "SUCCESSFUL") -> dic
                 "value_min": 0, "value_max": 100},
                {"type": "enum", "name": "identify", "property": "identify", "access": 2, "values": ["identify"]},
                {"type": "numeric", "name": "linkquality", "property": "linkquality", "access": 1}]
-    if sensitivities:   # the Hue
+    if kind == "snzb03p":   # no lux and nothing to identify it by
+        exposes = [exposes[0], *exposes[2:3], exposes[-1],
+                   {"type": "numeric", "name": "motion_timeout", "property": "motion_timeout", "access": 7,
+                    "value_min": 5, "value_max": 60},
+                   {"type": "enum", "name": "illumination", "property": "illumination", "access": 1,
+                    "values": ["dim", "bright"]},
+                   {"type": "numeric", "name": "voltage", "property": "voltage", "access": 5, "unit": "mV"}]
+    elif sensitivities:   # the Hue
         exposes += [{"type": "numeric", "name": "temperature", "property": "temperature", "access": 1, "unit": "°C"},
                     {"type": "enum", "name": "motion_sensitivity", "property": "motion_sensitivity", "access": 7,
                      "values": sensitivities},
@@ -604,7 +619,9 @@ class FakeZ2M:
         self.light_kind = "floalt"          # … which lamp (see LIGHTS)
         self.button_kind = "rodret"         # … which switch (see BUTTONS)
         self.detector_kind = "hue"          # … which motion sensor (see DETECTORS)
+        self.word_after = 0.48              # seconds after a motion a SNZB-03P says „dim“ or „bright“ (as the real one)
         self.climate_kind = "snzb02p"       # … which room sensor (see CLIMATES)
+        self.join_more: list[tuple[float, str, str]] = []   # … more in the same search: (seconds after it, what, which)
         self.groups: dict[str, dict] = {}   # friendly name -> {id, members: [ieee]}
         self.next_group = 1
         self.binds: dict[str, set[str]] = {}   # switch -> the groups it is coupled with
@@ -668,7 +685,8 @@ class FakeZ2M:
         """The state a device starts with – a plug's, a lamp's or a thermostat's."""
         model = self._model(ieee)
         return (plug_state() if model == PLUG_MODEL else light_state() if model in LIGHT_MODELS
-                else button_state() if model in BUTTON_MODELS else detector_state() if model in DETECTOR_MODELS
+                else button_state() if model in BUTTON_MODELS else snzb03p_state() if model == "SNZB-03P"
+                else detector_state() if model in DETECTOR_MODELS
                 else climate_state() if model in CLIMATE_MODELS else w600_state() if model == W600_MODEL
                 else trv_state())
 
@@ -702,15 +720,19 @@ class FakeZ2M:
         self._values(ieee)
 
     # a person at a motion sensor
-    def move(self, ieee: str, occupied: bool = True, lux: int | None = None) -> None:
+    def move(self, ieee: str, occupied: bool = True, lux: int | None = None, bright: bool | None = None) -> None:
         """Someone begins to move in front of the sensor (occupied) – or it says that the motion is over; lux: the
-        brightness it measured with it."""
+        brightness it measured with it; bright: what a SNZB-03P says of it a moment later (None: that word gets lost)."""
         with self.lock:
-            state = self.states.setdefault(ieee, detector_state())
+            state = self.states.setdefault(ieee, self._fresh(ieee))
             state["occupancy"] = occupied
             if lux is not None:
                 state["illuminance"] = lux
         self._values(ieee)
+        if self._model(ieee) == "SNZB-03P":   # it says it twice
+            self._values(ieee)
+            if bright is not None:
+                later(self.word_after, lambda: self.report(ieee, illumination="bright" if bright else "dim"))
 
     def wake(self, ieee: str) -> None:
         """Someone presses the button of a room sensor: it is awake for awake_for seconds."""
@@ -1098,6 +1120,8 @@ class FakeZ2M:
                 self._info()
                 if seconds and self.join_after is not None:
                     later(self.join_after, self._join)
+                    for after, what_more, which in self.join_more:
+                        later(self.join_after + after, lambda more=(what_more, which): self._join(*more))
         elif what == "device/remove":
             ieee, force = body.get("id"), body.get("force") is True
             with self.lock:
@@ -1290,15 +1314,15 @@ class FakeZ2M:
 
         later(self.ota_every, lambda: step(0))
 
-    def _join(self) -> None:
+    def _join(self, what: str | None = None, which: str | None = None) -> None:
         """A thermostat whose middle button was held for 2 s (a plug whose button was held for 5 s, a lamp that was
-        reset): it joins, is interviewed, reports its values."""
-        kind, switch, sensor, room = self.light_kind, self.button_kind, self.detector_kind, self.climate_kind
-        make = plug if self.join_kind == "plug" else (lambda i, *a: light(i, kind, *a)) if self.join_kind == "light" \
-            else (lambda i, *a: button(i, switch, *a)) if self.join_kind == "button" \
-            else (lambda i, *a: detector(i, sensor, *a)) if self.join_kind == "detector" \
-            else (lambda i, *a: climate(i, room, *a)) if self.join_kind == "climate" \
-            else w600 if self.join_kind == "w600" else thermostat
+        reset): it joins, is interviewed, reports its values. what, which: of join_more, else as set for the search."""
+        what = what or self.join_kind
+        build, kind = {"light": (light, self.light_kind), "button": (button, self.button_kind),
+                       "detector": (detector, self.detector_kind),
+                       "climate": (climate, self.climate_kind)}.get(what, (None, None))
+        make = (lambda i, *a: build(i, which or kind, *a)) if build \
+            else plug if what == "plug" else w600 if what == "w600" else thermostat
         with self.lock:
             if not (self.online and self.permit_end and self.permit_end > time.time()):
                 return

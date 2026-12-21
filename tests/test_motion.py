@@ -2,10 +2,13 @@
 and „Licht bei Bewegung“: a motion switches the room's lamps on (by day and at night with their own brightness and
 colour of light, with „Nur wenn es dunkel ist“ only when the sensor measured it dark enough while the lamps were off),
 nobody moving for the room's minutes switches off what the automation switched on – not what someone switched on by
-hand –, switched off by hand it waits its pause; its sensitivity and light, its battery on the start page.
+hand –, switched off by hand it waits its pause; its sensitivity and light, its battery on the start page. „Nur wenn es
+dunkel ist“ also with a sensor without lux (SONOFF SNZB-03P, 0.5.15), which says „dim“ or „bright“ half a second after
+the motion.
 
 Mosquitto and Zigbee2MQTT are played by tests/fake_mqtt.py – nothing real is reached. How the real Hue motion sensor
-reports a motion and when it says that the motion is over is to be checked on the device.
+reports a motion and when it says that the motion is over is to be checked on the device; the SNZB-03P speaks here as a
+real one did on 21.12.2026.
 """
 from __future__ import annotations
 
@@ -34,6 +37,7 @@ from heizapp.zigbee_net import ZigbeeNet, _definition  # noqa: E402
 PASSWORD = "app-passwort-nur-fuer-den-test"
 FLOALT, INNR, HUE, RODRET = "0x8c65a3fffe1d00f1", "0x8c65a3fffe1d00f2", "0x8c65a3fffe1d00f3", "0x8c65a3fffe1d00b1"
 SML, SML2, VALL = "0x8c65a3fffe1d0a01", "0x8c65a3fffe1d0a02", "0x8c65a3fffe1d0a03"
+SNZB = "0x8c65a3fffe1d0a04"
 DAY, NIGHT = datetime(2026, 11, 28, 14, 0), datetime(2026, 11, 28, 23, 30)
 
 
@@ -148,7 +152,7 @@ class RecognitionTest(Base):
             _definition({"definition": {"model": "X", "vendor": "Y", "exposes": exposes}}, device)
             return device["detector"], device["detector_caps"], device["button"]
         occupancy = {"type": "binary", "name": "occupancy", "property": "occupancy", "access": 1}
-        self.assertEqual(kind([occupancy]), (True, {"prop": "occupancy", "lux": False, "temp": False,
+        self.assertEqual(kind([occupancy]), (True, {"prop": "occupancy", "lux": False, "bright": False, "temp": False,
                                                     "sensitivity": None, "led": False}, False))
         presence = {"type": "binary", "name": "presence", "property": "presence", "access": 1}
         self.assertEqual(kind([presence])[1]["prop"], "presence")   # a sensor that also sees people sitting still
@@ -159,6 +163,9 @@ class RecognitionTest(Base):
         self.assertEqual(kind([lamp, occupancy])[0], False)   # a lamp with a sensor is a lamp
         read_only = {"type": "enum", "property": "motion_sensitivity", "access": 1, "values": ["low"]}
         self.assertIsNone(kind([occupancy, read_only])[1]["sensitivity"])   # only what can be set
+        words = {"type": "enum", "name": "illumination", "property": "illumination", "access": 1}
+        self.assertTrue(kind([occupancy, {**words, "values": ["dim", "bright"]}])[1]["bright"])   # a SNZB-03P
+        self.assertFalse(kind([occupancy, {**words, "values": ["low", "high"]}])[1]["bright"])    # words not known
 
     def test_old_news_is_no_motion(self):
         said = []
@@ -469,6 +476,180 @@ class DarkTest(Base):
         self.tick()
         self.move(SML)
         self.assertEqual(self.lamps()[FLOALT], "ON")
+
+
+class DaylightTest(Base):
+    """A SONOFF SNZB-03P in the Bad, with the Hue lamp: „Nur wenn es dunkel ist“ goes by its „dim“ or „bright“."""
+
+    def setUp(self):
+        super().setUp()
+        self.wait_for_the_word(20)   # a slow computer must not end the wait before the word
+        self.z2m.devices.append(detector(SNZB, "snzb03p"))
+        self.z2m._devices()
+        self.z2m._values(SNZB)
+        until(lambda: (self.net.detector(SNZB) or {}).get("battery"))
+        self.bad = self.service.create_room({"name": "Bad"})["id"]
+        self.service.set_light_room(HUE, {"room": self.bad})
+        self.service.set_detector_room(SNZB, {"room": self.bad})
+        self.settle()
+        self.on(self.bad, dark_only=True, pause=0)
+        self.tick()   # the lamp is off
+
+    def wait_for_the_word(self, seconds):
+        patch = mock.patch("heizapp.service.DAYLIGHT_WAIT", seconds)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def walk(self, bright) -> list[str]:
+        """Someone walks in, a moment later the sensor says it is bright or not: the lamp before that word and after it."""
+        self.move(SNZB, False)
+        self.move(SNZB)
+        before = self.lamps()[HUE]
+        time.sleep(0.2)   # sooner it would be Zigbee2MQTT's repetition
+        self.z2m.report(SNZB, illumination="bright" if bright else "dim")
+        until(lambda: self.net.detector(SNZB)["bright_at"] and
+              self.net.detector(SNZB)["bright_at"] >= self.net.detector(SNZB)["since"])
+        time.sleep(0.05)
+        self.settle()
+        return [before, self.lamps()[HUE]]
+
+    def move(self, sensor, occupied=True, lux=None):
+        if sensor != SNZB:
+            return super().move(sensor, occupied, lux)
+        before = self.net.detector(sensor)["seq"]
+        self.z2m.move(sensor, occupied)
+        until(lambda: self.net.detector(sensor)["seq"] >= before + 2)   # it says it twice
+        time.sleep(0.05)
+        self.settle()
+
+    def lamp_off(self):
+        self.service.switch_light(HUE, {"on": False})
+        self.settle()
+        self.tick()
+
+    def later(self, seconds=3 * 3600):
+        """As if hours had gone by: what the sensor said is too old to go by – Zigbee2MQTT repeats it all the same."""
+        m = self.net._motion[SNZB]
+        m.update({key: m[key] - seconds for key in ("at", "since", "bright_at") if m[key]})
+        self.service._daylight = {k: (word, at - seconds) for k, (word, at) in self.service._daylight.items()}
+        self.service._room_dark = {k: at - seconds for k, at in self.service._room_dark.items()}
+
+    def seen(self) -> dict:
+        return next(x for x in self.service.state()["detectors"] if x["id"] == SNZB)
+
+    def test_recognised(self):
+        self.assertEqual({k: self.seen()[k] for k in ("model", "measures", "lux", "bright", "temperature", "battery",
+                                                      "sensitivities", "led_settable")},
+                         {"model": "SONOFF SNZB-03P", "measures": "bright", "lux": None, "bright": None,
+                          "temperature": None, "battery": 100, "sensitivities": [], "led_settable": False})
+        self.assertEqual([x["measures"] for x in self.service.state()["detectors"]], ["lux", "lux", "lux", "bright"])
+        self.assertEqual(self.service.set_motion(self.bad, {"dark_only": True})["message"],
+                         "„Bad“: Licht bei Bewegung nur, wenn es dunkel ist.")
+        self.walk(True)
+        self.assertIs(self.seen()["bright"], True)
+
+    def test_as_the_real_one_speaks(self):
+        self.wait_for_the_word(1.5)
+        self.z2m.move(SNZB, True, bright=False)   # „Bewegung“ twice, half a second later „dim“
+        until(lambda: self.lamps()[HUE] == "ON")
+        self.assertIs(self.seen()["bright"], False)
+
+    def test_dark_after_the_lamps_own_light(self):
+        """The evening as others had it with this sensor: at the last motion the lamp was on, so it said „bright“ –
+        and says so again when the next one begins, half a second before its „dim“."""
+        self.assertEqual(self.walk(False), ["OFF", "ON"])   # not known: it waits for the word
+        self.assertEqual(self.walk(True), ["ON", "ON"])     # the lamp's own light
+        self.lamp_off()
+        self.later()
+        self.assertIs(self.seen()["bright"], True)
+        self.assertEqual(self.walk(False), ["OFF", "ON"])
+
+    def test_by_day_it_stays_off(self):
+        self.assertEqual(self.walk(True), ["OFF", "OFF"])
+        self.assertEqual(self.walk(True), ["OFF", "OFF"])   # the same word again
+        self.later()
+        self.wait_for_the_word(0.6)
+        self.assertEqual(self.walk(True), ["OFF", "OFF"])   # … also hours later: it is this motion's word
+        time.sleep(0.7)                                     # the wait for the word is over too
+        self.settle()
+        self.assertEqual(self.sets(HUE), [])
+
+    def test_the_first_motion_in_the_morning(self):
+        self.walk(False)
+        self.lamp_off()
+        self.later()          # „dim“ is from the night
+        self.assertEqual(self.walk(True), ["OFF", "OFF"])
+
+    def test_it_got_light_since_the_last_time(self):
+        """7:00 dark, 7:45 bright: the word from before must not switch the lamp on."""
+        self.walk(False)
+        self.lamp_off()
+        self.later(45 * 60)
+        self.assertEqual(self.walk(True), ["OFF", "OFF"])
+
+    def test_a_word_after_the_motion_switches_nothing(self):
+        self.walk(True)
+        self.move(SNZB, False)
+        self.z2m.report(SNZB, illumination="dim")   # it got dark, but nobody is there
+        until(lambda: self.net.detector(SNZB)["bright"] is False)
+        time.sleep(0.05)
+        self.settle()
+        self.assertEqual(self.lamps()[HUE], "OFF")
+        self.move(SNZB)
+        self.assertEqual(self.lamps()[HUE], "ON")   # … it counts for the next one, though
+
+    def test_dark_a_moment_ago_switches_at_once(self):
+        self.walk(False)
+        self.walk(True)       # the lamp's own light – that it was dark still counts
+        self.lamp_off()
+        self.move(SNZB, False)
+        self.move(SNZB)       # no word yet
+        self.assertEqual(self.lamps()[HUE], "ON")
+
+    def test_a_lost_word_switches_on(self):
+        self.walk(True)
+        self.later()
+        self.wait_for_the_word(1.0)
+        self.move(SNZB, False)
+        self.move(SNZB)       # its word gets lost: better light than none
+        self.assertEqual(self.lamps()[HUE], "OFF")
+        until(lambda: self.lamps()[HUE] == "ON")
+
+    def test_an_old_word_after_a_restart_is_no_news(self):
+        self.net._take_values(SNZB, {"occupancy": False, "illumination": "bright"}, retained=True)
+        self.assertEqual([self.net.detector(SNZB)[k] for k in ("bright", "bright_at")], [True, None])
+
+    def test_the_first_message_repeats_an_old_word(self):
+        """The app started and nothing was kept for it: the first message it hears is a motion with last night's word."""
+        self.walk(False)
+        self.lamp_off()
+        self.move(SNZB, False)
+        self.net._motion.clear()
+        self.service._daylight.clear()
+        self.assertEqual(self.walk(True), ["OFF", "OFF"])
+
+    def test_the_darkest_sensor_decides(self):
+        self.on(self.flur, dark_only=True, lux=30)
+        self.service.set_detector_room(SNZB, {"room": self.flur})
+        data = self.service.store.snapshot()
+        s, now = self.service._motion_settings(self.flur, data), time.time()
+        for lux, word, bright in ((400, True, True), (400, False, False), (5, True, False), (400, None, True),
+                                  (None, True, True), (None, None, None)):
+            self.service._dark_lux = {} if lux is None else {SML: (lux, now)}
+            self.service._daylight = {} if word is None else {SNZB: (word, now)}
+            self.assertIs(self.service._room_bright(self.flur, data, s, now), bright, (lux, word))
+
+    def test_without_the_setting_the_word_means_nothing(self):
+        self.on(self.bad, dark_only=False)
+        self.move(SNZB)
+        self.assertEqual(self.lamps()[HUE], "ON")
+        self.lamp_off()       # by hand, before the word came
+        time.sleep(0.2)
+        self.z2m.report(SNZB, illumination="dim")
+        until(lambda: self.net.detector(SNZB)["bright_at"])
+        time.sleep(0.05)
+        self.settle()
+        self.assertEqual(self.lamps()[HUE], "OFF")
 
 
 class KeepTest(Base):

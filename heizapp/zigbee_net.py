@@ -102,6 +102,10 @@ MIRED = (50, 1000)         # colour temperatures accepted from a lamp, in mired 
 MAX_POWER = 50000          # W accepted from a plug (the S60ZBTPF takes up to 4000 W)
 MAX_ENERGY = 10 ** 7       # kWh accepted from a plug's meter
 MAX_LUX = 200000           # lx accepted from a motion sensor (bright sunshine: about 100 000)
+DAYLIGHT = {"bright": True, "dim": False}   # what a motion sensor without lux says of the brightness (illumination)
+DAYLIGHT_WORD = (0.2, 3.0)   # seconds after a motion began within which it says that: a message then has this motion's
+                             # word, also when it says the same again (SNZB-03P, 21.12.2026: after 0.48 s – the motion
+                             # itself came twice within 0.01 s)
 UPDATE_KEYS = ("state", "installed_version", "latest_version", "progress", "remaining")
 OTA = "device/ota_update/update"   # Zigbee2MQTT answers this request only when the firmware update is over
 OTA_START = 10 * 60        # seconds Zigbee2MQTT may take to begin a firmware update before the app gives up on it …
@@ -233,9 +237,9 @@ def _button(exposes: list) -> list[str] | None:
 
 def _detector(exposes: list) -> dict | None:
     """A motion sensor: what tells that someone moves (occupancy – or presence, of a sensor that also sees people who
-    sit still) – and what it can besides: measure the brightness (lux) and the temperature (temp), how sensitive it is
-    (sensitivity: the values it takes – None: not to be set) and whether its light blinks at a motion (led: to be set).
-    None: no motion sensor."""
+    sit still) – and what it can besides: measure the brightness (lux) or only tell bright from dark (bright: the SONOFF
+    SNZB-03P), measure the temperature (temp), how sensitive it is (sensitivity: the values it takes – None: not to be
+    set) and whether its light blinks at a motion (led: to be set). None: no motion sensor."""
     found = {e["property"]: e for e in exposes if isinstance(e, dict) and isinstance(e.get("property"), str)}
     prop = next((p for p in ("occupancy", "presence") if (found.get(p) or {}).get("type") == "binary"), None)
     if prop is None:
@@ -243,10 +247,12 @@ def _detector(exposes: list) -> dict | None:
 
     def settable(e: dict | None) -> bool:   # access: 1 in the state, 2 to be set (…/set), 4 to be asked (…/get)
         return bool(e) and isinstance(e.get("access"), int) and not isinstance(e["access"], bool) and e["access"] & 2
-    sens, led = found.get("motion_sensitivity"), found.get("led_indication")
+    sens, led, light = found.get("motion_sensitivity"), found.get("led_indication"), found.get("illumination") or {}
     values = [v for v in (sens.get("values") if isinstance(sens.get("values"), list) else [])
               if isinstance(v, str) and 0 < len(v) <= 20][:10] if settable(sens) and sens.get("type") == "enum" else []
+    words = light.get("values") if light.get("type") == "enum" and isinstance(light.get("values"), list) else []
     return {"prop": prop, "lux": (found.get("illuminance") or {}).get("type") == "numeric",
+            "bright": all(word in words for word in DAYLIGHT),
             "temp": (found.get("temperature") or {}).get("type") == "numeric", "sensitivity": values or None,
             "led": settable(led) and led.get("type") == "binary"}
 
@@ -334,6 +340,7 @@ class ZigbeeNet:
         # brightness: the value changed – None: not known, e.g. from a retained message)}
         self._motion: dict[str, dict] = {}
         self.on_motion = None                 # on_motion(ieee, occupied): someone moves – or no longer (MQTT thread)
+        self.on_daylight = None               # on_daylight(ieee): a sensor said during a motion whether it is bright
         # the counters of the Zigbee stick (Ember: in the order of EmberCounterType), as Zigbee2MQTT logs them every hour
         # – read and set back to 0 each time: (time.time(), [numbers]); on_counters(numbers) with every new line
         self._counters: tuple[float, list[int]] | None = None
@@ -675,36 +682,53 @@ class ZigbeeNet:
             if pressed:
                 self._pressed[ieee] = (action, now)
             caps = (self._devices.get(ieee) or {}).get("detector_caps")
-            changed = self._take_motion(ieee, data, caps, retained, now, heard) if caps else None
+            changed, told = self._take_motion(ieee, data, caps, retained, now, heard) if caps else (None, False)
         if pressed and self.on_action:
             self.on_action(ieee, action)
         if changed is not None and self.on_motion:
             self.on_motion(ieee, changed)
+        elif told and self.on_daylight:
+            self.on_daylight(ieee)
 
-    def _take_motion(self, ieee: str, data: dict, caps: dict, retained: bool, now: float, heard: float) -> bool | None:
-        """What a motion sensor said (with self._lock held): someone moves or no longer, the brightness. Returns
+    def _take_motion(self, ieee: str, data: dict, caps: dict, retained: bool, now: float,
+                     heard: float) -> tuple[bool | None, bool]:
+        """What a motion sensor said (with self._lock held): someone moves or no longer, the brightness. Returns first
         True when someone began to move, False when the motion ended – None: no news (a retained message is old news:
-        it only says how it was when the sensor said it)."""
-        m = self._motion.setdefault(ieee, {"occupied": None, "at": None, "since": None, "lux": None, "lux_at": None})
+        it only says how it was when the sensor said it); then whether it said during a motion if it is bright: a sensor
+        without lux does so once per motion, half a second after its beginning – until then Zigbee2MQTT repeats its
+        last word."""
+        m = self._motion.setdefault(ieee, {"occupied": None, "at": None, "since": None, "lux": None, "lux_at": None,
+                                           "bright": None, "bright_at": None})
         occupied = data.get(caps["prop"]) if isinstance(data.get(caps["prop"]), bool) else None
         lux = _number(data.get("illuminance"), 0, MAX_LUX) if caps.get("lux") else None
         if lux is not None:
             if not retained and lux != m["lux"]:   # Zigbee2MQTT repeats the last value with every message
                 m["lux_at"] = now
             m["lux"] = lux
+        word = data.get("illumination") if caps.get("bright") else None
+        bright = DAYLIGHT.get(word) if isinstance(word, str) else None
         if occupied is None:
-            return None
+            return None, False
         if retained:
+            if bright is not None:   # what Zigbee2MQTT repeats from now on
+                m["bright"] = bright
             if m["occupied"] is None:
                 m.update(occupied=occupied, at=heard if occupied else None, since=heard if occupied else None)
-            return None
+            return None, False
         began, ended = occupied and m["occupied"] is not True, not occupied and m["occupied"] is True
         if occupied or ended:
             m["at"] = now
         if began:
             m["since"] = now
         m["occupied"] = occupied
-        return True if began else False if ended else None
+        told = bright is not None and (m["bright"] is not None and bright != m["bright"] or (
+            occupied and DAYLIGHT_WORD[0] <= now - m["since"] <= DAYLIGHT_WORD[1]
+            and (m["bright_at"] or 0.0) < m["since"]))
+        if told:
+            m.update(bright=bright, bright_at=now)
+        elif bright is not None:   # the first message since the app started repeats an old word
+            m["bright"] = bright
+        return True if began else False if ended else None, told and occupied
 
     # ------------------------------------------------------------------ the actions
     def search(self, on: bool) -> None:
@@ -955,8 +979,9 @@ class ZigbeeNet:
 
     def detector(self, ieee: str) -> dict | None:
         """What a motion sensor said last: {occupied (True: someone moves, None: not said yet), at (when someone
-        moved last, time.time()), since (when that motion began), lux, lux_at (when it measured that brightness), temperature,
-        battery, sensitivity, led, caps, heard, seq} – None if it is not paired as a motion sensor (any more)."""
+        moved last, time.time()), since (when that motion began), lux, lux_at (when it measured that brightness), bright
+        (True: bright, False: dark – of a sensor without lux), bright_at (when it said so), temperature, battery,
+        sensitivity, led, caps, heard, seq} – None if it is not paired as a motion sensor (any more)."""
         with self._lock:
             device = self._devices.get(ieee)
             if not (device and device.get("detector") and device["interview"] == "done"):
@@ -965,7 +990,8 @@ class ZigbeeNet:
             values, m = state["values"], self._motion.get(ieee) or {}
             sensitivity = values.get("motion_sensitivity")
             return {"occupied": m.get("occupied"), "at": m.get("at"), "since": m.get("since"), "lux": m.get("lux"),
-                    "lux_at": m.get("lux_at"), "temperature": _number(values.get("temperature"), -40, 99),
+                    "lux_at": m.get("lux_at"), "bright": m.get("bright"), "bright_at": m.get("bright_at"),
+                    "temperature": _number(values.get("temperature"), -40, 99),
                     "battery": _number(values.get("battery"), 0, 100),
                     "sensitivity": sensitivity if isinstance(sensitivity, str) else None,
                     "led": values.get("led_indication") if isinstance(values.get("led_indication"), bool) else None,

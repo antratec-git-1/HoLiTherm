@@ -78,6 +78,9 @@ MOTION_STALE = 70 * 60    # seconds „someone moves“ counts without another w
 MOTION_SILENT = 6 * 3600  # seconds without a word after which a motion sensor counts as without connection
 LUX_SETTLE = 10.0         # seconds after the lamps went off before the sensor's brightness counts as without them
 LUX_KEEP = 2 * 3600       # seconds such a brightness stays valid
+DAYLIGHT_WAIT = 1.5       # seconds a motion waits for the word of a sensor that only tells bright from dark: it comes
+                          # half a second after the motion (SNZB-03P) – without it the light goes on
+DARK_KEEP = 30 * 60       # seconds its „dark“ spares the next motion that wait – not longer: in the morning it gets light
 DETECTOR_ANSWER = 10.0    # seconds a motion sensor has to confirm a setting (it sleeps between its looks for news)
 CLIMATE_SILENT = 2 * 3600   # seconds without a word after which a Zigbee room sensor counts as without connection – it
                             # reports by itself when something changes, else mostly at least hourly
@@ -331,6 +334,7 @@ class Service:
         self._lamp_on_since: dict[str, float] = {}   # lamp -> since when it is on (time.time()), as the looks saw it
         self._room_dark: dict[str, float] = {}   # room -> since when its lamps for motion are all off (the looks)
         self._dark_lux: dict[str, tuple[float, float]] = {}   # motion sensor -> (lux, when): measured while dark
+        self._daylight: dict[str, tuple[bool, float]] = {}   # motion sensor without lux -> (bright, when it said so)
         self._restore_lock = threading.Lock()
         self._last_daily_sync = None
         self._clock_trusted = False
@@ -442,6 +446,7 @@ class Service:
         self.zigbee = net
         net.on_action = self._on_button   # a press of a switch
         net.on_motion = self._on_motion   # someone moves at a motion sensor – or no longer
+        net.on_daylight = self._on_daylight   # one without lux said whether it is bright
         net.on_online = self._zigbee_back   # Zigbee2MQTT started (anew)
         self._sync_thermostats()
 
@@ -594,7 +599,7 @@ class Service:
                             d["motion_auto"].pop(room)
         self.cycles.forget(ieee)
         for memory in (self._light_lost, self._light_asked, self._light_hue, self._button_error, self._button_press,
-                       self._lamp_on_since, self._dark_lux):
+                       self._lamp_on_since, self._dark_lux, self._daylight):
             memory.pop(ieee, None)
         if self.zigbee:   # a lamp leaves the groups of the switches, a switch's group goes
             self._coupler.submit(self._tend_buttons, ieee)
@@ -4059,7 +4064,8 @@ class Service:
     # – it outlasts a restart): light switched on by hand stays (unless the room says otherwise); after a lamp was
     # switched off by hand it waits its pause before it switches on again – when the pause is over and someone still
     # moves, that is a motion too. „Nur wenn es dunkel ist“ goes by the brightness the sensor measured while the lamps
-    # were off.
+    # were off – or, of a sensor without lux (SONOFF SNZB-03P), by its word „bright“ or „dark“: it says that once per
+    # motion, half a second after its beginning; the motion waits for it unless it said „dark“ within DARK_KEEP.
     # Who moved where the app writes nowhere – it knows the last time, in memory; the protocol hears only of failures.
     MOTION_DEFAULTS = {"on": False, "minutes": 10, "day_level": 100, "day_color": "neutral", "night": True,
                        "night_from": "22:00", "night_to": "06:00", "night_level": 20, "night_color": "warm",
@@ -4090,8 +4096,9 @@ class Service:
 
     def _detector_list(self, data: dict) -> list[dict]:
         """Every motion sensor in the Zigbee network, for the start page and Geräte › Sensoren: its room, whether someone
-        moves there now (moving) and when someone moved last (moved), the brightness and the temperature it measures,
-        its battery, its sensitivity and its light – as far as it has them – and silent: no word for hours."""
+        moves there now (moving) and when someone moved last (moved), the brightness (lux – or bright: true or false,
+        measures says which: "lux", "bright" or null) and the temperature it measures, its battery, its sensitivity and
+        its light – as far as it has them – and silent: no word for hours."""
         out, now = [], time.time()
         for item in self.zigbee.detectors() if self.zigbee else []:
             did = item["ieee"]
@@ -4100,6 +4107,8 @@ class Service:
             out.append({"id": did, "name": self._detector_name(did, data), "model": item["model"],
                         "room": self._detector_room(did, data), "moving": self._moving(v, now),
                         "moved": self._iso(v.get("at")), "lux": v.get("lux") if caps.get("lux") else None,
+                        "bright": v.get("bright") if caps.get("bright") else None,
+                        "measures": "lux" if caps.get("lux") else "bright" if caps.get("bright") else None,
                         "temperature": v.get("temperature") if caps.get("temp") else None, "battery": v.get("battery"),
                         "sensitivity": v.get("sensitivity") if caps.get("sensitivity") else None,
                         "sensitivities": list(caps.get("sensitivity") or []), "led": v.get("led") if caps.get("led")
@@ -4146,6 +4155,7 @@ class Service:
             else:
                 dd.setdefault("detector_rooms", {})[did] = room_id
         self._dark_lux.pop(did, None)
+        self._daylight.pop(did, None)
         if room_id is None:
             log.info("%s ist in keinem Raum mehr", d["name"])
             return {"message": f"„{d['name']}“ ist in keinem Raum mehr."}
@@ -4226,7 +4236,10 @@ class Service:
         values = {key: self._motion_value(key, value, room_id, data) for key, value in body.items()}
         with self.store.edit() as d:
             d.setdefault("motion_light", {}).setdefault(room_id, {}).update(values)
-        said = self._motion_words(name, self._motion_settings(room_id, self.store.snapshot()), list(values))
+        data = self.store.snapshot()
+        measures = {x["measures"] for x in self._detector_list(data) if x["room"] == room_id}
+        said = self._motion_words(name, self._motion_settings(room_id, data), list(values),
+                                  "lux" in measures or "bright" not in measures)
         log.info("%s", said)
         return {"message": said}
 
@@ -4235,8 +4248,9 @@ class Service:
         h, m = int(t[:2]), t[3:]
         return f"{h} Uhr" if m == "00" else f"{h}:{m} Uhr"
 
-    def _motion_words(self, name: str, s: dict, keys: list[str]) -> str:
-        """What the page says after a change of „Licht bei Bewegung“."""
+    def _motion_words(self, name: str, s: dict, keys: list[str], lux: bool = True) -> str:
+        """What the page says after a change of „Licht bei Bewegung“. lux: a sensor there measures the brightness in lux
+        (not: the ones there only tell bright from dark)."""
         key = keys[0] if len(keys) == 1 else None
         color = self.LIGHT_COLORS
         minutes = lambda n: f"{n} Minute{'' if n == 1 else 'n'}"  # noqa: E731
@@ -4252,8 +4266,10 @@ class Service:
             return (f"„{name}“: nachts von {self._clock_word(s['night_from'])} bis {self._clock_word(s['night_to'])} "
                     f"{s['night_level']} %, {color[s['night_color']][0]}.")
         if key in ("dark_only", "lux"):
-            return (f"„{name}“: Licht bei Bewegung nur, wenn es dunkler ist als {s['lux']} Lux." if s["dark_only"]
-                    else f"„{name}“: Licht bei Bewegung, ob hell oder dunkel.")
+            if not s["dark_only"]:
+                return f"„{name}“: Licht bei Bewegung, ob hell oder dunkel."
+            return (f"„{name}“: Licht bei Bewegung nur, wenn es dunkler ist als {s['lux']} Lux." if lux
+                    else f"„{name}“: Licht bei Bewegung nur, wenn es dunkel ist.")
         if key == "hand_off":
             return (f"„{name}“: Licht, das jemand von Hand eingeschaltet hat, geht auch aus." if s["hand_off"]
                     else f"„{name}“: Licht, das jemand von Hand eingeschaltet hat, bleibt an.")
@@ -4307,16 +4323,24 @@ class Service:
         except RuntimeError:   # the app is ending
             pass
 
-    def _moved(self, did: str) -> None:
+    def _on_daylight(self, did: str) -> None:
+        """A sensor without lux said during a motion whether it is bright – or it did not within DAYLIGHT_WAIT: the
+        motion that waited for its word goes on (only „Nur wenn es dunkel ist“ asks for it)."""
+        try:
+            self._motion_pool.submit(self._moved, did, True)
+        except RuntimeError:   # the app is ending
+            pass
+
+    def _moved(self, did: str, daylight: bool = False) -> None:
         """Someone began to move: the lamps of the sensor's room that are off go on – when the room wants it and its
-        light was not switched off by hand just now (see _motion_light)."""
+        light was not switched off by hand just now (see _motion_light). daylight: see _on_daylight."""
         try:
             data = self.store.snapshot()
             room = self._detector_room(did, data)
             if room is None:
                 return
             s = self._motion_settings(room, data)
-            if not s["on"] or did not in self._motion_detectors(room, data, s):
+            if not s["on"] or did not in self._motion_detectors(room, data, s) or (daylight and not s["dark_only"]):
                 return
             now = time.time()
             lamps = self._motion_look(room, data, s, now)
@@ -4332,15 +4356,23 @@ class Service:
     def _motion_light(self, room: str, data: dict, s: dict, now: float, lamps: list[dict]) -> None:
         """A motion in the room: its lamps that are off go on – one that is on stays as it is (all on: only the minutes
         start anew), one without connection is tried only while none is on (it may be back) – and, with „Nur wenn es
-        dunkel ist“, only when it is dark enough."""
+        dunkel ist“, only when it is dark enough. Not known to be dark, and a sensor is about to say it: the motion
+        waits for its word (see _on_daylight)."""
         lit = [x for x in lamps if x["state"] == "ON" and not x["lost"]]
         dark = [x for x in lamps if x not in lit and not (lit and x["lost"])]
         if not dark:
             return
-        lux = self._room_lux(room, data, s, now) if s["dark_only"] else None
-        if lux is not None and lux > s["lux"]:
-            log.debug("Bewegung im Raum %s – hell genug (%s Lux)", room, lux)
-            return
+        if s["dark_only"]:
+            bright = self._room_bright(room, data, s, now)
+            asked = None if bright is False else self._word_to_come(room, data, s, now)
+            if asked:
+                timer = threading.Timer(DAYLIGHT_WAIT, self._on_daylight, (asked,))
+                timer.daemon = True
+                timer.start()
+                return
+            if bright:
+                log.debug("Bewegung im Raum %s – hell genug", room)
+                return
         self._motion_on(room, dark, s)
 
     def _motion_on(self, room: str, lamps: list[dict], s: dict) -> None:
@@ -4425,7 +4457,8 @@ class Service:
         the wall, at a switch, in the app) – it is no longer the automation's, and the automation waits its pause (also
         when others are still on: else the next motion would switch it on again at once); since when each lamp is on
         (for „geht auch aus“); since when all are off – and what brightness the sensors measured while they were (for
-        „Nur wenn es dunkel ist“). Returns the lamps that go on at motion."""
+        „Nur wenn es dunkel ist“; „dark“ from a sensor without lux counts with a lamp on too). Returns the lamps that go
+        on at motion."""
         everything = self._light_list(data)
         lamps = self._motion_lamps(room, s, everything)
         auto = (data.get("motion_auto") or {}).get(room)
@@ -4441,25 +4474,41 @@ class Service:
                 self._lamp_on_since.setdefault(x["id"], now)
             else:
                 self._lamp_on_since.pop(x["id"], None)
-        detectors = self._motion_detectors(room, data, s)
-        if lamps and all(x["state"] != "ON" or x["lost"] for x in lamps):
-            dark = self._room_dark.setdefault(room, now)
-            for did in detectors:
-                v = self.zigbee.detector(did) if self.zigbee else None
-                if v and v.get("lux") is not None and (v.get("lux_at") or 0.0) >= dark + LUX_SETTLE:
-                    self._dark_lux[did] = (v["lux"], v["lux_at"])
-        else:   # a lamp is on: what the sensors measure now is its light too – and what they measured before is old
+        off = bool(lamps) and all(x["state"] != "ON" or x["lost"] for x in lamps)
+        if off:
+            settled = self._room_dark.setdefault(room, now) + LUX_SETTLE
+        else:   # a lamp is on: what the sensors measure now is its light too
             self._room_dark.pop(room, None)
-            for did in detectors:
-                self._dark_lux.pop(did, None)
+        for did in self._motion_detectors(room, data, s):
+            v = self.zigbee.detector(did) if self.zigbee else None
+            if not off:
+                self._dark_lux.pop(did, None)   # what they measured before is old
+            elif v and v.get("lux") is not None and (v.get("lux_at") or 0.0) >= settled:
+                self._dark_lux[did] = (v["lux"], v["lux_at"])
+            if v and v.get("bright_at") and (v["bright"] is False or (off and v["bright_at"] >= settled)):
+                self._daylight[did] = (v["bright"], v["bright_at"])
         return lamps
 
-    def _room_lux(self, room: str, data: dict, s: dict, now: float) -> float | None:
-        """The brightness at the room's sensors while its lamps were off – the darkest one says it. None: not known
-        (then the light goes on)."""
-        found = [self._dark_lux[did][0] for did in self._motion_detectors(room, data, s)
-                 if did in self._dark_lux and now - self._dark_lux[did][1] <= LUX_KEEP]
-        return min(found) if found else None
+    def _room_bright(self, room: str, data: dict, s: dict, now: float) -> bool | None:
+        """Whether it is bright enough at the room's sensors without its lamps: more than the room's lux, or the word
+        of a sensor without lux – one that says „dark“ decides. None: not known (then the light goes on)."""
+        found = []
+        for did in self._motion_detectors(room, data, s):
+            lux, word = self._dark_lux.get(did), self._daylight.get(did)
+            if lux and now - lux[1] <= LUX_KEEP:
+                found.append(lux[0] > s["lux"])
+            if word and now - word[1] <= (LUX_KEEP if word[0] else DARK_KEEP):
+                found.append(word[0])
+        return all(found) if found else None
+
+    def _word_to_come(self, room: str, data: dict, s: dict, now: float) -> str | None:
+        """A sensor of the room without lux whose motion has just begun: it says in a moment whether it is bright."""
+        for did in self._motion_detectors(room, data, s):
+            v = self.zigbee.detector(did) if self.zigbee else None
+            if v and v["caps"].get("bright") and v["occupied"] and v["since"] \
+                    and 0 <= now - v["since"] < DAYLIGHT_WAIT and (v["bright_at"] or 0.0) < v["since"]:
+                return did
+        return None
 
     def _motion_hand(self, room: str | None, on: bool, lamps: list[str] | None = None) -> None:
         """The light of a room switched by hand (start page, Geräte › Licht, a switch) – all lamps or these: what the
