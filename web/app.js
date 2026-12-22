@@ -20,7 +20,8 @@ let dialog = null;       // open dialog: {title, text, fields, buttons, onSubmit
 let pinPromise = null;   // a PIN dialog that is already open
 let setupIdleTimer = null;
 let tab = localStorage.getItem("heizung.tab") || "rooms";
-let connTab = localStorage.getItem("heizung.connTab") || "wifi";   // sub-tab of "Verbindungen": "wifi" | "zigbee" | "remote"
+let connTab = localStorage.getItem("heizung.connTab") || "wifi";   // sub-tab of "Verbindungen": "wifi" | "zigbee" |
+                                                                  // "matter" | "remote"
 if (["wifi", "remote", "zigbee"].includes(tab)) {   // until 0.4.14 each had a tab of its own
   connTab = tab;
   tab = "connections";
@@ -316,7 +317,7 @@ function openTab() {   // what the chosen tab needs fresh from the Pi
 }
 
 // „Verbindungen“: how the Pi itself is connected – each part only on the Pi, set up with the installer
-const CONN_PARTS = [["wifi", "Heimnetz"], ["zigbee", "Zigbee-Funk"], ["remote", "Fernwartung"]];
+const CONN_PARTS = [["wifi", "Heimnetz"], ["zigbee", "Zigbee-Funk"], ["matter", "Matter"], ["remote", "Fernwartung"]];
 function connTabs() { return state ? CONN_PARTS.map(([id]) => id).filter(id => state.app[id]) : []; }
 
 function openConnTab() {
@@ -324,7 +325,7 @@ function openConnTab() {
   if (parts.length && !parts.includes(connTab)) connTab = parts[0];
   if (connTab === "wifi") openWifiTab();
   else if (connTab === "remote") openRemoteTab();
-  else if (connTab === "zigbee") openZigbeeTab();
+  else if (connTab === "zigbee" || connTab === "matter") openZigbeeTab();   // both come with api/zigbee
 }
 
 function setHTML(el, html) {  // only touch the DOM if something changed (keeps open dropdowns and focus)
@@ -414,12 +415,13 @@ function render() {
   else renderDevices(el);
 }
 
-function renderConnections(el) {   // sub-tabs Heimnetz · Zigbee-Funk · Fernwartung – the ones this Pi has
+function renderConnections(el) {   // sub-tabs Heimnetz · Zigbee-Funk · Matter · Fernwartung – the ones this Pi has
   const parts = connTabs();
   const label = Object.fromEntries(CONN_PARTS);
   const subtabs = parts.length > 1 ? `<div class="subtabs" role="tablist" aria-label="Verbindung">${parts.map(id =>
     `<button data-conntab="${id}" role="tab" aria-selected="${connTab === id}">${label[id]}</button>`).join("")}</div>` : "";
-  setHTML(el, subtabs + (connTab === "wifi" ? wifiHTML() : connTab === "remote" ? remoteHTML() : zigbeeHTML()));
+  setHTML(el, subtabs + (connTab === "wifi" ? wifiHTML() : connTab === "remote" ? remoteHTML()
+    : connTab === "matter" ? matterHTML() : zigbeeHTML()));
   if (connTab === "wifi" && wifiFocus) {
     wifiFocus = false;
     const input = el.querySelector('.wifi-form input[data-wfield="password"]');
@@ -3046,7 +3048,9 @@ function plugFacts(p) {   // "an · 612 W · heute 1,4 kWh"
           p.energy_today != null ? `heute ${kwhText(p.energy_today)}` : ""].filter(Boolean).join(" · ");
 }
 
-function radioTag(zigbee) { return `<span class="tag radio">${zigbee ? "Zigbee" : "WLAN"}</span>`; }   // how the app reaches it
+function radioTag(kind) {   // how the app reaches it: "zigbee" (or true), "matter", else over the WLAN
+  return `<span class="tag radio">${kind === true || kind === "zigbee" ? "Zigbee" : kind === "matter" ? "Matter" : "WLAN"}</span>`;
+}
 
 function zigbeeDevice(ieee) { return ((zigbee && zigbee.net && zigbee.net.devices) || []).find(d => d.ieee === ieee) || null; }
 
@@ -3087,28 +3091,40 @@ function plugSwitchHTML(p) {   // on and off, to test – the start page only sw
   return p.state === "ON" ? `an ${off}` : p.state === "OFF" ? `aus ${on}` : `${on} ${off}`;
 }
 
+function matterPlace(id) {   // a Matter device's number and how it is reached: "Nr. 3 · über Thread"
+  const n = matterNode(id), m = /^matter-(\d+)-/.exec(id);
+  return [m ? `Nr. ${m[1]}` : "", n && n.via ? `über ${MATTER_VIA[n.via]}` : ""].filter(Boolean).join(" · ");
+}
+
+function plugTwin(p) { return (p.twin && (state.plugs || []).find(x => x.id === p.twin)) || null; }   // the WLAN plug it also is
+
 function plugTileHTML(p) {
-  const removing = busy.has("plug:" + p.id) || zigbeeNetPending === p.id;
+  const node = p.kind === "matter" ? matterNode(p.id) : null, twin = plugTwin(p);
+  const removing = busy.has("plug:" + p.id) || zigbeeNetPending === p.id || (node && matterPending === node.node);
   const z = p.kind === "zigbee" ? zigbeeDevice(p.id) : null;
-  const device = p.kind === "zigbee" ? [p.model, z && zigbeeSignal(z.signal)]
+  const device = p.kind === "zigbee" ? [p.model, z && zigbeeSignal(z.signal)] : p.kind === "matter" ? [p.model]
     : [p.model, p.device_name !== p.name ? p.device_name : "", p.address];   // its own name is its name in the app
   const aeroflows = state.heaters.some(h => h.kind !== "zigbee");
   return `<div class="device ${removing ? "busy" : ""}" data-plug="${esc(p.id)}">
     <div class="device-head"><span class="dot ${p.error ? "offline" : p.found ? "ok" : ""}"></span><strong class="dname">${esc(p.name)}</strong>
-      ${radioTag(p.kind === "zigbee")}<span class="muted">${esc(plugFacts(p) || (p.found ? "" : "noch kein Messwert"))}</span>
+      ${radioTag(p.kind)}<span class="muted">${esc(plugFacts(p) || (p.found || p.kind === "matter" ? "" : "noch kein Messwert"))}</span>
       <button class="small" data-action="plug-remove" ${removing ? "disabled" : ""}>${removing ? "entferne …" : "Entfernen …"}</button></div>
     <dl>
       <dt>Name</dt><dd>${esc(p.name)} <button class="small" data-action="plug-rename">Ändern …</button></dd>
-      <dt>Angeschlossen</dt><dd>${plugApplianceHTML(p)}</dd>
+      ${twin ? "" : `<dt>Angeschlossen</dt><dd>${plugApplianceHTML(p)}</dd>`}
       ${p.heater || p.appliance === "heizung" ? `<dt>Heizung</dt><dd>${aeroflows
         ? `<select data-action="plug-heater" aria-label="Heizung an ${esc(p.name)}" ${busy.has("plugheater:" + p.id)
           ? "disabled" : ""}>${plugHeaterOptions(p.id, p.heater)}</select>`
         : '<span class="muted">noch keine AeroFlow-Heizung in der App</span>'}</dd>` : ""}
-      <dt>Raum</dt><dd>${plugRoomHTML(p)}</dd>
+      ${twin && !p.room ? "" : `<dt>Raum</dt><dd>${plugRoomHTML(p)}</dd>`}
       <dt>Schalten</dt><dd>${plugSwitchHTML(p)}</dd>
-      <dt>Strom</dt><dd><button class="small" data-action="plug-energy">Viertelstunden ansehen</button></dd>
+      <dt>Strom</dt><dd>${twin ? `Das ist dieselbe Steckdose wie „${esc(twin.name)}“ (WLAN). Ihr Strom zählt nur dort, auch ihren Raum
+          wählst du dort.`
+        : p.meter === false ? '<span class="muted">misst diese Steckdose nicht</span>'
+        : '<button class="small" data-action="plug-energy">Viertelstunden ansehen</button>'}</dd>
       <dt>Gerät</dt><dd>${esc(device.filter(Boolean).join(" · ") || "–")}</dd>
       ${p.kind === "zigbee" ? `<dt>Zigbee-Adresse</dt><dd>${esc(p.id)}</dd>` : ""}
+      ${p.kind === "matter" ? `<dt>Matter-Gerät</dt><dd>${esc(matterPlace(p.id))}</dd>` : ""}
       ${p.error ? `<dt>Zustand</dt><dd><span class="error-text">${esc(p.error)}</span></dd>` : ""}
     </dl></div>`;
 }
@@ -3146,7 +3162,7 @@ function plugSearchPanelHTML() {   // the WLAN part of „+ Gerät hinzufügen�
 
 function plugsCardHTML() {
   const plugs = state.plugs || [];
-  return `<article class="card"><div class="card-head"><h2>Steckdosen mit Strommessung</h2></div>
+  return `<article class="card"><div class="card-head"><h2>Steckdosen${plugs.some(p => p.meter === false) ? "" : " mit Strommessung"}</h2></div>
     <p class="hint">Was an einer Steckdose hängt, wählst du bei „Angeschlossen“ – unter „Strom“ zeigt die App dann, was
       jedes Gerät braucht und kostet. Hängt eine AeroFlow an einer Steckdose mit Strommessung, misst die App beim Heizen,
       wie viel Strom sie wirklich zieht. Zu welcher Heizung eine Steckdose gehört – oder ohne Heizung, in welchem Raum
@@ -3277,11 +3293,16 @@ async function switchPlug(id, on) {   // „Einschalten“ / „Ausschalten“ a
   act("plugswitch:" + id, async () => toast((await api("POST", `api/plugs/${encodeURIComponent(id)}/switch`, { on })).message));
 }
 
-async function renamePlug(id) {   // „Ändern …“ at the name: a WLAN plug keeps it itself, a Zigbee plug's stays in the app
-  const p = (state.plugs || []).find(x => x.id === id);
-  if (!p) return;
-  const wifi = p.kind !== "zigbee";
-  const fallback = `${wifi ? "WLAN-Steckdose" : "Steckdose"} ${id.slice(-4).toUpperCase()}`;   // as the server names it
+async function renamePlug(id, name = null) {   // „Ändern …“ at the name: a WLAN plug keeps it itself, another one's stays in
+  const p = (state.plugs || []).find(x => x.id === id);                  // the app. name: from „+ Gerät hinzufügen“ – true when saved
+  if (!p) return false;
+  if (name !== null) {
+    try { await api("PUT", `api/plugs/${encodeURIComponent(id)}/name`, { name }); }
+    catch (e) { toast(e.message, true); return false; }
+    return true;
+  }
+  const wifi = p.kind === "wifi";
+  const fallback = p.default || `${wifi ? "WLAN-Steckdose" : "Steckdose"} ${id.slice(-4).toUpperCase()}`;   // as the server names it
   const done = await ask({ title: "Steckdose umbenennen",
     text: (wifi ? "Die App speichert den Namen in der Steckdose – die Shelly-App zeigt ihn dann auch. " : "") +
       `Leer lassen: „${fallback}“.`,
@@ -3292,11 +3313,13 @@ async function renamePlug(id) {   // „Ändern …“ at the name: a WLAN plug 
       catch (e) { return e.message; }
     } });
   if (done) { invalidate(); await refresh(); }
+  return !!done;
 }
 
 async function removePlug(id) {   // „Entfernen …“: a WLAN plug the app forgets, a Zigbee plug the Pi unpairs – the plug stays as it is
   const p = (state.plugs || []).find(x => x.id === id);
   if (!p) return;
+  if (p.kind === "matter") return matterForget(id);
   const owner = p.heater && state.heaters.find(h => h.id === p.heater);
   const zigbeePlug = p.kind === "zigbee";
   const yes = await ask({ title: "Steckdose entfernen?",
@@ -3347,10 +3370,11 @@ function lampDefaultsHTML(l) {   // what the app sets whenever it switches the l
 }
 
 function lightTileHTML(l) {
-  const removing = zigbeeNetPending === l.id, z = zigbeeDevice(l.id);
+  const node = l.kind === "matter" ? matterNode(l.id) : null, z = zigbeeDevice(l.id);
+  const removing = zigbeeNetPending === l.id || (node && matterPending === node.node);
   return `<div class="device ${removing ? "busy" : ""}" data-light="${esc(l.id)}">
     <div class="device-head"><span class="dot ${l.lost ? "offline" : "ok"}"></span><strong class="dname">${esc(l.name)}</strong>
-      ${radioTag(true)}<span class="muted">${esc(lightFacts(l))}</span>
+      ${radioTag(l.kind)}<span class="muted">${esc(lightFacts(l))}</span>
       <button class="small" data-action="light-remove" ${removing ? "disabled" : ""}>${removing ? "entferne …" : "Entfernen …"}</button></div>
     <dl>
       <dt>Name</dt><dd>${esc(l.name)} <button class="small" data-action="light-rename">Ändern …</button></dd>
@@ -3363,7 +3387,7 @@ function lightTileHTML(l) {
       ${l.hues ? `<dt>Farbe</dt><dd>${lampHueHTML(l)}</dd>` : ""}
       <dt>Beim Einschalten</dt><dd>${lampDefaultsHTML(l)}</dd>
       <dt>Gerät</dt><dd>${esc([l.model, z && zigbeeSignal(z.signal)].filter(Boolean).join(" · ") || "–")}</dd>
-      <dt>Zigbee-Adresse</dt><dd>${esc(l.id)}</dd>
+      ${l.kind === "matter" ? `<dt>Matter-Gerät</dt><dd>${esc(matterPlace(l.id))}</dd>` : `<dt>Zigbee-Adresse</dt><dd>${esc(l.id)}</dd>`}
       ${l.lost ? `<dt>Zustand</dt><dd><span class="error-text">${esc(lampLostText(l))}</span></dd>` : ""}
     </dl></div>`;
 }
@@ -3371,7 +3395,8 @@ function lightTileHTML(l) {
 function lightsCardHTML() {
   const lamps = state.lights || [];
   return `<article class="card"><div class="card-head"><h2>Licht</h2></div>
-    <p class="hint">Lampen mit Zigbee – Hue, IKEA, Innr und andere – hängen direkt am Pi, ohne Bridge. Wähle für jede
+    <p class="hint">Lampen mit Zigbee – Hue, IKEA, Innr und andere – hängen direkt am Pi, ohne Bridge.${state.app.matter
+      ? " Lampen mit Matter gehen auch." : ""} Wähle für jede
       Lampe ihren Raum: Auf der Startseite schalten die Bewohner dann das Licht des Raums ein und aus, heller und dunkler
       – und mit „Einstellen ›“ jede Lampe für sich. Damit die Lampen immer Strom haben, bleibt der Lichtschalter an der
       Wand an.</p>
@@ -3645,7 +3670,8 @@ function buttonTileHTML(b) {
         b.coupled && (b.missing || []).length ? `<br><span class="error-text">${b.missing.length === 1 ? "Diese Lampe schaltet"
         : "Diese Lampen schaltet"} er noch nicht direkt: ${esc(b.missing.map(n => `„${n}“`).join(", "))}. Die App versucht es
         weiter. Hilft das nach ein paar Minuten nicht:</span> <button class="small" data-action="zigbee-restart">Zigbee neu
-        starten</button>` : ""}</dd>
+        starten</button>` : ""}${(b.along || []).length ? `<br><span class="muted">${b.along.length === 1 ? "Die Matter-Lampe"
+        : "Die Matter-Lampen"} ${esc(b.along.map(n => `„${n}“`).join(", "))} schaltet die App mit – nur, wenn der Pi läuft.</span>` : ""}</dd>
       <dt>Batterie</dt><dd>${b.battery == null ? "–" : low ? `<span class="error-text">${Math.round(b.battery)} % – bitte bald
         wechseln</span>` : `${Math.round(b.battery)} %`}</dd>
       <dt>Zuletzt gedrückt</dt><dd>${b.pressed ? esc(fmtTime(b.pressed)) + " Uhr" : "–"}</dd>
@@ -3740,7 +3766,7 @@ function setLightLevel(id, level) {   // „Beim Einschalten“ › Helligkeit
 async function renameLight(id, quiet = false, name = null) {   // „Ändern …“ at the name – it stays in the app
   const l = (state.lights || []).find(x => x.id === id);
   if (!l) return false;
-  const fallback = `Lampe ${id.slice(-4).toUpperCase()}`;   // as the server names it
+  const fallback = l.default || `Lampe ${id.slice(-4).toUpperCase()}`;   // as the server names it
   if (name !== null) {   // from „+ Gerät hinzufügen“
     try { const res = await api("PUT", `api/lights/${encodeURIComponent(id)}/name`, { name }); if (!quiet) toast(res.message); }
     catch (e) { toast(e.message, true); return false; }
@@ -3760,6 +3786,7 @@ async function renameLight(id, quiet = false, name = null) {   // „Ändern …
 async function removeLight(id) {   // „Entfernen …“: the Pi unpairs it – the lamp itself stays as it is
   const l = (state.lights || []).find(x => x.id === id);
   if (!l) return;
+  if (l.kind === "matter") return matterForget(id);
   const yes = await ask({ title: "Lampe entfernen?",
     text: `Der Pi meldet ${l.name} im Zigbee-Netz ab. Die Lampe selbst bleibt, wie sie ist – an oder aus. Später kannst ` +
       "du sie mit „+ Gerät hinzufügen“ wieder anlernen.",
@@ -4498,7 +4525,8 @@ function renderDevices(el) {   // every device by its kind – new ones come wit
 
 // ------------------------------------------------------------------ „+ Gerät hinzufügen“
 // 1 Was? – 2 So geht's: a short guide, and the app searches by itself (in the WLAN, over Zigbee or both) – 3 Gefunden:
-// „Übernehmen“ (a Zigbee device joins by itself) – 4 Wohin?: the room, for a plug its heater
+// „Übernehmen“ (a Zigbee device joins by itself) – 4 Wohin?: the room, for a plug its heater. A Matter device is not
+// searched for: its code says which one it is
 const ADD_STEPS = ["Was?", "So geht’s", "Gefunden", "Wohin?"];
 // The guide of a Zigbee device that brings its own battery, and of a lamp: first – {wo}: near which station it is paired –,
 // start: how it begins to look for a network, by maker (modes: [maker as Zigbee2MQTT names it, what to do, what to do with
@@ -4549,6 +4577,12 @@ const ZIGBEE_GUIDES = {
     modes: [],
     wait: "Warten: Nach etwa einer Minute erscheint er hier. Seinen ersten Messwert schickt er meist kurz danach." },
 };
+const MATTER_STEPS = ["Das Gerät einstecken oder einschalten. Ein neues wartet dann meist eine Viertelstunde lang darauf, " +
+  "angelernt zu werden. Ist die Zeit um: kurz vom Strom trennen.",
+  "Funkt es im <b>WLAN</b> (zum Beispiel eine Shelly), bring es zuerst mit der App des Herstellers in dein Heim-WLAN.",
+  "Hast du es schon in <b>Apple Home, Google Home oder Alexa</b>? Dann schalte dort beim Gerät den Kopplungsmodus ein: Die App " +
+  "zeigt einen neuen Code. Der Code auf dem Gerät gilt in dem Fall nicht mehr.",
+  "Den Matter-Code eintragen: 11 Ziffern beim QR-Code – auf dem Gerät, in der Anleitung oder auf der Schachtel."];
 const SHELLY_STEPS = ["Die Steckdose in die Wanddose stecken, an der die Heizung hängt, und den Stecker der Heizung in die Steckdose.",
   "Eine neue Steckdose öffnet ein eigenes WLAN, dessen Name mit „Shelly“ beginnt. Sonst in der ersten Minute nach dem " +
   "Einstecken die Taste 5 Sekunden halten, bis sie blau blinkt.",
@@ -4599,9 +4633,15 @@ function addViaHTML() {
          zigbeeSignal(d.signal)].filter(Boolean).join(" · "))).join("")}</div></div>`;
 }
 
+function addMatterParts() {   // the plugs and lamps in the Matter device that was paired just now
+  const n = addFlow && addFlow.node != null && matterNodes().find(x => x.node === addFlow.node);
+  return n ? n.devices.map(d => ({ ieee: d.id, kind: d.kind, interview: "done" })) : [];
+}
+
 function addWaiting() {   // … of them those that come after the one asked for now: name and room are still open – not one
                           // that failed or that the app cannot use
   const now = addFlow.where && addFlow.where.id;
+  if (addFlow.kind === "matter") return addMatterParts().filter(d => d.ieee !== now && !addFlow.asked.has(d.ieee));
   return addNewZigbee().filter(d => d.ieee !== now && !addFlow.asked.has(d.ieee) && d.interview !== "failed"
     && (d.interview !== "done"
       || (d.supported && (d.thermostat || d.plug || d.light || d.button || d.detector || d.climate))));
@@ -4624,13 +4664,15 @@ function addKinds() {   // what can be added here: a thermostat only on a Pi wit
              ["plug", "Steckdose", `mit Strommessung, für eine AeroFlow oder ein anderes Gerät – Shelly im WLAN${zig ? " oder SONOFF über Zigbee" : ""}`]])
     .concat(zig ? [["light", "Lampe", "Zigbee-Lampe von Hue, IKEA, Innr und anderen – direkt am Pi, ohne Bridge"],
                    ["button", "Schalter", "Funk-Schalter für das Licht – IKEA RODRET, Hue Smart Button, Hue Dimmschalter"],
-                   ["detector", "Bewegungsmelder", "schaltet das Licht bei Bewegung – Hue Bewegungsmelder, IKEA VALLHORN, SONOFF SNZB-03P"]] : []);
+                   ["detector", "Bewegungsmelder", "schaltet das Licht bei Bewegung – Hue Bewegungsmelder, IKEA VALLHORN, SONOFF SNZB-03P"]] : [])
+    .concat(state.app && state.app.matter ? [["matter", "Matter-Gerät", "Steckdose oder Lampe mit dem Matter-Zeichen – im WLAN oder mit Thread"]] : []);
 }
 
 function addStep() {   // 0 … 3 for the steps above the guide
   const f = addFlow;
   if (f.step === "what") return 0;
   if (f.step === "where" || (sensorForm && sensorForm.mode === "new")) return 3;
+  if (f.kind === "matter") return f.node != null ? 2 : 1;
   const found = f.kind === "heater" ? !!(deviceForm && deviceForm.mode === "new") || !!(scan && scan.data && scan.data.heaters.length)
     : addAgainZigbee().length > 0 ? true
     : f.kind === "sensor" ? !!(sensorSearch && sensorSearch.data && sensorSearch.data.pills.length) || addNewZigbee().length > 0
@@ -4650,6 +4692,87 @@ function addGuide(kind) {   // the steps for a Zigbee device – for one the app
   if (known) return [start, "Warten: Nach etwa einer Minute steht hier „wieder angelernt“."];
   const near = via && via !== "pi" ? `in die Nähe von „${esc(stationName(via))}“` : "nah an den Pi";
   return [g.first.replace("{wo}", () => near), start, g.wait];
+}
+
+function matterGuideHTML() {   // steps 2 and 3 of a Matter device: the guide with the field for its code, pairing, what it is
+  const f = addFlow, m = zigbee && zigbee.matter, program = zigbee && zigbee.programs && zigbee.programs.matter;
+  if (!zigbee) return `<p class="${zigbeeError ? "error-text" : "searching"}">${esc(zigbeeError || "Frage den Pi …")}</p>`;
+  if (f.node != null) return matterFoundHTML();
+  if (!matterReady()) {
+    if (matterStarting() || (zigbeeRunning() && zigbee.job.action === "matter"))
+      return `<p class="searching">${matterStarting() ? "Das Matter-Programm startet gerade" : "Das Matter-Programm wird gerade eingerichtet"} – einen Moment …</p>`;
+    const there = program && program.present;
+    return `<div class="wifi-note"><p><b>${there ? "Das Matter-Programm läuft gerade nicht." : "Dafür braucht der Pi zuerst das Matter-Programm."}</b></p>
+      <p>${there ? "Unter „Verbindungen“ › „Matter“ kannst du es wieder starten."
+        : "Das richtest du einmal unter „Verbindungen“ › „Matter“ ein, mit einem Knopf. Danach geht es hier weiter."}</p>
+      <button class="small primary" data-action="add-to-matter">Zu „Verbindungen“</button></div>`;
+  }
+  const job = f.pairing && m.pairing && m.pairing.id === f.pairing ? m.pairing : null, s = job ? job.seconds : 0;
+  if (f.sending || (job && job.state === "running")) {
+    return `${addHowHTML(MATTER_STEPS)}<div class="scan"><div class="scan-head"><strong class="searching">Suche das Gerät und lerne es an …</strong>
+        <span class="muted">${job ? `seit ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : ""}</span></div>
+      <p class="hint">Das dauert meist unter einer Minute, höchstens etwa fünf. Lass das Gerät so lange am Strom. Du kannst diese
+        Seite verlassen: Es erscheint dann unter „Geräte“.</p></div>`;
+  }
+  const problem = f.problem || (job && job.state === "failed" ? job.error : null), thread = !!(zigbee.router && zigbee.router.up);
+  return `${addHowHTML(MATTER_STEPS)}
+    <div class="scan"><div class="device-form">
+        <label>Matter-Code<input data-afield="code" value="${esc(f.code || "")}" placeholder="zum Beispiel 3497-011-2332" maxlength="80"
+          inputmode="numeric" autocomplete="off" autocapitalize="characters" spellcheck="false"></label></div>
+      ${problem ? `<p class="error-text">${esc(problem)}</p>` : ""}
+      <div class="row"><button class="primary" data-action="matter-pair">${problem ? "Noch einmal versuchen" : "Anlernen"}</button></div>
+      ${m.bluetooth && thread ? '<p class="hint">Ein neues Gerät mit Thread bringst du zum Anlernen am besten in die Nähe des Pi.</p>' : `<p class="hint">${
+        !m.bluetooth ? "Der Pi hat gerade kein Bluetooth. Anlernen lassen sich deshalb nur Geräte, die schon im Heimnetz sind."
+        : "Ein neues Gerät mit <b>Thread</b> braucht zuerst das Thread-Netz des Pi: unter „Verbindungen“ › „Matter“."}</p>`}</div>`;
+}
+
+function matterFoundHTML() {   // step 3: the paired device – each part the app knows gets its „Weiter“
+  const n = matterNodes().find(x => x.node === addFlow.node);
+  if (!n) return '<p class="muted">Das Gerät ist nicht mehr angelernt.</p>';
+  if (!n.devices.length) {
+    return `<div class="wifi-note" data-node="${n.node}"><p><b>${esc(n.model || "Das Gerät")} ist angelernt – aber HoLiTherm kann damit noch
+        nichts anfangen.</b></p>
+      <p>${n.others.length ? `Es ist: ${esc(n.others.join(", "))}. ` : ""}Bisher kennt HoLiTherm Steckdosen und Lampen mit Matter.</p>
+      <button class="small" data-action="matter-forget" ${matterPending != null ? "disabled" : ""}>${matterPending === n.node
+        ? "entferne …" : "Entfernen …"}</button> <button class="small" data-action="add-close">So lassen</button></div>`;
+  }
+  return `<p>Das Gerät ist angelernt${n.model ? `: <b>${esc(n.model)}</b>` : ""}.${n.devices.length > 1
+      ? ` Es sind ${n.devices.length} Teile darin, jeder lässt sich für sich schalten.` : ""}</p>
+    <ul class="net-list zigbee-list">${n.devices.map(d => {
+      const thing = addThing(d.id), asked = addFlow.asked.has(d.id);
+      return `<li data-ieee="${esc(d.id)}"><span class="dot ok"></span><span class="hname"><b>${esc(thing ? thing.name : MATTER_KINDS[d.kind])}</b>
+        <span class="muted zigbee-facts">${asked ? "✓ in der App" : `✓ angelernt · ${MATTER_KINDS[d.kind]}`}</span></span>
+        ${thing && !asked ? `<button class="small primary" data-action="add-next" data-type="${thing.type}">Weiter</button>` : ""}</li>`;
+    }).join("")}</ul>${n.others.length ? `<p class="hint">Außerdem darin, noch ohne Funktion: ${esc(n.others.join(", "))}.</p>` : ""}`;
+}
+
+async function matterPair() {   // „Anlernen“: the Matter program looks for the device with this code and takes it in
+  const f = addFlow, field = document.querySelector('.add-flow input[data-afield="code"]');
+  if (!f || f.kind !== "matter" || f.sending) return;
+  if (field) f.code = field.value;   // Safari: the field may still have the focus, and its change is not told yet
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  Object.assign(f, { sending: true, problem: null, pairing: null });
+  invalidate();
+  render();
+  try {
+    const res = await api("POST", "api/matter/pair", { code: String(f.code || "") });
+    zigbee = res.zigbee;
+    f.pairing = res.pairing;
+  } catch (e) {
+    f.problem = e.message;
+  }
+  f.sending = false;
+  followZigbee();
+  invalidate();
+  render();
+}
+
+async function matterPaired() {   // the pairing the open guide waits for is done: the app learns the new plug or lamp
+  const f = addFlow, job = matterPairing();
+  if (!f || f.kind !== "matter" || f.node != null || !job || job.id !== f.pairing || job.state !== "done") return;
+  f.node = job.node;
+  await refresh();
+  if (addFlow === f) { invalidate(); render(); }
 }
 
 function zigbeeMissingHTML() {
@@ -4720,6 +4843,7 @@ function addFindHTML() {   // steps 2 and 3: the guide and what the search found
   const f = addFlow;
   if (f.again) return !zigbeeReady() ? zigbeeMissingHTML() : `<p>Name, Raum und Einstellungen bleiben – die App kennt das
     Gerät schon.</p>${addZigbeeHTML(addGuide(f.kind))}`;
+  if (f.kind === "matter") return matterGuideHTML();
   if (f.kind === "heater") {
     if (deviceForm && deviceForm.mode === "new") return `<div class="device">${deviceFormHTML(deviceForm)}</div>`;
     return addHowHTML(["Die Heizung einschalten. Sie muss im selben WLAN sein wie die App – wie sie ins WLAN kommt, steht in ihrer Anleitung.",
@@ -4759,7 +4883,8 @@ function addWhereHTML(roomOptions) {   // step 4: the room – for a plug the he
     saving ? "speichere …" : "Fertig"}</button></div>`;
   if (w.type === "light") {
     const l = (state.lights || []).find(x => x.id === w.id);
-    const several = addNewZigbee().filter(d => d.light).length > 1, blinks = busy.has("lamp:" + w.id);
+    const several = (f.kind === "matter" ? addMatterParts().filter(d => d.kind === "light") : addNewZigbee().filter(d => d.light)).length > 1;
+    const blinks = busy.has("lamp:" + w.id);
     return `<p><b>${esc(l ? l.name : "Die Lampe")}</b> ist in der App. Wie soll sie heißen, und in welchem Raum ist sie?</p>
       ${several ? `<p>Welche der Lampen ist es? <button class="small" data-action="add-blink" ${blinks ? "disabled" : ""}>${
         blinks ? "blinkt …" : "Blinken lassen"}</button></p>` : ""}
@@ -4814,12 +4939,18 @@ function addWhereHTML(roomOptions) {   // step 4: the room – for a plug the he
     const named = `<b>${esc(p ? p.name : "Die Steckdose")}</b> ist in der App.`;
     const heating = f.appliance === "heizung", aeroflows = state.heaters.some(h => h.kind !== "zigbee");
     const room = `<label>Raum<select data-afield="room">${roomOptions(f.room)}</select></label>`;
+    const twin = p && plugTwin(p), name = !p || p.kind !== "matter" ? "" : `<label>Name<input data-afield="name" value="${
+      esc(f.name)}" placeholder="${esc(p.name)}" maxlength="40" autocomplete="off"></label>`;
+    if (twin) return `<p>${named}</p><div class="wifi-note"><p>Es ist dieselbe Steckdose wie <b>„${esc(twin.name)}“</b> (WLAN). Du kannst
+      sie jetzt auf beiden Wegen schalten. Ihr Strom zählt nur einmal, bei „${esc(twin.name)}“ – dort bleiben auch Raum und
+      „Angeschlossen“.</p></div><div class="device-form">${name}</div>${done}`;
     return `<p>${named} Was hängt daran – und wo ist sie?</p>
-      <div class="device-form"><label>Angeschlossen<select data-afield="appliance">${applianceOptions(f.appliance)}</select></label>
+      <div class="device-form">${name}<label>Angeschlossen<select data-afield="appliance">${applianceOptions(f.appliance)}</select></label>
       ${heating && aeroflows ? `<label>Heizung<select data-afield="heater">${plugHeaterOptions(w.id, f.heater)}</select></label>` : ""}
       ${heating && f.heater ? '<p class="hint">Die App stellt die Steckdose dabei so ein, dass sie nach einem Stromausfall wieder angeht.</p>'
         : `${room}<p class="hint">${heating && !aeroflows ? "Noch keine AeroFlow-Heizung in der App. Hängt später eine an der "
-          + "Steckdose, wählst du sie bei ihr unter „Steckdosen“. " : ""}Der Strom des Geräts zählt für den Raum, den du hier wählst.</p>`}
+          + "Steckdose, wählst du sie bei ihr unter „Steckdosen“. " : ""}${p && p.meter === false ? "Diese Steckdose misst keinen Strom."
+          : "Der Strom des Geräts zählt für den Raum, den du hier wählst."}</p>`}
       </div>${done}`;
   }
   const h = state.heaters.find(x => x.id === w.id), thermostat = h ? h.kind === "zigbee" : String(w.id).startsWith("0x");
@@ -4835,7 +4966,7 @@ function addWhereHTML(roomOptions) {   // step 4: the room – for a plug the he
 
 function addFlowHTML(roomOptions) {
   const f = addFlow, now = addStep(), w = f.step === "where" ? f.where : null;
-  const what = !w ? f.kind : w.type === "climate" ? "sensor" : w.type === "heater" && String(w.id).startsWith("0x")
+  const what = !w || f.kind === "matter" ? f.kind : w.type === "climate" ? "sensor" : w.type === "heater" && String(w.id).startsWith("0x")
     ? "thermostat" : w.type;   // in the same search something else may have joined
   const kind = what && addKinds().find(k => k[0] === what);
   const all = w ? f.asked.size + 1 + addWaiting().length : 0;
@@ -4848,12 +4979,15 @@ function addFlowHTML(roomOptions) {
     : f.step === "where" ? addWhereHTML(roomOptions) : addFindHTML();
   const form = (deviceForm && deviceForm.mode === "new") || (sensorForm && sensorForm.mode === "new");   // has its own „Abbrechen“
   const home = state.rooms.find(r => r.id === f.home);   // opened in a room
+  const taken = f.kind === "matter" && (f.node != null || f.sending || !!f.pairing && (matterPairing() || {}).state === "running");
+  // … a Matter device that is being paired: closing the guide does not stop that
   return `<article class="card add-flow">
     <div class="card-head"><h2>${known ? `„${esc(known.name)}“ neu anlernen` : kind ? `${kind[1]} hinzufügen` : "Gerät hinzufügen"}${home
       ? ` <span class="muted">· ${esc(home.name)}</span>` : ""}${all > 1
       ? ` <span class="muted">· ${f.asked.size + 1}&nbsp;von&nbsp;${all}</span>` : ""}</h2>
-      ${f.step === "find" && !form && !f.asked.size && !known ? '<button class="small" data-action="add-back">Zurück</button>' : ""}
-      <button class="small" data-action="add-close">${w ? "Später" : f.asked.size || addAgainZigbee().length ? "Schließen" : "Abbrechen"}</button></div>
+      ${f.step === "find" && !form && !f.asked.size && !known && !taken ? '<button class="small" data-action="add-back">Zurück</button>' : ""}
+      <button class="small" data-action="add-close">${w ? "Später" : f.asked.size || addAgainZigbee().length || taken ? "Schließen"
+        : "Abbrechen"}</button></div>
     <ol class="add-steps" aria-label="Schritte">${steps}</ol>
     ${body}
   </article>`;
@@ -4931,8 +5065,13 @@ async function addKind(kind) {   // step 2: the guide – and the search starts 
   if (kind === "sensor") runSensorSearch();   // a Pill in the WLAN – and with Zigbee a Zigbee sensor: both at once
   if (kind === "plug") runPlugSearch();
   if (!state.app.zigbee) return;
-  if (!zigbee) await loadZigbee();
+  if (!zigbee || kind === "matter") await loadZigbee();
   const f = addFlow;
+  if (f && f.kind === kind && kind === "matter") {   // nothing to search for: the code says which device it is
+    const job = matterPairing();
+    if (job && job.state === "running") f.pairing = job.id;   // the guide was closed meanwhile
+    return render();
+  }
   if (!f || f.kind !== kind || !zigbeeReady()) return render();
   f.before = zigbeeAddresses();
   addZigbeeSearch();
@@ -4981,6 +5120,8 @@ async function addFinish() {   // „Fertig“: save the room (and a thermostat'
   let said = null;   // a switch: what to do now (press a button)
   if (w.type === "plug") {
     const p = (state.plugs || []).find(x => x.id === w.id), heater = f.appliance === "heizung" ? f.heater : "";
+    if (String(f.name || "").trim() && !(await renamePlug(w.id, String(f.name).trim()))) return;
+    if (p && p.twin) f.room = "";   // the WLAN plug it also is has its room
     if (!heater && p && f.appliance !== p.appliance && !(await setPlugAppliance(w.id, f.appliance, true))) return;
     if (heater ? !(await setPlugHeater(w.id, heater, true)) : f.room && !(await setPlugRoom(w.id, f.room, true))) return;
     deviceTab = "plugs";
@@ -5065,7 +5206,7 @@ async function addFinish() {   // „Fertig“: save the room (and a thermostat'
   localStorage.setItem("heizung.deviceTab", deviceTab);
   busy.add("addflow");
   render();
-  await Promise.all([refresh(), f.opened ? loadZigbee() : null]);   // another one may have joined just now
+  await Promise.all([refresh(), f.opened || f.kind === "matter" ? loadZigbee() : null]);   // another one may have joined just now
   busy.delete("addflow");
   if (addFlow !== f) return;   // closed meanwhile
   toast(said || (addWaiting().length ? "Gespeichert – jetzt das nächste Gerät." : "Fertig – das Gerät ist in der App."));
@@ -5077,7 +5218,7 @@ function addOn() {   // after „Fertig“ or „Später“ at a device: on to t
   f.asked.add(f.where.id);
   const rest = addWaiting(), next = rest.find(d => d.interview === "done" && addThing(d.ieee));
   if (next) return addWhere(addThing(next.ieee).type, next.ieee);
-  if (!rest.length) return closeAdd();
+  if (!rest.length || f.kind === "matter") return closeAdd();
   Object.assign(f, { step: "find", where: null });   // one is still being paired: it gets its „Weiter“ in the list
   invalidate();
   render();
@@ -5096,11 +5237,11 @@ async function addBlink() {   // „Blinken lassen“: which of the lamps from t
   });
 }
 
-function addToZigbee() {   // no Zigbee yet: off to „Verbindungen“ › „Zigbee-Funk“
+function addToConnections(part) {   // no Zigbee yet, no Matter program yet: off to „Verbindungen“ › „Zigbee-Funk“ or „Matter“
   closeAdd();
   closeRoom();
   tab = "connections";
-  connTab = "zigbee";
+  connTab = part;
   localStorage.setItem("heizung.tab", tab);
   localStorage.setItem("heizung.connTab", connTab);
   openConnTab();
@@ -5815,7 +5956,8 @@ let zigbee = null;          // what api/zigbee answered: programs (versions, Mos
 let zigbeeError = null;     // api/zigbee could not be loaded
 let zigbeePending = null;   // a button pressed here whose answer is still out: "refresh" | "install" | "remove" | "setup" |
                             // "start" | "stop" | "firmware" | "thread" | "router" | "router-start" | "router-stop" |
-                            // "router-remove"
+                            // "router-remove" | "matter" | "matter-start" | "matter-stop" | "matter-remove"
+let matterPending = null;   // the Matter device being removed (its number)
 let zigbeeNetPending = null;   // the same for the network: "search" | "unsearch" | the IEEE address of a device being removed
 let zigbeeSeen = null;      // id of the job whose failure was closed with "OK"
 let zigbeeTimer = null;     // looks every 2 s while something changes by itself (installing, searching, starting) …
@@ -5829,16 +5971,18 @@ const ZIGBEE_PHASES = { check: "Prüfe den Pi", mosquitto: "Richte Mosquitto ein
   "firmware-check": "Prüfe die neue Firmware", "firmware-start": "Starte Zigbee2MQTT",
   "router-check": "Prüfe den Pi", "router-program": "Lege das Programm bereit", "router-start": "Starte den Thread-Router",
   "router-channel": "Suche einen ruhigen Funkkanal", "router-network": "Lege das Funknetz an",
-  "router-wait": "Warte auf das Funknetz" };
+  "router-wait": "Warte auf das Funknetz", "matter-check": "Prüfe den Pi", "matter-bluetooth": "Bereite Bluetooth vor",
+  "matter-node": "Lade Node.js", "matter-program": "Lade das Matter-Programm", "matter-start": "Starte das Matter-Programm" };
 const ZIGBEE_DOING = { setup: "richte ein …", start: "starte …", stop: "halte an …", firmware: "beginne …",
   thread: "beginne …", router: "beginne …", "router-start": "starte …", "router-stop": "halte an …",
-  "router-remove": "entferne …" };
+  "router-remove": "entferne …", matter: "beginne …", "matter-start": "starte …", "matter-stop": "halte an …",
+  "matter-remove": "entferne …" };
 const ROUTER_OUT = { network: "Funknetz weg", silent: "keine Antwort", restart: "Programm neu gestartet" };
 
 function zigbeeRunning() { return !!(zigbee && zigbee.job && ["waiting", "running"].includes(zigbee.job.state)); }
-// a job for a stick's firmware – the Zigbee stick's or the Thread stick's – or for the Thread router: shown there, not as
-// an installation
-function stickJob(j) { return !!(j && ["firmware", "thread", "router"].includes(j.action)); }
+// a job for a stick's firmware – the Zigbee stick's or the Thread stick's –, for the Thread router or the Matter program:
+// shown in its own card, not as an installation of the Zigbee programs
+function ownCard(j) { return !!(j && ["firmware", "thread", "router", "matter"].includes(j.action)); }
 function zigbeeBusy() {     // a quick look at the Pi ("status") does not count: the server waits for it
   return !!zigbeePending || !!(zigbee && zigbee.busy && zigbee.busy !== "status") || zigbeeRunning();
 }
@@ -5851,8 +5995,14 @@ function routerStarting() { // the Thread router should run, but its network doe
   const t = zigbee && zigbee.programs && zigbee.programs.thread, r = t && t.router;
   return !!(r && r.present && r.enabled && t.plugged && zigbee.router && !zigbee.router.up);
 }
+function matterStarting() { // the Matter program should run, but the app has no connection to it (yet)
+  const m = zigbee && zigbee.programs && zigbee.programs.matter;
+  return !!(m && m.present && m.enabled && !m.failed && zigbee.matter && zigbee.matter.state !== "connected");
+}
+function matterPairing() { return (zigbee && zigbee.matter && zigbee.matter.pairing) || null; }
 function zigbeeLive() {
-  if (zigbeeRunning() || zigbeeStarting() || routerStarting()) return true;
+  if (zigbeeRunning() || zigbeeStarting() || routerStarting() || matterStarting()) return true;
+  if (matterPending != null || (matterPairing() && matterPairing().state === "running")) return true;
   const net = zigbee && zigbee.net;
   return !!(net && ((net.search && net.search.active) || (net.check && net.check.running) ||
     (net.devices || []).some(d => d.interview === "pending" || d.interview === "running")));
@@ -5862,10 +6012,11 @@ async function loadZigbee() {
   try { zigbee = await api("GET", "api/zigbee"); zigbeeError = null; }
   catch (e) { zigbeeError = e.message; }
   // still not running after half a minute: ask the Pi – if it fails, systemd knows and the page shows its messages
-  if ((zigbeeStarting() || routerStarting()) && !zigbeeBusy() && Date.now() - zigbeeAsked > 30000)
+  if ((zigbeeStarting() || routerStarting() || matterStarting()) && !zigbeeBusy() && Date.now() - zigbeeAsked > 30000)
     zigbeeDo("refresh", { quiet: true });
   followZigbee();
   render();
+  matterPaired();
 }
 
 function followZigbee() {
@@ -5875,10 +6026,10 @@ function followZigbee() {
   zigbeeEvery = every;
 }
 
-function zigbeeInView() {   // „Verbindungen“ › „Zigbee-Funk“ – and „Geräte“ and a room, which show the Zigbee devices
-                            // and add new ones
+function zigbeeInView() {   // „Verbindungen“ › „Zigbee-Funk“ and „Matter“ – and „Geräte“ and a room, which show the Zigbee
+                            // and Matter devices and add new ones
   return view === "setup" && (tab === "devices" || (tab === "rooms" && roomView != null)
-    || (tab === "connections" && connTab === "zigbee"));
+    || (tab === "connections" && (connTab === "zigbee" || connTab === "matter")));
 }
 
 async function openZigbeeTab() {  // fresh state from the Pi: the stick may have been plugged in since
@@ -5886,12 +6037,12 @@ async function openZigbeeTab() {  // fresh state from the Pi: the stick may have
   if (zigbee && zigbee.supported && !zigbeeBusy()) zigbeeDo("refresh", { quiet: true });
 }
 
-async function zigbeeDo(action, { quiet = false, path = action, body } = {}) {
+async function zigbeeDo(action, { quiet = false, path = action, body, base = "api/zigbee/" } = {}) {
   zigbeePending = action;
   if (action === "refresh") zigbeeAsked = Date.now();
   render();
   try {
-    const res = await api("POST", "api/zigbee/" + path, body);
+    const res = await api("POST", base + path, body);
     zigbee = res.zigbee;
     if (!quiet && res.message) toast(res.message);
   } catch (e) {
@@ -6075,7 +6226,7 @@ function zigbeeButtonsHTML(p, busy) {
 
 function zigbeeProgressHTML(j) {
   if (j.action === "remove") return `<p class="searching"><b>Entferne die Zigbee-Programme …</b></p><p class="muted">Einen Moment bitte.</p>`;
-  const firmware = stickJob(j);
+  const firmware = ["firmware", "thread"].includes(j.action);
   const what = j.phase ? (ZIGBEE_PHASES[j.phase] || (firmware ? "Spiele die Firmware auf" : "Installiere")) + " …"
     : "Gleich geht es los …";
   const share = j.step && j.steps ? Math.round(100 * (j.step - 1 + (j.progress || 0) / 100) / j.steps) : 0;
@@ -6083,6 +6234,7 @@ function zigbeeProgressHTML(j) {
     <div class="progress" role="progressbar" aria-valuenow="${share}" aria-valuemin="0" aria-valuemax="100"><span style="width:${share}%"></span></div>
     <p class="muted">${j.step && j.steps ? `Schritt ${j.step} von ${j.steps}` : "Der Pi beginnt gleich"}${j.started ? ` · gestartet ${esc(fmtTime(j.started))}` : ""}.
       ${j.action === "router" ? "Das dauert etwa eine halbe Minute. Zigbee und die Heizungen laufen dabei weiter."
+        : j.action === "matter" ? "Das dauert ein paar Minuten. Alles andere läuft dabei weiter, und du kannst diese Seite verlassen."
         : firmware ? "Das dauert etwa zwei bis drei Minuten. Bitte den Stick so lange nicht abziehen und den Pi nicht ausschalten."
         : "Das dauert etwa 10 bis 20 Minuten. Die Heizungen heizen dabei ganz normal weiter."}</p>`;
 }
@@ -6090,7 +6242,7 @@ function zigbeeProgressHTML(j) {
 function zigbeeStatusHTML(z) {
   const p = z.programs, j = z.job, busy = zigbeeBusy();
   let body;
-  if (zigbeeRunning() && !stickJob(j)) body = zigbeeProgressHTML(j);
+  if (zigbeeRunning() && !ownCard(j)) body = zigbeeProgressHTML(j);
   else if (!p) body = `<p class="${z.error ? "error-text" : "searching"}">${esc(z.error || "Frage den Pi …")}</p>`;
   else {
     const [dot, words] = zigbeeStateText(p);
@@ -6100,7 +6252,7 @@ function zigbeeStatusHTML(z) {
       ${z.error ? `<p class="error-text">${esc(z.error)}</p>` : ""}
       <div class="row">${zigbeeButtonsHTML(p, busy)}</div>`;
   }
-  const failed = j && !stickJob(j) && !zigbeeRunning() && j.state === "failed" && j.id !== zigbeeSeen &&
+  const failed = j && !ownCard(j) && !zigbeeRunning() && j.state === "failed" && j.id !== zigbeeSeen &&
     j.finished && Date.now() - Date.parse(j.finished) < 60 * 60 * 1000;
   return `<div class="card zigbee-status">
     <div class="card-head"><h2>Zigbee-Programme</h2>
@@ -6110,7 +6262,7 @@ function zigbeeStatusHTML(z) {
       <p>${esc(j.message || "")}</p>
       ${j.details ? `<details><summary>Meldungen des Pi</summary><pre class="zigbee-log">${esc(j.details)}</pre></details>` : ""}
       <button class="small" data-action="zigbee-ok">OK</button></div>` : ""}
-    ${z.at && !(zigbeeRunning() && !stickJob(j)) ? `<p class="hint">Stand ${esc(fmtTime(z.at))}</p>` : ""}
+    ${z.at && !(zigbeeRunning() && !ownCard(j)) ? `<p class="hint">Stand ${esc(fmtTime(z.at))}</p>` : ""}
   </div>`;
 }
 
@@ -6127,7 +6279,7 @@ function zigbeeNetState(p, net) {   // [dot, words] for Zigbee2MQTT
 function zigbeeNetHTML(z) {
   const p = z.programs, net = z.net || {}, j = z.job;
   const flashing = zigbeeRunning() && j.action === "firmware";   // the stick gets its firmware: shown here
-  if (!p || !p.complete || (zigbeeRunning() && !stickJob(j))) return "";
+  if (!p || !p.complete || (zigbeeRunning() && !ownCard(j))) return "";
   const s = p.service, n = p.network, busy = zigbeeBusy(), sticks = zigbeeSticks(p);
   const b = (action, label, cls = "") => `<button class="${cls}" data-action="zigbee-${action}" ${busy ? "disabled" : ""}>${
     zigbeePending === action ? ZIGBEE_DOING[action] : label}</button>`;
@@ -6280,6 +6432,8 @@ function zigbeeAboutHTML() {
     </ul>
     <p class="hint">Welche Versionen der Pi lädt, legt die jeweilige Version von HoLiTherm fest, und er prüft jede Datei.
       Nach einem Update von HoLiTherm kann hier deshalb „Neue Versionen installieren“ erscheinen.</p>
+    ${connTabs().includes("matter") && zigbee.programs && zigbee.programs.thread
+      ? '<p class="hint">Den Thread-Stick und den Thread-Router findest du unter „Matter“.</p>' : ""}
   </div>`;
 }
 
@@ -6288,7 +6442,8 @@ function zigbeeHTML() {   // „Verbindungen“ › „Zigbee-Funk“: programs,
   if (!z) return `<div class="card"><p class="${zigbeeError ? "error-text" : "searching"}">${esc(zigbeeError || "Frage den Pi …")}</p></div>`;
   if (!z.supported) return `<div class="card"><p>Zigbee gibt es nur, wenn HoLiTherm mit dem
     Installationsbefehl auf dem Raspberry Pi läuft.</p></div>`;
-  return zigbeeStatusHTML(z) + zigbeeNetHTML(z) + radioNetHTML(z) + threadHTML(z) + threadRouterHTML(z) + zigbeeAboutHTML();
+  return zigbeeStatusHTML(z) + zigbeeNetHTML(z) + radioNetHTML(z)
+    + (connTabs().includes("matter") ? "" : threadHTML(z) + threadRouterHTML(z)) + zigbeeAboutHTML();
 }
 
 // „Funknetz“ (from 0.5.17): which device talks over which station, where the radio is weak and what helps against it
@@ -6367,7 +6522,199 @@ async function radioCheck() {
   render();
 }
 
-// „Thread-Stick (für Matter)“ (from 0.5.8): a second stick next to the Zigbee stick gets the Thread firmware – the radio
+// ------------------------------------------------------------------ Matter („Verbindungen“ › „Matter“, from 0.5.20)
+// zigbee.programs.matter: what the root service found of the Matter program (service, version), zigbee.matter: what the
+// app hears from it (heizapp.matter_net) – its devices, the one being paired
+const MATTER_VIA = { wifi: "WLAN", lan: "Netzwerkkabel", thread: "Thread" };
+const MATTER_KINDS = { plug: "Steckdose", light: "Lampe" };
+
+function matterNodes() { return (zigbee && zigbee.matter && zigbee.matter.nodes) || []; }
+function matterNode(id) {   // the Matter device a plug or a lamp is part of: „matter-3-1“ → number 3
+  const m = /^matter-(\d+)-/.exec(id);
+  return (m && matterNodes().find(n => n.node === Number(m[1]))) || null;
+}
+function matterReady() { return !!(zigbee && zigbee.matter && zigbee.matter.state === "connected"); }
+
+function matterHTML() {
+  const z = zigbee;
+  if (!z) return `<div class="card"><p class="${zigbeeError ? "error-text" : "searching"}">${esc(zigbeeError || "Frage den Pi …")}</p></div>`;
+  if (!z.supported) return `<div class="card"><p>Matter gibt es nur, wenn HoLiTherm mit dem
+    Installationsbefehl auf dem Raspberry Pi läuft.</p></div>`;
+  return matterProgramHTML(z) + matterDevicesHTML() + threadHTML(z) + threadRouterHTML(z) + matterAboutHTML(z);
+}
+
+function matterProgramHTML(z) {   // the program: set up, start, stop, renew, remove
+  const p = z.programs && z.programs.matter, j = z.job, busy = zigbeeBusy(), mine = j && j.action === "matter";
+  const b = (action, label, cls = "") => `<button class="${cls}" data-action="${action}" ${busy ? "disabled" : ""}>${
+    zigbeePending === action ? ZIGBEE_DOING[action] : label}</button>`;
+  let body;
+  if (zigbeeRunning() && mine) {
+    body = zigbeeProgressHTML(j);
+  } else if (!p) {
+    body = `<p class="${z.error ? "error-text" : "searching"}">${esc(z.error || (z.programs ? "Der Pi antwortet noch mit der Version von vor dem Update – bitte „Neu prüfen“."
+      : "Frage den Pi …"))}</p>`;
+  } else if (!p.present) {
+    body = `<p>Das Matter-Programm lernt Matter-Geräte an und schaltet sie – direkt im Heimnetz, ohne Cloud.</p>
+      ${p.arch_ok ? `<div class="row">${b("matter", "Matter-Programm einrichten …", "primary")}</div>`
+        : '<p class="error-text">Das Matter-Programm gibt es nur für den Raspberry Pi mit 64-Bit-System.</p>'}`;
+  } else {
+    const [dot, words] = matterState(p, z.matter), running = p.enabled || p.active, m = z.matter || {};
+    const count = matterNodes().length, bluetooth = m.state === "connected" ? m.bluetooth : p.bluetooth;
+    body = `<ul class="net-list"><li><span class="dot ${dot}"></span><span class="hname"><b>${esc(words)}</b></span></li></ul>
+      <dl class="about-facts">
+        <dt>Version</dt><dd>${esc(p.version || "–")}${p.outdated && p.wanted ? ` <span class="tag">neu: ${esc(p.wanted)}</span>` : ""}</dd>
+        ${m.state === "connected" ? `<dt>Angelernt</dt><dd>${count === 1 ? "1 Gerät" : `${count} Geräte`}</dd>` : ""}
+        <dt>Bluetooth</dt><dd>${bluetooth ? 'da <span class="muted">– damit findet der Pi neue Geräte, die noch in keinem Netz sind</span>'
+          : 'nicht da <span class="muted">– anlernen lassen sich nur Geräte, die schon im Heimnetz sind</span>'}</dd>
+      </dl>
+      ${m.state === "connected" ? `<p class="hint">Ein neues Gerät lernst du unter „Geräte“ mit „+ Gerät hinzufügen“ › „Matter-Gerät“
+        an.</p>` : running && !p.failed ? '<p class="hint">Der Start dauert bis zu einer Minute.</p>' : ""}
+      ${p.failed ? '<p class="error-text">Das Matter-Programm startet nicht.</p>' : ""}
+      ${running && m.state !== "connected" && p.log ? `<details data-keep="matter-log"><summary>Meldungen des Matter-Programms</summary>
+        <pre class="zigbee-log">${esc(p.log)}</pre></details>` : ""}
+      <div class="row">${p.outdated ? b("matter", "Neue Version einrichten …", "primary") : ""}${!running || p.failed
+        ? b("matter-start", p.failed ? "Neu starten" : "Starten", p.outdated ? "" : "primary") : ""}${running
+        ? b("matter-stop", "Anhalten …") : ""}${b("matter-remove", "Entfernen …")}</div>`;
+  }
+  const done = mine && !zigbeeRunning() && p && (j.state === "failed" || (j.state === "done" && p.enabled)) &&   // not once it is held
+    j.id !== zigbeeSeen && j.finished && Date.now() - Date.parse(j.finished) < 60 * 60 * 1000;
+  const note = done ? `<div class="wifi-note ${j.state === "done" ? "ok" : "bad"}"><p><b>${j.state === "done"
+      ? "Matter-Programm eingerichtet." : "Das Einrichten des Matter-Programms hat nicht geklappt."}</b></p>
+      <p>${esc(j.message || "")}</p>
+      ${j.details ? `<details><summary>Meldungen des Pi</summary><pre class="zigbee-log">${esc(j.details)}</pre></details>` : ""}
+      <button class="small" data-action="zigbee-ok">OK</button></div>` : "";
+  return `<div class="card matter-program"><div class="card-head"><h2>Matter-Programm</h2>
+      <button class="small" data-action="zigbee-refresh" ${busy ? "disabled" : ""}>${zigbeePending === "refresh" ? "frage …" : "Neu prüfen"}</button></div>
+    ${body}${note}</div>`;
+}
+
+function matterState(p, m) {   // [dot, words]
+  if (p.failed) return ["offline", "Startet nicht"];
+  if (!p.enabled && !p.active) return ["", "Angehalten"];
+  if (m && m.state === "connected") return ["ok", "Läuft"];
+  return p.restarts ? ["offline", "Antwortet nicht – der Pi startet es immer wieder neu"] : ["on", "Startet …"];
+}
+
+function matterDevicesHTML() {   // every paired device: what it is in the app, how it is reached – also a kind the app cannot use
+  const nodes = matterNodes();
+  if (!nodes.length) return "";
+  return `<div class="card matter-devices"><div class="card-head"><h2>Matter-Geräte</h2></div>
+    <ul class="net-list zigbee-list">${nodes.map(matterDeviceHTML).join("")}</ul></div>`;
+}
+
+function matterNames(n) {   // what a device's parts are called in the app
+  return n.devices.map(d => (addThing(d.id) || {}).name).filter(Boolean);
+}
+
+function matterDeviceHTML(n) {
+  const names = matterNames(n), title = names.length ? names.join(" · ") : n.model || `Gerät ${n.node}`;
+  const kinds = [...new Set(n.devices.map(d => d.kind))].map(k => {
+    const count = n.devices.filter(d => d.kind === k).length;
+    return count === 1 ? MATTER_KINDS[k] : `${count} ${MATTER_KINDS[k]}n`;
+  });
+  const facts = [n.gone && matterReady() ? "keine Verbindung" : "", ...kinds, n.via ? `über ${MATTER_VIA[n.via]}` : "",
+    n.firmware ? `Firmware ${n.firmware}` : ""].filter(Boolean).join(" · ");
+  const ready = matterReady();   // while the program does not run, nothing is known of its devices – nor can one be removed
+  return `<li data-node="${n.node}"><span class="dot ${!ready ? "" : n.gone ? "offline" : "ok"}"></span><span class="hname"><b>${
+      esc(title)}</b>${
+      n.model && title !== n.model ? ` <span class="muted">${esc(n.model)}</span>` : ""}
+      <span class="muted zigbee-facts">${esc(facts)}</span>${n.others.length ? `<span class="muted zigbee-facts">${
+        n.devices.length ? "Außerdem darin" : "Kennt HoLiTherm noch nicht"}: ${esc(n.others.join(", "))}</span>` : ""}</span>
+    <button class="small" data-action="matter-forget" ${matterPending != null || !ready ? "disabled" : ""}>${
+      matterPending === n.node ? "entferne …" : "Entfernen …"}</button></li>`;
+}
+
+function matterAboutHTML(z) {
+  const thread = !!(z.programs && z.programs.thread);
+  return `<div class="card">
+    <h2>Wofür ist das?</h2>
+    <p><b>Matter</b> ist der gemeinsame Standard vieler Hersteller für smarte Geräte. HoLiTherm spricht mit ihnen selbst, im
+      eigenen Heimnetz. Bisher kann es <b>Steckdosen</b> und <b>Lampen</b> mit Matter.</p>
+    <ul class="zigbee-parts">
+      <li>Geräte im <b>WLAN</b> brauchen nur das Matter-Programm. Ins WLAN bringst du sie vorher mit der App des Herstellers.</li>
+      <li>Geräte mit <b>Thread</b> funken ohne WLAN. Dafür braucht der Pi zusätzlich ein Thread-Netz: einen zweiten USB-Stick
+        (SONOFF Dongle Plus MG24) als Thread-Stick und den Thread-Router.${thread ? "" : ` Steckt der Stick, erscheint er
+        hier.`}</li>
+      <li>Ein Gerät, das du schon in <b>Apple Home</b> oder Google Home hast, kannst du dort für HoLiTherm freigeben: Es bekommt
+        einen neuen Code, und beide Apps können es schalten.</li>
+    </ul>
+    <p class="hint">Das Matter-Programm ist frei (matter-server). Der Pi lädt genau die Version, die HoLiTherm festlegt, und prüft
+      jede Datei.</p>
+  </div>`;
+}
+
+async function matterSetup() {
+  const p = zigbee && zigbee.programs && zigbee.programs.matter;
+  if (!p) return;
+  const node = !p.present && p.load_mb > 40;   // Node.js comes along – with Zigbee it is there already
+  const yes = await ask({ title: p.present ? "Neue Version einrichten?" : "Matter-Programm einrichten?",
+    text: `Der Pi lädt das Matter-Programm mit seinen Bausteinen (von npm)${node ? " und Node.js (von nodejs.org)" : ""} – zusammen ` +
+      `etwa ${p.load_mb || 80} MB – und prüft jede Datei. ` + (p.present ? "Die angelernten Geräte bleiben. "
+      : "Danach ist es im Heimnetz für Matter-Geräte erreichbar, verschlüsselt; bedienen lässt es sich nur von dieser App. ") +
+      "Das dauert ein paar Minuten. Alles andere läuft dabei weiter, und du kannst diese Seite in der Zeit schließen.",
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Einrichten", value: "yes", cls: "primary" }] });
+  if (!yes) return;
+  zigbeeSeen = null;
+  matterDo("matter", "setup", null, true);
+}
+
+function matterDo(action, path, body = null, quiet = false) {   // a button of the program's card
+  return zigbeeDo(action, { base: "api/matter/", path, body: body || undefined, quiet });
+}
+
+async function matterStop() {
+  const yes = await ask({ title: "Matter-Programm anhalten?",
+    text: "Solange es angehalten ist, kann die App keine Matter-Geräte schalten. An ihren eigenen Tasten gehen sie weiter. Es " +
+      "bleibt auch nach einem Neustart des Pi aus, bis du hier „Starten“ drückst.",
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Anhalten", value: "yes", cls: "danger-solid" }] });
+  if (yes) matterDo("matter-stop", "service", { on: false });
+}
+
+async function matterRemove() {
+  const count = matterNodes().length;
+  const yes = await ask({ title: "Matter-Programm entfernen?",
+    text: "Das Programm wird vom Pi gelöscht. " + (count ? "Die angelernten Geräte bleiben gespeichert: Richtest du es wieder " +
+      "ein, sind sie wieder da. Willst du sie nicht mehr nutzen, entferne sie vorher in der Liste „Matter-Geräte“."
+      : "Du kannst es jederzeit wieder einrichten."),
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Entfernen", value: "yes", cls: "danger-solid" }] });
+  if (yes) matterDo("matter-remove", "remove");
+}
+
+async function matterForget(id) {   // „Entfernen …“ of a Matter device – by its number or a plug or lamp in it: it goes with
+  if (!zigbee) await loadZigbee();                                       // every part. True when it is gone
+  const n = typeof id === "number" ? matterNodes().find(x => x.node === id) : matterNode(id), number = n && n.node;
+  if (!n) { toast("Dieses Matter-Gerät gibt es nicht (mehr).", true); return false; }
+  const names = matterNames(n), title = names.length === 1 ? `„${names[0]}“` : names.length ? names.map(x => `„${x}“`).join(" und ")
+    : n.model || "das Gerät";
+  const owners = state.heaters.filter(h => h.plug && n.devices.some(d => d.id === h.plug.id)).map(h => h.name);
+  const yes = await ask({ title: "Matter-Gerät entfernen?",
+    text: `HoLiTherm meldet ${title} ab${n.devices.length > 1 ? " – das ganze Gerät mit allen Teilen" : ""}.${owners.length
+      ? ` ${owners.join(" und ")} ${owners.length === 1 ? "hängt" : "hängen"} dann an keiner Steckdose der App mehr.` : ""} In anderen ` +
+      `Apps bleibt es.${n.gone ? " Es antwortet gerade nicht: Das Abmelden dauert dann bis zu einer Minute." : ""} Später kannst ` +
+      "du es mit „+ Gerät hinzufügen“ wieder anlernen.",
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Entfernen", value: "yes", cls: "danger-solid" }] });
+  if (!yes) return false;
+  matterPending = number;
+  followZigbee();
+  render();
+  let ok = false;
+  try {
+    const res = await api("POST", `api/matter/devices/${number}/remove`);
+    zigbee = res.zigbee;
+    toast(res.message);
+    ok = true;
+    if (addFlow && addFlow.node === number) Object.assign(addFlow, { node: null, pairing: null, code: "" });
+  } catch (e) {
+    toast(e.message, true);
+  }
+  matterPending = null;
+  followZigbee();
+  invalidate();
+  await refresh();
+  return ok;
+}
+
+// „Thread-Stick“ (from 0.5.8): a second stick next to the Zigbee stick gets the Thread firmware – the radio
 // for Matter devices with Thread. install.py names the sticks that could become it (never Zigbee2MQTT's) and the one
 // that is it; the Thread router that uses it has the card below (threadRouterHTML).
 function threadHTML(z) {
@@ -6409,15 +6756,15 @@ function threadHTML(z) {
       <p>${esc(j.message || "")}</p>
       ${j.details ? `<details><summary>Meldungen des Pi</summary><pre class="zigbee-log">${esc(j.details)}</pre></details>` : ""}
       <button class="small" data-action="zigbee-ok">OK</button></div>` : "";
-  return `<div class="card thread-stick"><div class="card-head"><h2>Thread-Stick (für Matter)</h2></div>${body}${note}</div>`;
+  return `<div class="card thread-stick"><div class="card-head"><h2>Thread-Stick</h2></div>${body}${note}</div>`;
 }
 
-// „Thread-Router (für Matter)“ (from 0.5.19): the program that spans the radio network for Matter devices with Thread over
+// „Thread-Router“ (from 0.5.19): the program that spans the radio network for Matter devices with Thread over
 // the Thread stick. t.router: what the root service found (service, network, how often the stick failed), z.router: what
 // the app sees itself every few seconds (does the network stand, its drop-outs).
 function threadRouterHTML(z) {
   const p = z.programs, t = p && p.thread, r = t && t.router, j = z.job;
-  if (!r || (zigbeeRunning() && !stickJob(j))) return "";
+  if (!r || (zigbeeRunning() && !ownCard(j))) return "";
   const busy = zigbeeBusy(), mine = j && j.action === "router", live = z.router || { outages: [], count: 0 };
   const b = (action, label, cls = "") => `<button class="${cls}" data-action="${action}" ${busy ? "disabled" : ""}>${
     zigbeePending === action ? ZIGBEE_DOING[action] : label}</button>`;
@@ -6448,8 +6795,8 @@ function threadRouterHTML(z) {
       ${r.enabled && !live.up && r.log ? `<details data-keep="router-log"><summary>Meldungen des Thread-Routers</summary>
         <pre class="zigbee-log">${esc(r.log)}</pre></details>` : ""}
       ${other ? `<p class="error-text">Der Router benutzt noch den bisherigen Stick.</p>`
-        : r.enabled ? `<p class="hint">Matter-Geräte anlernen kommt mit einer der nächsten Versionen. Lass den Router bis dahin
-          ein paar Tage laufen, bevor du welche kaufst: An den Aussetzern siehst du, ob der Stick zuverlässig funkt.</p>` : ""}
+        : r.enabled && !matterNodes().some(n => n.via === "thread") ? `<p class="hint">Lass den Router ein paar Tage laufen,
+          bevor du Matter-Geräte mit Thread kaufst: An den Aussetzern siehst du, ob der Stick zuverlässig funkt.</p>` : ""}
       <div class="row">${other ? b("router", "Neu einrichten …", "primary") : ""}${r.enabled || r.active
         ? b("router-stop", "Anhalten …") : b("router-start", "Starten", "primary")}${b("router-remove", "Entfernen …")}</div>`;
   }
@@ -6460,7 +6807,7 @@ function threadRouterHTML(z) {
       <p>${esc(j.message || "")}</p>
       ${j.details ? `<details><summary>Meldungen des Pi</summary><pre class="zigbee-log">${esc(j.details)}</pre></details>` : ""}
       <button class="small" data-action="zigbee-ok">OK</button></div>` : "";
-  return `<div class="card thread-router"><div class="card-head"><h2>Thread-Router (für Matter)</h2></div>${body}${note}</div>`;
+  return `<div class="card thread-router"><div class="card-head"><h2>Thread-Router</h2></div>${body}${note}</div>`;
 }
 
 function threadRouterState(t, r, live) {   // [dot, words]
@@ -6649,7 +6996,7 @@ document.addEventListener("click", e => {
     case "add-next": return addWhere(t.dataset.type, t.closest("[data-ieee]").dataset.ieee);
     case "add-finish": return addFinish();
     case "add-blink": return addBlink();
-    case "add-to-zigbee": return addToZigbee();
+    case "add-to-zigbee": return addToConnections("zigbee");
     case "add-zigbee-again": return addZigbeeSearch();
     case "add-again": return openAgain(t.closest(".device").dataset.heater);
     case "via-open": if (addFlow) addFlow.choosing = true; invalidate(); return render();
@@ -6733,6 +7080,13 @@ document.addEventListener("click", e => {
     case "router-start": return zigbeeDo("router-start", { path: "router/service", body: { on: true } });
     case "router-stop": return threadRouterStop();
     case "router-remove": return threadRouterRemove();
+    case "matter": return matterSetup();
+    case "matter-start": return matterDo("matter-start", "service", { on: true });
+    case "matter-stop": return matterStop();
+    case "matter-remove": return matterRemove();
+    case "matter-forget": return matterForget(Number(t.closest("[data-node]").dataset.node));
+    case "matter-pair": return matterPair();
+    case "add-to-matter": return addToConnections("matter");
     case "zigbee-unsearch": return zigbeeSearch(false);
     case "zigbee-forget": return zigbeeForget(t.closest("[data-ieee]").dataset.ieee);
     case "logs-email": return logsEmailSave();
@@ -6855,6 +7209,7 @@ document.addEventListener("keydown", e => {
   if (e.key === "Enter" && (e.target.dataset.cfield === "price" || e.target.dataset.cpower)) { e.target.blur(); return saveCosts(); }
   if (e.key === "Enter" && calibForm && e.target.closest(".calib-form")) return saveCalib(null);
   if (e.key === "Enter" && wifiForm && e.target.closest(".wifi-form")) return connectWifi();
+  if (e.key === "Enter" && addFlow && e.target.dataset.afield === "code") return matterPair();
   if (e.key === "Enter" && e.target.dataset.field === "scan-network") { e.target.blur(); return runScan(scanNet.trim() || null); }
   if (e.key === "Enter" && e.target.dataset.lfield === "email") { e.target.blur(); return logsEmailSave(); }
   if (e.key === "Enter" && addFlow && e.target.dataset.afield === "name") { e.target.blur(); return addFinish(); }

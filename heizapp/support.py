@@ -513,6 +513,7 @@ class Support:
         add(f"- WLAN:         {self._wifi_text(local)}")
         add(f"- Fernwartung:  {self._remote_text(local)}")
         add(f"- Zigbee:       {self._zigbee_text()}")
+        add(f"- Matter:       {self._matter_text()}")
         add(f"- Systemprotokolle: {'werden vom Pi gesammelt' if self.syslog.supported else 'nicht eingerichtet'}")
 
         warnings = logs.recent()
@@ -553,6 +554,19 @@ class Support:
         mode = "nur nach Freigabe der Bewohner" if r.get("mode") == "ask" else "immer an"
         return (f"{'an' if r.get('on') else 'aus'} · {'eingerichtet' if r.get('ready') else 'nicht angemeldet'} · {mode}"
                 + (f" · Fernhilfe bis {_when(r['until'])}" if r.get("until") else ""))
+
+    def _matter_text(self) -> str:
+        """The Matter program as the root service reported it last – and what the app hears from it (never a device's
+        code, never the access to the Thread network)."""
+        if not getattr(self.zigbee, "supported", False):
+            return "nicht eingerichtet"
+        report = ((self.zigbee.view().get("programs") or {}).get("matter")) or {}
+        if not report.get("present"):
+            return "nicht eingerichtet"
+        runs = report["active"] or self.zigbee.matter.problem() is None   # the report may be of a moment it was away
+        return (f"{report['version'] or '?'}, {'an' if report['enabled'] else 'aus'}, {'läuft' if runs else 'läuft nicht'}"
+                + (f", {report['restarts']} Neustart(s)" if report["restarts"] else "")
+                + (" · neue Version verfügbar" if report["outdated"] else "") + f" · {self.zigbee.matter.summary()}")
 
     def _zigbee_text(self) -> str:
         if not getattr(self.zigbee, "supported", False):

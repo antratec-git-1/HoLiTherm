@@ -7,11 +7,12 @@ Updates danach in der App: Einrichtung › Über › „Nach Updates suchen“ �
 einmal. WLAN einrichten: Einrichtung › WLAN (der Pi kann also mit Netzwerkkabel ausgeliefert werden).
 Fernwartung: Einrichtung › Fernwartung – Tailscale wird erst installiert, wenn man dort darum bittet.
 Zigbee-Thermostate: Einrichtung › Zigbee – auch deren Zusatzprogramme erst, wenn man dort darum bittet.
+Matter-Geräte: Einrichtung › Verbindungen › Matter – das Matter-Programm ebenso.
 Heizungen, Tokens, Räume, Pläne und PIN liegen getrennt vom Programm in /var/lib/holitherm und
 bleiben bei Updates erhalten.
 
 Dieses Skript ist der einzige Teil von HoLiTherm, der als root läuft – auch für den Update-Knopf
-(--from-app), die WLAN-Einrichtung (--wifi), die Fernwartung (--remote), die Zigbee-Programme, die
+(--from-app), die WLAN-Einrichtung (--wifi), die Fernwartung (--remote), die Zigbee-Programme, das Matter-Programm, die
 Firmware des Zigbee- und des Thread-Sticks (--zigbee) und die Systemprotokolle für „Protokoll speichern“ (--logs).
 Die App selbst hat keine Rechte am System.
 
@@ -93,7 +94,7 @@ ZIGBEE_REQUEST = "zigbee-request.json"   # in DATA_DIR: placed by the app (Einri
                                          # „setup“ also the radio channel and the stick
 ZIGBEE_STATUS = "zigbee-status.json"     # in DATA_DIR: progress, result and what is installed, for the app
 ZIGBEE_ACTIONS = ("status", "install", "remove", "setup", "start", "stop", "restart", "firmware", "thread", "router",
-                  "router-start", "router-stop", "router-remove")
+                  "router-start", "router-stop", "router-remove", "matter", "matter-start", "matter-stop", "matter-remove")
 ZIGBEE_DIR = f"/opt/{NAME}-zigbee"       # Node.js, pnpm and Zigbee2MQTT – belongs to root
 ZIGBEE_DATA = f"/var/lib/{NAME}-zigbee"  # Zigbee2MQTT's own data (network key, paired devices) – kept on removal
 ZIGBEE_USER = f"{NAME}-zigbee"           # builds and runs Zigbee2MQTT, may use the USB stick (group dialout)
@@ -121,6 +122,15 @@ ROUTER_BEFORE = "forwarding.json"        # in THREAD_DIR: whether the Pi passed 
 ROUTER_STEPS = ("router-check", "router-program", "router-start", "router-channel", "router-network", "router-wait")
 ROUTER_CHANNELS = (15, 20, 25)           # between and beside the WLAN channels 1, 6 and 11 – as for Zigbee
 ROUTER_UP = ("leader", "router", "child")   # what the router is while its radio network stands
+MATTER_SERVICE = f"{NAME}-matter"        # the Matter program (matter-server) – set up with „Matter-Programm einrichten“
+MATTER_SERVICE_UNIT = f"/etc/systemd/system/{MATTER_SERVICE}.service"
+MATTER_DIR = f"/opt/{NAME}-matter"       # Node.js and the program – belongs to root
+MATTER_DATA = f"/var/lib/{NAME}-matter"  # its own data (the Matter network's keys, the paired devices) – kept on removal
+MATTER_USER = f"{NAME}-matter"           # runs it
+MATTER_RUN = f"/run/{NAME}-matter"       # while it runs: its socket – only it, the app and root reach it
+MATTER_BIN = "node_modules/matter-server/dist/esm/bin.js"   # the program in its folder
+MATTER_FREE_MB = 700                     # Node.js (205 MB), the program (211 MB) and what is only there while it is loaded
+MATTER_STEPS = ("matter-check", "matter-bluetooth", "matter-node", "matter-program", "matter-start")
 MOSQUITTO_CONF = f"/etc/mosquitto/conf.d/{NAME}.conf"
 MOSQUITTO_PASSWD = f"/etc/mosquitto/{NAME}.passwd"
 MQTT_PORT = 1883
@@ -135,6 +145,7 @@ LOGS_MAX = 6 << 20                       # … in at most this many bytes
 # whose journal goes in, with at most this many of its newest lines
 LOGS_UNITS = ((NAME, 3000), (f"{NAME}-update", 600), (f"{NAME}-wifi", 400), (f"{NAME}-remote", 400),
               (f"{NAME}-zigbee", 800), (f"{NAME}-logs", 100), (ZIGBEE_SERVICE, 1500), (ROUTER_SERVICE, 1500),
+              (MATTER_SERVICE, 1500), ("bluetooth", 200),
               ("mosquitto", 300), ("NetworkManager", 1000), ("wpa_supplicant", 300), ("tailscaled", 800),
               ("systemd-timesyncd", 100), (f"{NAME}-umzug", 200), (f"{OLD_NAME}-update", 400))   # the move from FlowThermPi: where it ran
 LOGS_KERNEL = 1500
@@ -161,6 +172,7 @@ SECRET_PATTERNS = (
     (re.compile(r"(?i)\b(Basic|Bearer)\s+[A-Za-z0-9+/=._~-]{8,}"), rf"\1 {HIDDEN}"),
     (re.compile(r"(https://[A-Za-z0-9.-]+(?::\d{1,5})?/a/)[A-Za-z0-9]+"), rf"\1{HIDDEN}"),   # Tailscale's login link
     (re.compile(r"\btskey-[A-Za-z0-9_-]+"), f"tskey-{HIDDEN}"),
+    (re.compile(r"\bMT:[A-Z0-9.-]{12,}"), f"MT:{HIDDEN}"),   # the QR code of a Matter device
     (re.compile(r"data:image/png;base64,[A-Za-z0-9+/=]{16,}"), f"data:image/png;base64,{HIDDEN}"),
     (re.compile(r"(?im)\b((?:802-11-wireless-security\.|802-1x\.)?(?:psk|password|wep-key[0-3]|leap-password|"
                 r"private-key-password)\s*[:=]\s*)\S.*$"), rf"\1{HIDDEN}"),
@@ -181,6 +193,9 @@ ZIGBEE_PARTS = {
 # The Thread router's program comes with HoLiTherm: OpenThread Border Router – thread/bauen.sh shows how it was built
 ROUTER_PROGRAM = {"version": "2026.11.0", "arch": "arm64", "file": "thread/otbr-agent-arm64.xz", "size": 4008000,
                   "sha256": "53de23db76b9c43ecbfc6a04d69fdff6682db0cce4d700270cbcfe8b53e81e2b"}
+# The Matter program: matterjs-server from npmjs.org, the packages and checksums named in matter/package-lock.json – and
+# the same Node.js as Zigbee2MQTT's, in a folder of its own
+MATTER_PROGRAM = {"version": "1.6.2", "files": ("matter/package.json", "matter/package-lock.json")}
 NODE_ARCH = {"arm64": "arm64", "amd64": "x64"}   # Debian's name of the system -> the one in Node.js's file names
 NODE_URL = "https://nodejs.org/dist/v{version}/node-v{version}-linux-{arch}.tar.gz"
 PNPM_URL = "https://registry.npmjs.org/pnpm/-/pnpm-{version}.tgz"
@@ -237,6 +252,7 @@ Environment=HEIZAPP_WIFI_DIR={data}
 Environment=HEIZAPP_REMOTE_DIR={data}
 Environment=HEIZAPP_ZIGBEE_DIR={data}
 Environment=HEIZAPP_THREAD_DIR={thread}
+Environment=HEIZAPP_MATTER_DIR={matter}
 Environment=HEIZAPP_SYSLOG_DIR={data}
 EnvironmentFile=-/etc/default/{name}
 ExecStart={python} {app}/current/run.py
@@ -521,6 +537,83 @@ LockPersonality=yes
 
 [Install]
 WantedBy=multi-user.target
+"""
+
+# The Matter program (matterjs-server). MATTER_START_TEMPLATE below starts it: which connection leads into the home network
+# is only known then. No rights beyond those of its user; its Bluetooth goes through BlueZ (NOBLE_BINDINGS=dbus).
+MATTER_UNIT_TEMPLATE = """\
+# Geschrieben von install.py (Einrichtung › Verbindungen › Matter) – wird bei jedem Update neu geschrieben.
+# Matter-Programm: lernt Matter-Geräte an und bedient sie für die App. Es läuft unter eigenem Benutzer; bedienen lässt
+# es sich nur auf diesem Pi, von der App ({run}/ws.sock). Im Heimnetz spricht es nur Matter (verschlüsselt).
+[Unit]
+Description=HoLiTherm – Matter-Programm
+Wants=network-online.target
+After=network-online.target bluetooth.service {router}.service
+StartLimitIntervalSec=0
+
+[Service]
+User={user}
+# the app's group: over the socket in {run} it talks to the program
+Group={group}
+RuntimeDirectory={run_name}
+RuntimeDirectoryMode=0750
+WorkingDirectory={data}
+Environment=NODE_ENV=production NO_COLOR=1 FORCE_COLOR=0
+Environment=NOBLE_BINDINGS=dbus
+ExecStart=/bin/sh {base}/start.sh
+KillMode=mixed
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+SyslogIdentifier=matter-server
+LogRateLimitIntervalSec=1h
+LogRateLimitBurst=2000
+UMask=0007
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths={data}
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+# --primary-interface: looks for devices only in the home network – not over Tailscale, and not a second time in the
+# Thread network, where each of these calls would go out by radio. --dcl-offline: the makers' certificates it came with
+# are enough; nothing about the devices is asked on the internet. No dashboard, no firmware updates for devices.
+MATTER_START_TEMPLATE = """\
+#!/bin/sh
+# Geschrieben von install.py – wird bei jedem Update neu geschrieben.
+# Startet das Matter-Programm über den Anschluss, an dem das Heimnetz hängt (LAN-Kabel vor WLAN). Wird das ein anderer oder
+# ist Bluetooth erst später da, beendet es sich – systemd startet es dann neu.
+up() {{ [ "$(cat "/sys/class/net/$1/operstate" 2>/dev/null)" = up ]; }}
+first() {{ for i in {links}; do if up "$i"; then echo "$i"; return; fi; done; }}
+radio() {{ [ -e /sys/class/bluetooth/hci0 ]; }}
+watch() {{
+  while sleep 10; do
+    if ! up "$link" && [ -n "$(first)" ]; then echo "Neustart: Heimnetz jetzt über $(first) statt $link"; break; fi
+    if [ $bluetooth = no ] && radio; then echo "Neustart: Bluetooth ist jetzt da"; break; fi
+  done
+  kill "$main"
+}}
+link=$(first)
+while [ -z "$link" ]; do sleep 2; link=$(first); done
+bluetooth=no
+if radio; then bluetooth=yes; set -- "$@" --bluetooth-adapter 0; fi
+{base}/node/bin/node {base}/matter-server/{program} \\
+  --storage-path {data} --listen-address {run}/ws.sock --primary-interface "$link" \\
+  --disable-dashboard --disable-ota --dcl-offline --default-fabric-label HoLiTherm --log-level info "$@" &
+main=$!
+trap 'kill "$main" 2>/dev/null; wait "$main"; exit 0' TERM INT
+watch &
+wait "$main"
 """
 
 # Written once, at „Zigbee einrichten“. Zigbee2MQTT rewrites the file at every start (without these comments) and puts
@@ -1154,7 +1247,8 @@ def write_units(root: Path, port: int, user: str = NAME) -> None:
     Zigbee programs and „Protokoll speichern“. user: the app's user (app_user)."""
     values = {"name": NAME, "user": user, "app": APP_DIR, "data": DATA_DIR, "port": port, "request": UPDATE_REQUEST,
               "wifi_request": WIFI_REQUEST, "remote_request": REMOTE_REQUEST, "zigbee_request": ZIGBEE_REQUEST,
-              "logs_request": LOGS_REQUEST, "thread": ROUTER_RUN, "python": sys.executable or "/usr/bin/python3"}
+              "logs_request": LOGS_REQUEST, "thread": ROUTER_RUN, "matter": MATTER_RUN,
+              "python": sys.executable or "/usr/bin/python3"}
     for unit, template in ((UNIT, UNIT_TEMPLATE), (UPDATE_UNIT, UPDATE_UNIT_TEMPLATE), (UPDATE_PATH, UPDATE_PATH_TEMPLATE),
                            (WIFI_UNIT, WIFI_UNIT_TEMPLATE), (WIFI_PATH, WIFI_PATH_TEMPLATE),
                            (REMOTE_UNIT, REMOTE_UNIT_TEMPLATE), (REMOTE_PATH, REMOTE_PATH_TEMPLATE),
@@ -1516,7 +1610,8 @@ def install(args: argparse.Namespace, system: System) -> None:
         previous = switch_current(app, release)
         write_units(root, port, app_user(system))
         zigbee_changed = refresh_zigbee2mqtt_unit(root)   # Zigbee2MQTT's service, if it is set up …
-        router_changed = refresh_router(system, root, release)   # … and the Thread router, program and service
+        router_changed = refresh_router(system, root, release)   # … the Thread router, program and service …
+        matter_changed = refresh_matter(root)             # … and the Matter program's service
         system.run("systemctl", "daemon-reload")
         system.run("systemctl", "enable", NAME)
         system.run("systemctl", "enable", "--now", f"{NAME}-update.path")
@@ -1526,6 +1621,8 @@ def install(args: argparse.Namespace, system: System) -> None:
         system.run("systemctl", "enable", "--now", f"{NAME}-logs.path")
         if router_changed:   # right before the app: it counts the drop-outs it sees while it runs – this is none
             system.run("systemctl", "try-restart", "--no-block", ROUTER_SERVICE, check=False)
+        if matter_changed:
+            system.run("systemctl", "try-restart", "--no-block", MATTER_SERVICE, check=False)
         system.run("systemctl", "restart", NAME)
         if moved.get("zigbee"):      # Zigbee2MQTT ran under its old name: now under the new one
             system.run("systemctl", "enable", "--now", ZIGBEE_SERVICE, check=False)
@@ -2402,7 +2499,7 @@ def zigbee_state(system: System, root: Path, folder: int | None = None) -> dict:
                           "active": system.ok("systemctl", "is-active", "--quiet", "mosquitto")},
             "service": zigbee2mqtt_state(system, root, folder), "network": zigbee_network(root),
             "ports": serial_ports(root), "stick_firmware": stick_firmware_view(root),
-            "thread": thread_view(system, root, folder)}
+            "thread": thread_view(system, root, folder), "matter": matter_view(system, root, folder)}
 
 
 def zigbee2mqtt_state(system: System, root: Path, folder: int | None) -> dict:
@@ -2707,9 +2804,9 @@ def zigbee_env(base: Path) -> dict:
             "XDG_STATE_HOME": str(work / "state"), "CI": "true", "NO_COLOR": "1", "LANG": "C.UTF-8"}
 
 
-def program_runs(system: System, base: Path, cmd: tuple[str, ...], expected: str) -> bool:
-    """cmd (a --version) runs as ZIGBEE_USER and ends with the expected line."""
-    code, out = system.run_as(ZIGBEE_USER, cmd, cwd=base, env=zigbee_env(base), timeout=120)
+def program_runs(system: System, base: Path, cmd: tuple[str, ...], expected: str, user: str = ZIGBEE_USER) -> bool:
+    """cmd (a --version) runs as user and ends with the expected line."""
+    code, out = system.run_as(user, cmd, cwd=base, env=zigbee_env(base), timeout=120)
     lines = [line.strip() for line in out.splitlines() if line.strip()]
     return code == 0 and bool(lines) and lines[-1] == expected
 
@@ -2729,12 +2826,13 @@ def zigbee_download(base: Path, url: str, name: str, report, digest: tuple[str, 
         raise
 
 
-def zigbee_node(system: System, base: Path, arch: str, progress) -> None:
-    """Node.js from nodejs.org, checked against its checksum, to base/node-v<version>; base/node points at it."""
+def zigbee_node(system: System, base: Path, arch: str, progress, user: str = ZIGBEE_USER) -> None:
+    """Node.js from nodejs.org, checked against its checksum, to base/node-v<version>; base/node points at it. user will
+    run it (Zigbee2MQTT's or the Matter program's)."""
     version = ZIGBEE_PARTS["node"]["version"]
     folder = base / f"node-v{version}"
     cmd = (str(folder / "bin" / "node"), "--version")
-    if not ((folder / "bin" / "node").is_file() and program_runs(system, base, cmd, f"v{version}")):
+    if not ((folder / "bin" / "node").is_file() and program_runs(system, base, cmd, f"v{version}", user)):
         url = NODE_URL.format(version=version, arch=NODE_ARCH[arch])
         tmp, (top, _) = zigbee_download(base, url, "node.tar.gz", progress, ("sha256", ZIGBEE_PARTS["node"]["sha256"][arch]))
         try:
@@ -2742,7 +2840,7 @@ def zigbee_node(system: System, base: Path, arch: str, progress) -> None:
             os.rename(top, folder)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-        if not program_runs(system, base, cmd, f"v{version}"):
+        if not program_runs(system, base, cmd, f"v{version}", user):
             raise InstallError(f"Node.js {version} läuft auf diesem Pi nicht.")
     switch_link(base / "node", folder)
 
@@ -2800,8 +2898,10 @@ def zigbee2mqtt_fetch(system: System, base: Path, progress) -> Path:
 
 
 def pnpm_reason(out: str, code: int) -> str:
-    """Why pnpm or the build failed, in words."""
+    """Why pnpm, npm or the build failed, in words."""
     text = out.lower()
+    if "eintegrity" in text:
+        return "eine geladene Datei ist nicht die erwartete – aus Sicherheitsgründen abgebrochen"
     if "enospc" in text or "no space left" in text:
         return "die Speicherkarte ist voll"
     if "heap out of memory" in text or "enomem" in text or code == 134:
@@ -2836,12 +2936,13 @@ def zigbee2mqtt_build(system: System, base: Path, project: Path, phase) -> None:
 
 
 def prune_zigbee(base: Path) -> None:
-    """Older versions, and what an interrupted installation left behind."""
-    keep = {(base / name).resolve() for name in ("node", "pnpm", "zigbee2mqtt") if (base / name).is_symlink()}
+    """Older versions, and what an interrupted installation left behind – of the Zigbee programs or the Matter program."""
+    keep = {(base / name).resolve() for name in ("node", "pnpm", "zigbee2mqtt", "matter-server")
+            if (base / name).is_symlink()}
     for path in base.iterdir():
         if path.is_symlink() or not path.is_dir():
             continue
-        if path.name.startswith(".download-") or (re.match(r"(node-v|pnpm-|zigbee2mqtt-)", path.name)
+        if path.name.startswith(".download-") or (re.match(r"(node-v|pnpm-|zigbee2mqtt-|matter-server-)", path.name)
                                                   and path.resolve() not in keep):
             shutil.rmtree(path, ignore_errors=True)
 
@@ -4309,6 +4410,306 @@ def router_view(system: System, root: Path, folder: int | None) -> dict:
             "counters": router_counters(root) if state["present"] else None}
 
 
+# ---------------------------------------------------------------------- „Matter-Programm einrichten“
+# The Matter controller: matterjs-server, a Node.js program of the matter.js project (Apache-2.0). It pairs Matter devices –
+# in the home network, or factory-new ones over the Pi's Bluetooth – and works them; the app talks to it over a socket on
+# this Pi (MATTER_RUN). It is loaded from npmjs.org, all of its packages against the checksums in HoLiTherm's own
+# matter/package-lock.json (npm ci), without running any of their install scripts. It belongs to and runs as a user of its
+# own that may do nothing else on the Pi. Its Node.js is Zigbee2MQTT's version in a folder of its own: hard links where
+# that one is there already – nothing is loaded twice, and „Entfernen“ of one leaves the other alone.
+def matter_files(release: Path) -> dict[str, bytes]:
+    """package.json and package-lock.json from this version of HoLiTherm: what npm loads."""
+    try:
+        return {PurePosixPath(name).name: (release / name).read_bytes() for name in MATTER_PROGRAM["files"]}
+    except OSError as exc:
+        raise InstallError(f"Die Liste der Bausteine des Matter-Programms fehlt ({exc.strerror}) – bitte HoLiTherm noch "
+                           "einmal aktualisieren.") from None
+
+
+def matter_wanted(release: Path) -> str | None:
+    """What „installed“ must say for the Matter program to be this version's: the checksum of its package list."""
+    try:
+        return hashlib.sha256(matter_files(release)["package-lock.json"]).hexdigest()
+    except InstallError:
+        return None
+
+
+def matter_set_up(root: Path) -> bool:
+    return (root / MATTER_SERVICE_UNIT.lstrip("/")).exists()
+
+
+def matter_radio(root: Path) -> bool:
+    """The Pi has Bluetooth: factory-new Matter devices can be paired."""
+    return (root / "sys/class/bluetooth/hci0").exists()
+
+
+def matter_bluetooth(system: System, root: Path, info: dict) -> None:
+    """What the program needs to use the Pi's Bluetooth: BlueZ (Raspberry Pi OS brings it), and the radio switched on.
+    Without – no Bluetooth in this Pi, or something is wrong with it – Matter still works, only factory-new devices
+    cannot be paired: so nothing here stops the setup."""
+    if not matter_radio(root):
+        say("• Dieser Pi hat kein Bluetooth – anlernen lassen sich nur Geräte, die schon im Heimnetz sind")
+        return
+    if package_version(system, "bluez") is None:
+        say("• Installiere BlueZ (Bluetooth) …")
+        system.run(*APT, "update", check=False, env=apt_env())   # a broken other archive must not stop us
+        try:
+            system.run(*APT, "install", "-y", "--no-install-recommends", "bluez", env=apt_env())
+            info["bluez_ours"] = True   # „Entfernen“ takes it away again
+        except CommandError as exc:
+            say(f"  ! BlueZ ließ sich nicht installieren ({apt_reason(exc.detail)}) – weiter ohne Bluetooth")
+            return
+    base = root / "sys/class/rfkill"
+    try:
+        for entry in sorted(os.listdir(base)):   # switched off by software („airplane mode“)
+            if ((base / entry / "type").read_text(encoding="ascii").strip() == "bluetooth"
+                    and (base / entry / "soft").read_text(encoding="ascii").strip() == "1"):
+                (base / entry / "soft").write_text("0\n", encoding="ascii")
+                say("• Bluetooth eingeschaltet")
+    except (OSError, ValueError):
+        pass
+    system.run("systemctl", "enable", "--now", "bluetooth", check=False)
+
+
+def matter_user(system: System, root: Path, base: Path) -> None:
+    """The user that loads and runs the Matter program – without login, without any group of its own – and its folders:
+    MATTER_DATA (0700) and base/work, where npm keeps what it is loading."""
+    if not system.user_exists(MATTER_USER):
+        system.run("useradd", "--system", "--user-group", "--home-dir", MATTER_DATA, "--no-create-home", "--shell",
+                   "/usr/sbin/nologin", MATTER_USER)
+        say(f"• Benutzer „{MATTER_USER}“ für das Matter-Programm angelegt")
+    data = root / MATTER_DATA.lstrip("/")
+    data.parent.mkdir(parents=True, exist_ok=True)
+    os.close(open_folder(data, system, user=MATTER_USER, mode=0o700))
+    work = base / "work"
+    shutil.rmtree(work, ignore_errors=True)   # left behind by an interrupted setup
+    work.mkdir(mode=0o700)
+    system.lchown(work, MATTER_USER)
+
+
+def matter_node_there(root: Path) -> bool:
+    """The Node.js of this version of HoLiTherm is on the Pi already – Zigbee2MQTT's or the Matter program's own."""
+    name = f"node-v{ZIGBEE_PARTS['node']['version']}"
+    return any((root / folder.lstrip("/") / name / "bin" / "node").is_file() for folder in (MATTER_DIR, ZIGBEE_DIR))
+
+
+def matter_node(system: System, root: Path, base: Path, arch: str, progress) -> None:
+    """Node.js to base/node-v<version>: Zigbee2MQTT's, linked, if it is there – otherwise from nodejs.org."""
+    name = f"node-v{ZIGBEE_PARTS['node']['version']}"
+    have, folder = root / ZIGBEE_DIR.lstrip("/") / name, base / name
+    if (have / "bin" / "node").is_file() and not folder.exists():
+        try:
+            shutil.copytree(have, folder, symlinks=True, copy_function=os.link)
+        except (OSError, shutil.Error):
+            shutil.rmtree(folder, ignore_errors=True)
+    zigbee_node(system, base, arch, progress, MATTER_USER)
+
+
+def matter_fetch(system: System, base: Path, files: dict[str, bytes]) -> Path:
+    """The Matter program into a new folder base/matter-server-<version>-<n>: npm loads exactly the packages of our list,
+    each checked against its checksum there. The one in use stays as it is until the new one is ready."""
+    numbers = [int(m.group(1)) for p in base.iterdir() if (m := re.fullmatch(r"matter-server-.+-(\d+)", p.name))]
+    project = base / f"matter-server-{MATTER_PROGRAM['version']}-{max(numbers, default=0) + 1}"
+    project.mkdir(mode=0o755)
+    try:
+        for name, data in files.items():
+            write_system_file(project / name, data)
+        system.chown_tree(project, MATTER_USER)
+        cmd = (str(base / "node" / "bin" / "node"), str(base / "node" / "lib" / "node_modules" / "npm" / "bin" / "npm-cli.js"),
+               "ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund", "--no-update-notifier")
+        code, out = system.run_as(MATTER_USER, cmd, cwd=project, env=zigbee_env(base), timeout=30 * 60)
+        lines = [line.rstrip() for line in out.splitlines() if line.strip()]
+        for line in lines[-20:]:
+            say(f"  {line}")
+        if code:
+            raise StepFailed(f"Die Bausteine des Matter-Programms ließen sich nicht laden ({pnpm_reason(out, code)}).",
+                             "\n".join(lines[-40:])[-4000:])
+        if not (project / MATTER_BIN).is_file():
+            raise InstallError("Das Matter-Programm ist nach dem Laden unvollständig.")
+    except BaseException:
+        shutil.rmtree(project, ignore_errors=True)
+        raise
+    return project
+
+
+def write_matter_unit(root: Path) -> bool:
+    """The program's service and the script that starts it, for the Pi's network connections. True if one changed."""
+    links = router_links(root)
+    if not links:
+        raise InstallError("Der Pi hat weder einen LAN-Anschluss noch WLAN – Matter braucht das Heimnetz.")
+    changed = False
+    for name, template in ((MATTER_SERVICE_UNIT, MATTER_UNIT_TEMPLATE), (f"{MATTER_DIR}/start.sh", MATTER_START_TEMPLATE)):
+        path = root / name.lstrip("/")
+        text = template.format(user=MATTER_USER, group=NAME, run=MATTER_RUN, run_name=os.path.basename(MATTER_RUN),
+                               base=MATTER_DIR, data=MATTER_DATA, router=ROUTER_SERVICE, links=" ".join(links),
+                               program=MATTER_BIN)
+        try:
+            if path.read_text(encoding="utf-8") == text:
+                continue
+        except OSError:
+            pass
+        write_system_file(path, text.encode())
+        changed = True
+    return changed
+
+
+def matter_answers(root: Path) -> bool:
+    """The program greets at its socket (a WebSocket): its first message names its version."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(5)
+        try:
+            sock.connect(str(root / MATTER_RUN.lstrip("/") / "ws.sock"))
+            sock.sendall(b"GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                         b"Sec-WebSocket-Key: " + binascii.b2a_base64(secrets.token_bytes(16), newline=False)
+                         + b"\r\nSec-WebSocket-Version: 13\r\n\r\n")
+            got = b""
+            while b"schema_version" not in got:
+                part = sock.recv(4096)
+                if not part or len(got) > 1 << 16:
+                    return False
+                got += part
+        except OSError:
+            return False
+    return got.startswith(b"HTTP/1.1 101 ")
+
+
+def matter_setup(system: System, root: Path, folder: int, status: dict, report) -> str:
+    """„Matter-Programm einrichten“: Bluetooth, Node.js, the program, its service – started now and at every start of the
+    Pi. Again – also after an update of HoLiTherm that brings a newer one – only what is missing; the paired devices stay.
+    A first setup that fails leaves nothing behind, a later one the program as it was."""
+    release = Path(__file__).resolve().parent
+
+    def phase(name: str) -> None:
+        status.update(phase=name, step=MATTER_STEPS.index(name) + 1, steps=len(MATTER_STEPS), progress=None)
+        report()
+
+    def progress(percent: int) -> None:
+        status["progress"] = percent
+        report()
+
+    phase("matter-check")
+    base, arch, first = root / MATTER_DIR.lstrip("/"), debian_arch(system), not matter_set_up(root)
+    if arch not in NODE_ARCH:
+        raise InstallError("Für Matter braucht der Pi ein 64-Bit-System (Raspberry Pi OS 64-bit)"
+                           + (f" – hier läuft „{arch}“." if arch else "."))
+    if not router_forwarding(root).exists():
+        raise InstallError("Auf diesem Pi ist IPv6 abgeschaltet – Matter braucht es.")
+    free = free_mb(base)
+    if free is not None and free < MATTER_FREE_MB:
+        raise InstallError(f"Auf der Speicherkarte sind nur noch {free} MB frei – das Matter-Programm braucht etwa "
+                           f"{MATTER_FREE_MB} MB.")
+    files, wanted = matter_files(release), matter_wanted(release)
+    base.mkdir(parents=True, exist_ok=True)
+    os.chmod(base, 0o755)
+    info, link = zigbee_info(base), base / "matter-server"
+    before = link.resolve() if link.is_symlink() else None
+    try:
+        phase("matter-bluetooth")
+        matter_bluetooth(system, root, info)
+        write_zigbee_info(base, info)
+        matter_user(system, root, base)
+        phase("matter-node")
+        say(f"• Node.js {ZIGBEE_PARTS['node']['version']} …")
+        matter_node(system, root, base, arch, progress)
+        if info.get("lock") == wanted and before is not None and (before / MATTER_BIN).is_file():
+            say(f"• Das Matter-Programm {MATTER_PROGRAM['version']} ist schon da")
+        else:
+            phase("matter-program")
+            say(f"• Matter-Programm {MATTER_PROGRAM['version']} …")
+            switch_link(link, matter_fetch(system, base, files))
+        phase("matter-start")
+        write_matter_unit(root)
+        system.run("systemctl", "daemon-reload")
+        system.run("systemctl", "enable", MATTER_SERVICE)
+        try:
+            system.run("systemctl", "restart", MATTER_SERVICE)
+        except CommandError as exc:
+            raise InstallError(f"Das Matter-Programm startet nicht ({first_line(exc.detail) or 'ohne Meldung'}).") from None
+        if not router_wait(system, lambda: matter_answers(root), 90):
+            raise InstallError("Das Matter-Programm meldet sich nach anderthalb Minuten noch nicht.")
+    except (InstallError, OSError) as exc:
+        details = getattr(exc, "details", "") or (
+            service_log(system, root, folder, MATTER_SERVICE) if status.get("phase") == "matter-start" else "")
+        if first:   # nothing half set up stays behind
+            matter_remove(system, root)
+        else:
+            if before is not None and link.resolve() != before:   # the new one does not start: back to the one before
+                switch_link(link, before)
+                system.run("systemctl", "restart", MATTER_SERVICE, check=False)
+            prune_zigbee(base)
+        raise StepFailed(str(exc), details) from None
+    finally:
+        shutil.rmtree(base / "work", ignore_errors=True)
+    info.update(matter=MATTER_PROGRAM["version"], lock=wanted, node=ZIGBEE_PARTS["node"]["version"], installed=now_text())
+    write_zigbee_info(base, info)
+    prune_zigbee(base)
+    return f"Das Matter-Programm {MATTER_PROGRAM['version']} läuft."
+
+
+def matter_switch(system: System, root: Path, on: bool) -> str:
+    """„Starten“ and „Anhalten“ of the Matter program – also for the next start of the Pi. The paired devices stay."""
+    if not matter_set_up(root):
+        raise InstallError("Das Matter-Programm ist noch nicht eingerichtet.")
+    if on:
+        system.run("systemctl", "reset-failed", MATTER_SERVICE, check=False)
+        system.run("systemctl", "enable", "--now", MATTER_SERVICE)
+        return "Das Matter-Programm startet."
+    system.run("systemctl", "disable", "--now", MATTER_SERVICE)
+    return "Das Matter-Programm ist angehalten."
+
+
+def matter_remove(system: System, root: Path, keep_data: bool = True) -> str:
+    """„Entfernen“: the program, its Node.js and its service – and BlueZ if it came with them. The Matter network with the
+    paired devices stays – set up anew, the program works them again – unless keep_data is False."""
+    base = root / MATTER_DIR.lstrip("/")
+    ours = zigbee_info(base).get("bluez_ours")
+    system.run("systemctl", "disable", "--now", MATTER_SERVICE, check=False)
+    unit = root / MATTER_SERVICE_UNIT.lstrip("/")
+    if unit.exists():
+        unit.unlink()
+        system.run("systemctl", "daemon-reload", check=False)
+    shutil.rmtree(base, ignore_errors=True)
+    if ours and package_version(system, "bluez"):
+        say("• Entferne BlueZ …")
+        system.run(*APT, "purge", "-y", "bluez", check=False, env=apt_env())
+    if not keep_data:
+        shutil.rmtree(root / MATTER_DATA.lstrip("/"), ignore_errors=True)
+        system.run("userdel", MATTER_USER, check=False)
+    return "Das Matter-Programm ist entfernt. Die angelernten Geräte sind gemerkt, falls du es wieder einrichtest."
+
+
+def refresh_matter(root: Path) -> bool:
+    """At an update of HoLiTherm: the Matter program's service – if it is set up – from this version's templates. True if
+    something changed. A newer program is loaded only when the app asks for it. Whatever is wrong, the update goes on."""
+    try:
+        return matter_set_up(root) and write_matter_unit(root)
+    except (InstallError, OSError) as exc:
+        say(f"⚠ Das Matter-Programm bleibt, wie es ist: {exc}")
+        return False
+
+
+def matter_text(system: System, root: Path) -> str:
+    """The Matter program in one line, for „Protokoll speichern“."""
+    if not matter_set_up(root):
+        return "nicht eingerichtet"
+    active = system.run("systemctl", "is-active", MATTER_SERVICE, check=False) or "?"
+    return (f"{zigbee_info(root / MATTER_DIR.lstrip('/')).get('matter') or '?'}, Dienst {active}, "
+            f"Bluetooth {'vorhanden' if matter_radio(root) else 'nicht vorhanden'}")
+
+
+def matter_view(system: System, root: Path, folder: int | None) -> dict:
+    """For the app: whether this Pi can have the Matter program, its service and version, whether HoLiTherm brings a newer
+    one („outdated“), what setting it up would load, and whether there is Bluetooth for factory-new devices."""
+    base, state = root / MATTER_DIR.lstrip("/"), service_state(system, root, folder, MATTER_SERVICE, MATTER_SERVICE_UNIT)
+    info, wanted = zigbee_info(base), matter_wanted(Path(__file__).resolve().parent)
+    if state["active"] and state["log"] is None and not matter_answers(root):
+        state["log"] = service_log(system, root, folder, MATTER_SERVICE) or None
+    return {**state, "arch_ok": debian_arch(system) in NODE_ARCH, "version": info.get("matter") if state["present"] else None,
+            "wanted": MATTER_PROGRAM["version"], "outdated": state["present"] and info.get("lock") != wanted,
+            "load_mb": 21 if matter_node_there(root) else 80, "free_mb": free_mb(base), "need_mb": MATTER_FREE_MB,
+            "bluetooth": matter_radio(root)}
+
+
 def zigbee_from_app(args: argparse.Namespace, system: System) -> None:
     """Run by holitherm-zigbee.service when the app has placed a request. Progress and result go to
     zigbee-status.json – at the end always with the state of the programs."""
@@ -4362,6 +4763,12 @@ def zigbee_from_app(args: argparse.Namespace, system: System) -> None:
                         status["message"] = router_remove(system, root)
                     elif action in ("router-start", "router-stop"):
                         status["message"] = router_switch(system, root, action == "router-start")
+                    elif action == "matter":
+                        status["message"] = matter_setup(system, root, folder, status, report)
+                    elif action == "matter-remove":
+                        status["message"] = matter_remove(system, root)
+                    elif action in ("matter-start", "matter-stop"):
+                        status["message"] = matter_switch(system, root, action == "matter-start")
                     else:
                         status["message"] = zigbee_switch(system, root, action == "start")
                 say(f"✓ {status['message']}")
@@ -4513,6 +4920,7 @@ def system_overview(system: System, root: Path) -> list[str]:
                                          or "nicht installiert"))
     lines.append(f"Mosquitto:        {package_version(system, 'mosquitto') or 'nicht installiert'}")
     lines.append(f"Thread-Router:    {router_text(root)}")
+    lines.append(f"Matter-Programm:  {matter_text(system, root)}")
     lines.append(f"Tailscale:        {first_line(call('tailscale', 'version')) or 'nicht installiert'}")
     lines.append(f"Python:           {platform.python_version()}")
     return lines
@@ -4602,7 +5010,7 @@ def system_report(system: System, root: Path, folder: int) -> str:
     command("Dienste", "systemctl", "show", "--no-pager", "-p",
             "Id,LoadState,ActiveState,SubState,Result,NRestarts,ActiveEnterTimestamp,ExecMainStatus",
             NAME, *(f"{NAME}-{kind}.path" for kind in ("update", "wifi", "remote", "zigbee", "logs")), ZIGBEE_SERVICE,
-            ROUTER_SERVICE, "mosquitto", "tailscaled", "NetworkManager", "systemd-timesyncd")
+            ROUTER_SERVICE, MATTER_SERVICE, "bluetooth", "mosquitto", "tailscaled", "NetworkManager", "systemd-timesyncd")
     command("Fehlgeschlagene Dienste", "systemctl", "--failed", "--no-pager", "--no-legend", "--plain")
     command("Netz: Adressen", "ip", "-brief", "address")
     command("Netz: Wege", "ip", "route")
@@ -4695,6 +5103,10 @@ def uninstall(args: argparse.Namespace, system: System) -> None:
         if router_unit_port(root) or (args.purge and system.user_exists(ROUTER_USER)):
             router_remove(system, root, keep_data=not args.purge)
             say(f"✓ Thread-Router entfernt ({ROUTER_DIR}).")
+        if matter_set_up(root) or (root / MATTER_DIR.lstrip("/")).exists() or (args.purge and system.user_exists(MATTER_USER)):
+            matter_remove(system, root, keep_data=not args.purge)
+            say(f"✓ Matter-Programm entfernt ({MATTER_DIR})" + ("." if args.purge else
+                f" – die angelernten Geräte bleiben in {MATTER_DATA}."))
         left = [root / name.lstrip("/") for name in (ZIGBEE_DIR, MOSQUITTO_CONF, ZIGBEE_ENV, ZIGBEE_SERVICE_UNIT)]
         if args.purge:   # also what „Entfernen“ in the app kept: the paired thermostats and their user
             left.append(root / ZIGBEE_DATA.lstrip("/"))

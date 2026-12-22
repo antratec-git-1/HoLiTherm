@@ -1201,7 +1201,7 @@ def old_pi(root: Path, src: Path) -> None:
               "request": install.UPDATE_REQUEST, "wifi_request": install.WIFI_REQUEST,
               "remote_request": install.REMOTE_REQUEST, "zigbee_request": install.ZIGBEE_REQUEST,
               "logs_request": install.LOGS_REQUEST, "python": "/usr/bin/python3",
-              "thread": install.ROUTER_RUN}
+              "thread": install.ROUTER_RUN, "matter": install.MATTER_RUN}
     for end, template in ((".service", install.UNIT_TEMPLATE), ("-update.service", install.UPDATE_UNIT_TEMPLATE),
                           ("-update.path", install.UPDATE_PATH_TEMPLATE), ("-wifi.service", install.WIFI_UNIT_TEMPLATE),
                           ("-wifi.path", install.WIFI_PATH_TEMPLATE), ("-remote.service", install.REMOTE_UNIT_TEMPLATE),

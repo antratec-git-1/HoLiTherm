@@ -144,6 +144,20 @@ def _span(seconds: float) -> str:
     return f"{seconds // 86400:.0f} Tage"
 
 
+def _kind_of(ident) -> str:
+    """Where a plug or a lamp is, by its id: zigbee (its IEEE address, „0x…“), matter („matter-<device>-<part>“, see
+    heizapp.matter_net) or wifi (a WLAN plug's id, „shellyplug…“)."""
+    text = str(ident)
+    return "zigbee" if text.startswith("0x") else "matter" if text.startswith("matter-") else "wifi"
+
+
+def _matter_name(word: str, ident: str) -> str:
+    """„Matter-Lampe 3“: with its number in the Matter program – another part of the same device: „Matter-Lampe 3 (2)“."""
+    _, _, rest = ident.partition("-")
+    node, _, part = rest.partition("-")
+    return f"Matter-{word} {node}" + (f" ({part})" if part not in ("", "1") else "")
+
+
 def _device_title(value) -> str | None:
     """A name a device gives itself (a Shelly plug: its name in the Shelly app), fit for the page and the protocol: one
     line, at most 40 characters – None if it has none."""
@@ -298,6 +312,7 @@ class Service:
         self.entries = [HeaterState(c) for c in load_config(config_path)]
         self.store = DataStore(data_path)
         self.zigbee = None   # heizapp.zigbee_net.ZigbeeNet, from attach_zigbee(): brings the thermostats
+        self.matter = None   # heizapp.matter_net.MatterNet, from attach_matter(): plugs and lamps too
         self.poll_interval = poll_interval
         self.tz = _local_tz()
         # Verlauf: five-minute entries of every device in history/ next to data.json (heizapp.history)
@@ -426,6 +441,8 @@ class Service:
                     self._lamps_look()
                     self._steady_tick()
                     self._w600_tick()
+                if self.matter:
+                    self.matter.look()
                 self._record()
                 self._record_energy()
                 now = self.now()
@@ -479,6 +496,34 @@ class Service:
         net.on_search = self._search_begins   # a thermostat may be paired again in it
         net.name_of = self._zigbee_name   # for „Funknetz prüfen“ and „Anlernen über“
         self._sync_thermostats()
+
+    # ------------------------------------------------------------------ Matter
+    def attach_matter(self, net) -> None:
+        """The connection to the Matter program (heizapp.matter_net.MatterNet): its plugs and lamps are the app's too. It
+        answers the same questions as Zigbee2MQTT's and takes the same commands."""
+        self.matter = net
+
+    def _nets(self) -> list:
+        """Zigbee2MQTT's connection and the Matter program's – as far as there is one."""
+        return [net for net in (self.zigbee, self.matter) if net is not None]
+
+    def _net(self, ident: str):
+        """The connection a Zigbee or Matter plug or lamp is reached over – None: there is none."""
+        return self.matter if _kind_of(ident) == "matter" else self.zigbee
+
+    def _own_title(self, ident: str) -> str | None:
+        """The name a Matter device says itself: behind a bridge its name there, else the one another app gave it."""
+        if _kind_of(ident) != "matter" or self.matter is None:
+            return None
+        item = next((x for x in self.matter.plugs() + self.matter.lights() if x["ieee"] == ident), None)
+        title = _device_title(item["label"]) if item else None
+        return f"{title} ({item['endpoint']})" if title and not item["behind"] and item["endpoint"] != 1 else title
+
+    def forget_matter(self, ids: list[str], result: dict) -> dict:
+        """After „Entfernen“ of a Matter device: the app forgets the name and the room of every plug and lamp in it."""
+        for ident in ids:
+            self.forget_thermostat(ident)
+        return result
 
     def _zigbee_back(self) -> None:
         """Zigbee2MQTT started (anew) – e.g. after „Zigbee neu starten“ (MQTT thread: nothing here may wait): a lamp
@@ -2678,10 +2723,14 @@ class Service:
                 r = self._wifi_plugs.get(pid) or {}
                 if not r.get("protected") and r.get("heard"):
                     readings.append({"id": pid, "at": r["heard"], "wh": r.get("energy_wh"), "w": r.get("power")})
-            for p in (self.zigbee.plugs() if self.zigbee else []):
-                v = self.zigbee.plug(p["ieee"]) or {}
-                if v.get("heard"):
-                    readings.append({"id": p["ieee"], "at": v["heard"], "wh": v.get("energy_wh"), "w": v.get("power")})
+            twins = self._twins(data)
+            for net in self._nets():
+                for p in net.plugs():
+                    v = net.plug(p["ieee"]) or {}
+                    at = v["at"] if "at" in v else v.get("heard")   # Matter: when it said its meter – its power comes apart
+                    if at and p["ieee"] not in twins:
+                        readings.append({"id": p["ieee"], "at": at, "wh": v.get("energy_wh"), "w": v.get("power"),
+                                         "power_at": v.get("power_at") or at})
             for r in readings:
                 r.update(self._plug_place(r["id"], data))
             self.energy.sample(now, readings)
@@ -2692,10 +2741,10 @@ class Service:
                 log.exception("Strom der Steckdosen: Aufzeichnen fehlgeschlagen")
         try:   # nor the runs: every plug with a washing machine or a dryer, also one not heard yet
             heard = {r["id"]: r for r in readings}
-            ids = list(data.get("plugs") or {}) + [p["ieee"] for p in (self.zigbee.plugs() if self.zigbee else [])]
-            self.cycles.sample(now, [{"id": pid, "art": art, "at": heard.get(pid, {}).get("at"),
-                                      "w": heard.get(pid, {}).get("w")}
-                                     for pid in ids if (art := self._appliance(pid, data)) in cycles.KINDS])
+            ids = list(data.get("plugs") or {}) + [p["ieee"] for net in self._nets() for p in net.plugs()]
+            self.cycles.sample(now, [{"id": pid, "art": art, "at": r.get("power_at", r.get("at")), "w": r.get("w")}
+                                     for pid in ids if (art := self._appliance(pid, data)) in cycles.KINDS
+                                     for r in (heard.get(pid, {}),)])
             self._cycles_failed = False
         except Exception:
             if not self._cycles_failed:
@@ -2791,36 +2840,42 @@ class Service:
                                f"{'angeht' if one else 'angehen'}.", "warning": True}
         return {"message": "Gespeichert."}
 
-    # ------------------------------------------------------------------ plugs (Zigbee and WLAN)
-    # An AeroFlow can hang on a plug that measures: a Zigbee plug (e.g. SONOFF S60ZBTPF, heizapp.zigbee_net) or a WLAN
-    # plug (Shelly, e.g. Plug M Gen3, heizapp.shelly). The plug's tile in Geräte assigns it (set_plug_heater; Strom und
+    # ------------------------------------------------------------------ plugs (Zigbee, WLAN and Matter)
+    # An AeroFlow can hang on a plug that measures: a Zigbee plug (e.g. SONOFF S60ZBTPF, heizapp.zigbee_net), a WLAN plug
+    # (Shelly, e.g. Plug M Gen3, heizapp.shelly) or a Matter plug (heizapp.matter_net). The plug's tile in Geräte assigns
+    # it (set_plug_heater; Strom und
     # Kosten could until 0.4.14, PUT /api/costs still takes "plugs"). While the heater heats, the app notes
     # what the plug lets through – the typical value is the heater's measured power. If the plug is switched off (its
     # button), the heater has no power: the tile says so and switches it on again. Off only from Geräte › Steckdosen,
-    # to test (switch_plug). A plug's id is the IEEE address of a Zigbee plug („0x…“) or Shelly's device id of a WLAN
-    # plug („shellyplug…“). The WLAN plugs taken over from „Steckdosen suchen“ are in data.json under "plugs" (address,
-    # model, MAC, its name in the Shelly app and where its energy counter stood at the first reading of the day); the
-    # names given to Zigbee plugs under "plug_names" (rename_plug).
+    # to test (switch_plug). A plug's id is the IEEE address of a Zigbee plug („0x…“), Shelly's device id of a WLAN plug
+    # („shellyplug…“) or „matter-…“ (_kind_of). The WLAN plugs taken over from „Steckdosen suchen“ are in data.json under
+    # "plugs" (address, model, MAC, its name in the Shelly app and where its energy counter stood at the first reading of
+    # the day); the names given to Zigbee and Matter plugs under "plug_names" (rename_plug). A Shelly can be both, a WLAN
+    # and a Matter plug: _twins finds that out, and what it measures counts only once.
     WIFI_PLUG_FRESH = 60.0   # seconds a WLAN plug's reading counts as current (the app reads it every round)
     PLUG_ERRORS = {"overtemp": "Die Steckdose ist zu heiß geworden und hat abgeschaltet.",
                    "overpower": "Die Steckdose hat abgeschaltet: Es floss mehr Strom, als sie erlaubt.",
                    "overcurrent": "Die Steckdose hat abgeschaltet: Es floss mehr Strom, als sie erlaubt.",
                    "overvoltage": "Die Steckdose hat abgeschaltet: Die Spannung im Netz war zu hoch."}
+    PLUG_AWAY = {"zigbee": "Diese Steckdose ist nicht (mehr) im Zigbee-Netz.",
+                 "matter": "Diese Matter-Steckdose ist nicht (mehr) in der App.",
+                 "wifi": "Diese WLAN-Steckdose ist nicht (mehr) in der App."}
 
     @staticmethod
-    def _zigbee_plug_id(pid) -> bool:
-        return str(pid).startswith("0x")
-
-    @classmethod
-    def _plug_default_name(cls, pid: str) -> str:
-        return f"{'Steckdose' if cls._zigbee_plug_id(pid) else 'WLAN-Steckdose'} {pid[-4:].upper()}"
+    def _plug_default_name(pid: str) -> str:
+        kind = _kind_of(pid)
+        if kind == "matter":
+            return _matter_name("Steckdose", pid)
+        return f"{'Steckdose' if kind == 'zigbee' else 'WLAN-Steckdose'} {pid[-4:].upper()}"
 
     def _plug_name(self, pid: str, data: dict | None = None) -> str:
-        """What the app calls a plug: a WLAN plug by its name in the Shelly app, a Zigbee plug by the name given to it
-        in Geräte › Steckdosen – without one „WLAN-Steckdose“ or „Steckdose“ with the last four characters of its id."""
+        """What the app calls a plug: a WLAN plug by its name in the Shelly app, a Zigbee or Matter plug by the name given
+        to it in Geräte › Steckdosen – without one „WLAN-Steckdose“ or „Steckdose“ with the last four characters of its
+        id, a Matter plug as it names itself or „Matter-Steckdose“ with its number."""
         d = data if data is not None else self.store.data
-        if self._zigbee_plug_id(pid):
-            return _device_title((d.get("plug_names") or {}).get(pid)) or self._plug_default_name(pid)
+        if _kind_of(pid) != "wifi":
+            return (_device_title((d.get("plug_names") or {}).get(pid)) or self._own_title(pid)
+                    or self._plug_default_name(pid))
         meta = (d.get("plugs") or {}).get(pid) or {}
         return _device_title(meta.get("device_name")) or self._plug_default_name(pid)
 
@@ -2845,23 +2900,52 @@ class Service:
         return {"heizung": heater, "raum": room if room in data["rooms"] else None}
 
     def _assigned_plug(self, e: HeaterState) -> tuple[str | None, dict | None]:
-        """The plug an AeroFlow hangs on (its id) and what it reported last: None if it is not in the Zigbee network, or
-        for a WLAN plug that has not answered for a minute."""
+        """The plug an AeroFlow hangs on (its id) and what it reported last (_plug_now)."""
         pid = None if e.zigbee else self.store.data["heaters"].get(e.id, {}).get("plug")
-        if not pid:
-            return None, None
-        if self._zigbee_plug_id(pid):
-            return pid, (self.zigbee.plug(pid) if self.zigbee else None)
-        return pid, self._wifi_plug(pid)
+        return (pid, self._plug_now(pid)) if pid else (None, None)
+
+    def _plug_now(self, pid: str) -> dict | None:
+        """What a plug reported last – None: a Zigbee plug that is not in the network, a WLAN plug that has not answered
+        for a minute, a Matter plug that cannot be reached."""
+        kind, net = _kind_of(pid), self._net(pid)
+        if kind == "wifi":
+            return self._wifi_plug(pid)
+        v = net.plug(pid) if net else None
+        if kind == "zigbee" or v is None:
+            return v
+        return None if v["gone"] else {**v, "energy_today": self._counted_today(pid) if v["measures"] else None}
+
+    def _counted_today(self, pid: str) -> float | None:
+        """kWh a plug let through today as far as the app was there – a Matter plug's own meter knows no day."""
+        wh = self.energy.day_totals(self.now().date()).get(pid)
+        return None if wh is None else round(wh / 1000, 3)
+
+    def _plug_error(self, pid: str) -> str | None:
+        """What is wrong with a plug, in words for the page – None if nothing (a Zigbee plug: it is found or not)."""
+        kind, net = _kind_of(pid), self._net(pid)
+        if kind != "matter":
+            return self._wifi_plug_error(pid) if kind == "wifi" else None
+        problem = net.problem() if net else "Das Matter-Programm läuft nicht."
+        v = net.plug(pid) if net and not problem else None
+        return problem or (self.PLUG_AWAY["matter"] if v is None else
+                           "Die Steckdose antwortet nicht – ist sie eingesteckt?" if v["gone"] else None)
+
+    def _twins(self, data: dict) -> dict[str, str]:
+        """Matter plug -> the WLAN plug that is the very same one (a Shelly can do both): its hardware address says so."""
+        macs = {meta["mac"].upper(): pid for pid, meta in (data.get("plugs") or {}).items()
+                if isinstance(meta.get("mac"), str)}
+        if not macs or self.matter is None:
+            return {}
+        return {p["ieee"]: macs[mac] for p in self.matter.plugs() for mac in self.matter.mac(p["ieee"]) if mac in macs}
 
     def _measure_plugs(self, wifi_fresh: set | frozenset = frozenset()) -> None:
         """While an AeroFlow heats, what its plug lets through – only fresh values: a Zigbee plug's while Zigbee2MQTT
-        runs, a WLAN plug's from this round (wifi_fresh: the WLAN plugs that answered)."""
+        runs, a WLAN plug's from this round (wifi_fresh: the WLAN plugs that answered), a Matter plug's while it answers."""
         zigbee_ok = self.zigbee is not None and self.zigbee.problem() is None
         try:   # the measurement must never hold up the rest of the loop
             for e in self._aeroflows():
                 pid, plug = self._assigned_plug(e)
-                if plug is None or not (zigbee_ok if self._zigbee_plug_id(pid) else pid in wifi_fresh):
+                if plug is None or not {"zigbee": zigbee_ok, "wifi": pid in wifi_fresh, "matter": True}[_kind_of(pid)]:
                     continue
                 if (e.online and e.values.get("heater_state") == 1 and plug["state"] == "ON"
                         and plug["power"] is not None and plug["power"] > PLUG_HEATING_W):
@@ -2878,9 +2962,8 @@ class Service:
         if pid is None:
             return None
         samples = list(self._plug_samples.get(e.id) or ())
-        zigbee = self._zigbee_plug_id(pid)
-        return {"id": pid, "kind": "zigbee" if zigbee else "wifi", "name": self._plug_name(pid),
-                "found": plug is not None, "error": None if zigbee else self._wifi_plug_error(pid),
+        return {"id": pid, "kind": _kind_of(pid), "name": self._plug_name(pid),
+                "found": plug is not None, "error": self._plug_error(pid),
                 "state": plug["state"] if plug else None, "power": plug["power"] if plug else None,
                 "energy_today": plug["energy_today"] if plug else None,
                 "after_outage": plug["power_on_behavior"] if plug else None,
@@ -2906,21 +2989,26 @@ class Service:
 
     def _plug_list(self, data: dict) -> list[dict]:
         """Every plug the app knows, for Strom und Kosten and Geräte › Steckdosen: the Zigbee ones in the network, the
-        WLAN ones taken over from the search – with what they report and which heater each one belongs to."""
+        WLAN ones taken over from the search, the paired Matter ones – with what they report and which heater each one
+        belongs to; twin: the WLAN plug that is the same one as this Matter plug (_twins); meter: it measures – not every
+        Matter plug does; default: what a Matter plug is called without a name of its own."""
         owners = {meta["plug"]: hid for hid, meta in data["heaters"].items() if meta.get("plug")}
-        now = time.time()
-        known = [(p["ieee"], "zigbee", p["model"], None, None) for p in (self.zigbee.plugs() if self.zigbee else [])]
-        known += [(pid, "wifi", meta.get("model"), meta.get("host"), meta.get("device_name"))
+        now, twins = time.time(), self._twins(data)
+        known = [(p["ieee"], "zigbee", p["model"], None, None, True) for p in (self.zigbee.plugs() if self.zigbee else [])]
+        known += [(pid, "wifi", meta.get("model"), meta.get("host"), meta.get("device_name"), True)
                   for pid, meta in (data.get("plugs") or {}).items()]
+        known += [(p["ieee"], "matter", p["model"], None, None, p["meter"] is not None)
+                  for p in (self.matter.plugs() if self.matter else [])]
         out = []
-        for pid, kind, model, address, device_name in known:
-            v = (self.zigbee.plug(pid) if kind == "zigbee" else self._wifi_plug(pid)) or {}
+        for pid, kind, model, address, device_name, meter in known:
+            v = self._plug_now(pid) or {}
             out.append({"id": pid, "kind": kind, "name": self._plug_name(pid, data), "model": model, "heater": owners.get(pid),
                         "found": kind == "zigbee" or bool(v), "state": v.get("state"), "power": v.get("power"),
                         "energy_today": v.get("energy_today"), "address": address, "device_name": device_name,
                         "room": self._plug_place(pid, data)["raum"], "appliance": self._appliance(pid, data),
                         "run": self._run_now(pid, now),   # a washing machine or a dryer that runs: since when
-                        "error": None if kind == "zigbee" else self._wifi_plug_error(pid)})
+                        "twin": twins.get(pid), "meter": meter, "error": self._plug_error(pid),
+                        "default": (self._own_title(pid) or self._plug_default_name(pid)) if kind == "matter" else None})
         return out
 
     def plug_on(self, heater_id: str) -> dict:
@@ -2955,22 +3043,24 @@ class Service:
 
     def _switch(self, pid: str, on: bool) -> None:
         """Switch a plug on or off and wait until it reports it (ActionError if it does not)."""
-        if not self._zigbee_plug_id(pid):
+        kind, net = _kind_of(pid), self._net(pid)
+        if kind == "wifi":
             self._wifi_switch(pid, on)
             return
-        if (self.zigbee.plug(pid) if self.zigbee else None) is None:
-            raise ActionError("Die Steckdose ist nicht (mehr) im Zigbee-Netz.", 409)
+        if (net.plug(pid) if net else None) is None:
+            raise ActionError("Die Steckdose ist nicht (mehr) im Zigbee-Netz." if kind == "zigbee"
+                              else self._plug_error(pid) or self.PLUG_AWAY[kind], 409)
         want = "ON" if on else "OFF"
-        after = self.zigbee.send(pid, {"state": want})
+        after = net.send(pid, {"state": want})
         if after is None:
-            raise ActionError(self.zigbee.problem() or "Die Nachricht an die Steckdose ging nicht hinaus.", 503)
-        if self.zigbee.wait(pid, after, lambda v: v.get("state") == want, PLUG_ANSWER) is None:
+            raise ActionError(net.problem() or "Die Nachricht an die Steckdose ging nicht hinaus.", 503)
+        if net.wait(pid, after, lambda v: v.get("state") == want, PLUG_ANSWER) is None:
             raise ActionError("Die Steckdose hat nicht geantwortet. Bitte noch einmal versuchen – oder an der "
                               "Steckdose die Taste einmal drücken.", 504)
 
     def rename_plug(self, plug_id: str, body: dict) -> dict:
         """Geräte › Steckdosen „Name ändern“. A WLAN plug keeps its name itself – the one the Shelly app shows: the app
-        writes it there (Sys.SetConfig) and reads it back. A Zigbee plug's name stays in the app (data.json
+        writes it there (Sys.SetConfig) and reads it back. A Zigbee or Matter plug's name stays in the app (data.json
         "plug_names"); its name in Zigbee2MQTT stays as it is. Empty: the plug is called as without a name again
         („Steckdose 00CC“)."""
         raw = body.get("name")
@@ -2980,7 +3070,7 @@ class Service:
         data = self.store.snapshot()
         if plug_id not in {p["id"] for p in self._plug_list(data)}:
             raise ActionError("Diese Steckdose kennt die App nicht (mehr).", 404)
-        if self._zigbee_plug_id(plug_id):
+        if _kind_of(plug_id) != "wifi":
             before = self._plug_name(plug_id, data)
             with self.store.edit() as d:
                 if name:
@@ -3006,8 +3096,7 @@ class Service:
         if not isinstance(wanted, dict):
             raise ValueError("plugs muss ein Objekt sein")
         heaters = self.store.data["heaters"]
-        known = {p["ieee"] for p in self.zigbee.plugs()} if self.zigbee else set()
-        known |= set(self.store.data.get("plugs") or {})
+        known = {p["ieee"] for net in self._nets() for p in net.plugs()} | set(self.store.data.get("plugs") or {})
         clean: dict[str, str | None] = {}
         for heater_id, pid in wanted.items():
             e = self._entry(heater_id)
@@ -3016,9 +3105,7 @@ class Service:
             pid = pid or None
             if pid is not None and not (isinstance(pid, str) and (pid in known
                                                                    or pid == heaters.get(e.id, {}).get("plug"))):
-                raise ActionError(f"{self._name(e)}: " + ("Diese Steckdose ist nicht (mehr) im Zigbee-Netz."
-                                                         if self._zigbee_plug_id(pid)
-                                                         else "Diese WLAN-Steckdose ist nicht (mehr) in der App."))
+                raise ActionError(f"{self._name(e)}: {self.PLUG_AWAY[_kind_of(pid)]}")
             clean[e.id] = pid
         owners = {hid: meta["plug"] for hid, meta in heaters.items() if meta.get("plug")}
         seen: set[str] = set()
@@ -3043,8 +3130,7 @@ class Service:
         if e is not None and e.zigbee:
             raise ActionError("Ein Thermostat hängt an keiner Steckdose – es hat Batterien.")
         if e is not None and plug_id not in known:
-            raise ActionError("Diese Steckdose ist nicht (mehr) im Zigbee-Netz." if self._zigbee_plug_id(plug_id)
-                              else "Diese WLAN-Steckdose ist nicht (mehr) in der App.", 409)
+            raise ActionError(self.PLUG_AWAY[_kind_of(plug_id)], 409)
         before = data["heaters"].get(e.id, {}).get("plug") if e else None
         with self.store.edit() as d:
             for hid, meta in d["heaters"].items():
@@ -3126,15 +3212,18 @@ class Service:
 
     def _plugs_on_after_outage(self, plugs: dict[str, str | None]) -> list[str]:
         """Each plug a heater hangs on comes on again after a power cut (Zigbee: power_on_behavior „on“, Shelly:
-        initial_state „on“) – the heater must not stay cold. Returns the plugs that could not be told."""
+        initial_state „on“, Matter: StartUpOnOff – not every Matter plug has that) – the heater must not stay cold.
+        Returns the plugs that could not be told."""
         missed = []
         for pid in filter(None, plugs.values()):
-            if self._zigbee_plug_id(pid):
-                plug = self.zigbee.plug(pid) if self.zigbee else None
-                if plug and plug["power_on_behavior"] != "on" \
-                        and self.zigbee.send(pid, {"power_on_behavior": "on"}) is None:
-                    missed.append(self._plug_name(pid))
-            elif not self._wifi_on_after_outage(pid):
+            kind, net = _kind_of(pid), self._net(pid)
+            if kind == "wifi":
+                told = self._wifi_on_after_outage(pid)
+            else:
+                plug = net.plug(pid) if net else None
+                told = (not plug or plug["power_on_behavior"] == "on" or (kind == "matter" and plug["power_on_behavior"] is None)
+                        or (not plug.get("gone") and net.send(pid, {"power_on_behavior": "on"}) is not None))
+            if not told:
                 missed.append(self._plug_name(pid))
         return missed
 
@@ -3386,8 +3475,9 @@ class Service:
             self._wifi_plugs[pid]["after_outage"] = "on"
         return True
 
-    # ------------------------------------------------------------------ lamps (Zigbee)
-    # Every lamp paired in the Zigbee network (heizapp.zigbee_net: Hue, IKEA, Innr …) is a lamp of the app. Geräte › Licht
+    # ------------------------------------------------------------------ lamps (Zigbee and Matter)
+    # Every lamp paired in the Zigbee network (heizapp.zigbee_net: Hue, IKEA, Innr …) and every Matter lamp
+    # (heizapp.matter_net) is a lamp of the app. Geräte › Licht
     # gives it a name (data.json "light_names"), a room ("light_rooms") and what the app sets whenever it switches it on:
     # a colour of its light ("light_colors") and a brightness ("light_levels"). On the start page the lamps of a room go
     # on and off together and get brighter or darker together; „Einstellen ›“ sets each one on its own – brightness,
@@ -3401,11 +3491,17 @@ class Service:
 
     @staticmethod
     def _light_default_name(lid: str) -> str:
-        return f"Lampe {lid[-4:].upper()}"
+        return _matter_name("Lampe", lid) if _kind_of(lid) == "matter" else f"Lampe {lid[-4:].upper()}"
 
     def _light_name(self, lid: str, data: dict | None = None) -> str:
         d = data if data is not None else self.store.data
-        return _device_title((d.get("light_names") or {}).get(lid)) or self._light_default_name(lid)
+        return (_device_title((d.get("light_names") or {}).get(lid)) or self._own_title(lid)
+                or self._light_default_name(lid))
+
+    def _light_now(self, lid: str) -> dict:
+        """What a lamp said last – {} if it is in no network."""
+        net = self._net(lid)
+        return (net.light(lid) if net else None) or {}
 
     @classmethod
     def _light_colors(cls, caps: dict) -> list[str]:
@@ -3437,15 +3533,17 @@ class Service:
         return target if (target > now if step > 0 else target < now) else None
 
     def _light_list(self, data: dict, ask: bool = False) -> list[dict]:
-        """Every lamp in the Zigbee network, for the start page and Geräte › Licht: what it reports (brightness in
-        per cent, colour temperature in kelvin – None while it shows a colour), what it can (dim, kelvins: its range,
-        colors: the colours of light in it, hues: colours), its room, what the app sets when it switches it on (color,
-        level) – and lost: it did not answer the last command, or the question after it had said nothing for a while
-        (_ask_quiet), and has not reported since. ask: ask the lamps for what they have not said."""
+        """Every lamp in the Zigbee network and every Matter lamp, for the start page and Geräte › Licht: what it reports
+        (brightness in per cent, colour temperature in kelvin – None while it shows a colour), what it can (dim, kelvins:
+        its range, colors: the colours of light in it, hues: colours), its room, what the app sets when it switches it on
+        (color, level) – and lost: it did not answer the last command, or the question after it had said nothing for a
+        while (_ask_quiet; a Matter lamp: MatterNet.look), and has not reported since. default: what a Matter lamp is
+        called without a name of its own. ask: ask the Zigbee lamps for what they have not said – a Matter lamp says
+        everything by itself."""
         out = []
-        for item in self.zigbee.lights() if self.zigbee else []:
+        for item in [x for net in self._nets() for x in net.lights()]:
             lid = item["ieee"]
-            v = self.zigbee.light(lid) or {}
+            v, kind = self._light_now(lid), _kind_of(lid)
             caps = v.get("caps") or item["caps"]
             colors = self._light_colors(caps)
             room = (data.get("light_rooms") or {}).get(lid)
@@ -3456,10 +3554,10 @@ class Service:
                 if self._light_lost.pop(lid, None) is not None:
                     log.debug("Licht: %s meldet sich wieder", self._light_name(lid, data))
                 lost = None
-            if ask:
+            if ask and kind == "zigbee":
                 self._ask_light(lid, v, caps, lost is not None)
             temp, colored = caps.get("temp"), caps.get("color") and v.get("mode") in ("xy", "hs")
-            out.append({"id": lid, "name": self._light_name(lid, data), "model": item["model"],
+            out.append({"id": lid, "kind": kind, "name": self._light_name(lid, data), "model": item["model"],
                         "room": room if room in data["rooms"] else None, "state": v.get("state"),
                         "brightness": self._percent(v.get("brightness")) if caps.get("dim") else None,
                         "kelvin": self._kelvin(v.get("color_temp")) if temp and not colored else None,
@@ -3468,7 +3566,8 @@ class Service:
                         if temp else None, "colors": colors, "hues": bool(caps.get("color")),
                         "color": color if color in colors else None,
                         "level": level if caps.get("dim") and isinstance(level, int) else None,
-                        "lost": lost is not None, "heard": self._iso(v.get("heard"))})
+                        "lost": lost is not None or bool(v.get("gone")), "heard": self._iso(v.get("heard")),
+                        "default": (self._own_title(lid) or self._light_default_name(lid)) if kind == "matter" else None})
         return out
 
     def _ask_light(self, lid: str, v: dict, caps: dict, lost: bool) -> None:
@@ -3535,11 +3634,12 @@ class Service:
     def _find_light(self, lid: str, data: dict) -> dict:
         lamp = next((x for x in self._light_list(data) if x["id"] == lid), None)
         if lamp is None:
-            raise ActionError("Diese Lampe ist nicht (mehr) im Zigbee-Netz.", 404)
+            raise ActionError("Diese Lampe ist nicht (mehr) im Zigbee-Netz." if _kind_of(lid) == "zigbee"
+                              else "Diese Matter-Lampe ist nicht (mehr) in der App.", 404)
         return lamp
 
     def _mired(self, lid: str, color: str) -> int:   # a colour of light as the lamp takes it: within its range
-        low, high = ((self.zigbee.light(lid) or {}).get("caps") or {}).get("temp") or (153, 500)
+        low, high = (self._light_now(lid).get("caps") or {}).get("temp") or (153, 500)
         return min(max(self.LIGHT_COLORS[color][1], low), high)
 
     def _light_switch(self, lamp: dict, on: bool) -> dict:
@@ -3551,18 +3651,25 @@ class Service:
             payload["brightness"] = self._level(lamp["level"])
         return payload
 
-    def _send_lights(self, wanted: dict[str, dict]) -> list[str]:
+    def _send_lights(self, wanted: dict[str, dict]) -> dict[str, str | None]:
         """Every lamp its command at once – so that they switch together –, then their answers: returns the lamps that
-        did not answer (they count as without connection until they report again)."""
-        problem = self.zigbee.problem() if self.zigbee else "Zigbee ist auf diesem Pi noch nicht eingerichtet."
-        if problem:
-            raise ActionError(problem, 503)
-        sent = {}
+        did not answer (they count as without connection until they report again) – with why, if their command could not
+        even go out: Zigbee2MQTT may be stopped while the Matter program runs, and the other way round. ActionError: it
+        could go out to none."""
+        sent, wanted, missed = {}, dict(wanted), {}
         for lid, payload in wanted.items():
-            after = self.zigbee.send(lid, payload)
+            net = self._net(lid)
+            low = (self._light_now(lid).get("caps") or {}).get("min")   # the lowest brightness a Matter lamp can
+            if low and payload.get("brightness") is not None:
+                wanted[lid] = payload = {**payload, "brightness": max(payload["brightness"], low)}
+            problem = net.problem() if net else "Zigbee ist auf diesem Pi noch nicht eingerichtet."
+            after = None if problem else net.send(lid, payload)
             if after is None:
-                raise ActionError(self.zigbee.problem() or "Die Nachricht an die Lampe ging nicht hinaus.", 503)
-            sent[lid] = after
+                missed[lid] = problem or net.problem() or "Die Nachricht an die Lampe ging nicht hinaus."
+            else:
+                sent[lid] = after
+        if missed and not sent:
+            raise ActionError(next(iter(missed.values())), 503)
 
         def done(payload: dict):
             def check(v: dict) -> bool:
@@ -3571,11 +3678,13 @@ class Service:
                         and (payload.get("brightness") is None
                              or (isinstance(level, (int, float)) and abs(level - payload["brightness"]) <= 3)))
             return check
-        deadline, missed, known = time.monotonic() + LIGHT_ANSWER, [], set(self._light_lost)
+        deadline, known = time.monotonic() + LIGHT_ANSWER, set(self._light_lost)
         for lid, after in sent.items():
-            if self.zigbee.wait(lid, after, done(wanted[lid]), max(0.0, deadline - time.monotonic())) is None:
-                missed.append(lid)
-                self._light_lost[lid] = (self.zigbee.light(lid) or {}).get("seq") or 0
+            if self._net(lid).wait(lid, after, done(wanted[lid]), max(0.0, deadline - time.monotonic())) is None:
+                missed[lid] = None
+                said = self._light_now(lid).get("seq") or 0
+                if said <= after:   # else it is there: someone switched it otherwise meanwhile, or it refused
+                    self._light_lost[lid] = said
             else:
                 self._light_lost.pop(lid, None)
         fresh = [lid for lid in missed if lid not in known]   # one without connection before: the protocol knows it
@@ -3587,18 +3696,20 @@ class Service:
         return missed
 
     @staticmethod
-    def _light_result(lamps: list[dict], missed: list[str], done: str) -> dict:
+    def _light_result(lamps: list[dict], missed: dict[str, str | None], done: str) -> dict:
         """What the page says after a command: done – or which lamps did not answer (none answered: an error)."""
         if not missed:
             return {"message": done}
         names = [x["name"] for x in lamps if x["id"] in missed]
-        if len(names) == len(lamps):   # no power – or the Zigbee stick throws away what they say: a restart helps
-            raise ActionError((f"„{names[0]}“ hat" if len(names) == 1 else "Die Lampen haben") + " nicht geantwortet. "
-                              "Ist der Lichtschalter an der Wand an? Wenn ja, hilft oft: Zigbee neu starten.", 504,
-                              fix="zigbee-restart")
+        why = next((x for x in missed.values() if x), None)   # Zigbee2MQTT or the Matter program does not run
+        hint, fix = why or "Ist der Lichtschalter an der Wand an?", {}
+        if not why and any(_kind_of(lid) == "zigbee" for lid in missed):   # the Zigbee stick may throw away what they say
+            hint, fix = f"{hint} Wenn ja, hilft oft: Zigbee neu starten.", {"fix": "zigbee-restart"}
+        if len(names) == len(lamps):
+            raise ActionError((f"„{names[0]}“ hat" if len(names) == 1 else "Die Lampen haben") + f" nicht geantwortet. {hint}",
+                              504, **fix)
         return {"message": f"{done.rstrip('.')} – aber {' und '.join(f'„{n}“' for n in names)} "
-                           f"{'hat' if len(names) == 1 else 'haben'} nicht geantwortet. Ist der Lichtschalter an der "
-                           "Wand an? Wenn ja, hilft oft: Zigbee neu starten.", "warning": True, "fix": "zigbee-restart"}
+                           f"{'hat' if len(names) == 1 else 'haben'} nicht geantwortet. {hint}", "warning": True, **fix}
 
     def _room_lights(self, room_id: str, data: dict) -> list[dict]:
         self._room(room_id)
@@ -3693,7 +3804,7 @@ class Service:
             elif not 1000 <= value <= 10000:
                 raise ValueError("kelvin muss 1000 bis 10000 sein")
             else:
-                low, high = ((self.zigbee.light(light_id) or {}).get("caps") or {}).get("temp") or (153, 500)
+                low, high = (self._light_now(light_id).get("caps") or {}).get("temp") or (153, 500)
                 mired = min(max(round(1_000_000 / value), low), high)
                 done = f"{self._kelvin(mired)} K"
             payload, result = {"color_temp": mired}, {"kelvin": self._kelvin(mired)}
@@ -3798,7 +3909,9 @@ class Service:
     # the light itself until then; a switch it does not know it always switches through the app. The Hue Smart Button
     # and the Hue Dimmschalter send on and off by turns: a press that changed nothing (the light was already as the
     # switch said) the app makes good. What the app coupled: "button_bound" ({at}); a switch that joined the network
-    # again since (reset) has lost its coupling. A battery nearly empty: a notice on the start page.
+    # again since (reset) has lost its coupling. A Matter lamp cannot be in a Zigbee group: the app switches those of the
+    # room along (_along), and in a room with Matter lamps only it switches everything itself. A battery nearly empty: a
+    # notice on the start page.
     BUTTON_MODELS = {   # Zigbee2MQTT's model -> its name, what its buttons mean (Zigbee2MQTT's action values) and with
                         # which of them a press starts ("starts" – without: each message is a press of its own)
         "E2201": {"name": "IKEA RODRET", "on": {"on"}, "off": {"off"}, "up": {"brightness_move_up"},
@@ -3853,7 +3966,8 @@ class Service:
     def _button_list(self, data: dict) -> list[dict]:
         """Every switch in the Zigbee network, for Geräte › Schalter: its room, whether the app coupled it with the room's
         lamps (direct: it can be coupled; coupled: it is), which lamps of the room are not yet in its group (missing:
-        it does not switch them itself – the app keeps trying), why coupling failed, its battery, its last press."""
+        it does not switch them itself – the app keeps trying) or never will be (along: Matter lamps, the app switches
+        them), why coupling failed, its battery, its last press."""
         out, groups = [], self.zigbee.groups() if self.zigbee else None
         lamps = self._light_list(data) if groups else []
         for item in self.zigbee.buttons() if self.zigbee else []:
@@ -3867,8 +3981,9 @@ class Service:
             out.append({"id": bid, "name": self._button_name(bid, data), "model": item["model"],
                         "kind": (self.BUTTON_MODELS.get(item["model_id"]) or {}).get("name"), "room": room,
                         "direct": direct, "coupled": coupled,
-                        "missing": [x["name"] for x in lamps if x["room"] == room and x["id"] not in members]
-                        if members is not None else [],
+                        "missing": [x["name"] for x in lamps if x["room"] == room and x["kind"] == "zigbee"
+                                    and x["id"] not in members] if members is not None else [],
+                        "along": [x["name"] for x in lamps if x["room"] == room and x["kind"] == "matter"] if coupled else [],
                         "error": self._button_error.get(bid) if room else None, "battery": v.get("battery"),
                         "pressed": self._iso(pressed[1]) if pressed else None, "heard": self._iso(v.get("heard"))})
         return out
@@ -3939,12 +4054,12 @@ class Service:
                 data = self.store.snapshot()
                 room = self._button_room(bid, data)
                 said = self._room_said.get(room or "")
-                lamps = [lid for lid, r in (data.get("light_rooms") or {}).items()
-                         if room and r == room and lid not in self._light_lost]
+                lamps = {lid: self._light_now(lid) for lid, r in (data.get("light_rooms") or {}).items()
+                         if room and r == room and lid not in self._light_lost}
                 if said and now - said[1] < BUTTON_SAID and said[1] > self._room_switched.get(room or "", 0.0):
                     before = {lid: said[0] for lid in lamps}   # the lamps' reports of the press before may be on the way
                 else:
-                    before = {lid: (self.zigbee.light(lid) or {}).get("state") for lid in lamps}
+                    before = {lid: v.get("state") for lid, v in lamps.items() if not v.get("gone")}
                 self._button_press[bid] = (before, now)
             else:
                 self._button_press[bid] = (last[0], now)
@@ -3954,7 +4069,8 @@ class Service:
 
     def _pressed(self, bid: str, action: str, at: float) -> None:
         """A press, in the switch thread: a switch the app knows but has not coupled yet is coupled now (it is awake);
-        a coupled one switched the lamps itself – a press that changed nothing is made good; else the app switches."""
+        a coupled one switched the Zigbee lamps itself – a press that changed nothing is made good, and the Matter lamps
+        of the room go along; else the app switches."""
         try:
             data = self.store.snapshot()
             item = self._button_item(bid)
@@ -3971,16 +4087,21 @@ class Service:
             if room is None:
                 return
             before = (self._button_press.get(bid) or ({}, 0.0))[0]
-            if coupled:   # it switched the lamps itself – „Licht bei Bewegung“ has to know (the app does not switch)
-                said = (kind.get("said") or {}).get(action)
-                hand = {"ON": True, "OFF": False}.get(said) if said else {"on": True, "off": False}.get(
-                    self._button_meaning(item["model_id"], action) or "")
-                if hand is not None:
-                    self._motion_hand(room, hand)
+            here = {_kind_of(x["id"]) for x in self._light_list(data) if x["room"] == room}
+            if coupled and here != {"matter"}:   # it switched the lamps itself – „Licht bei Bewegung“ has to know (the app
+                said = (kind.get("said") or {}).get(action)                             # switches only the Matter lamps)
+                meaning = {"ON": "on", "OFF": "off"}.get(said) if said else self._button_meaning(item["model_id"], action)
+                if meaning in ("on", "off"):
+                    self._motion_hand(room, meaning == "on")
                 if action in (kind.get("said") or {}):
-                    self._made_good(name, room, before, kind["said"][action], at)
+                    made_good = self._made_good(name, room, before, kind["said"][action], at)
                 elif action in (kind.get("ask") or ()):
                     self._asked_good(name, room, before, at)
+                    made_good = True   # it sees to the Matter lamps too
+                else:
+                    made_good = False
+                if "matter" in here and not made_good:
+                    self._along(name, room, meaning)
                 return
             meaning = self._button_meaning(item["model_id"], action)
             if meaning is None:
@@ -4001,27 +4122,48 @@ class Service:
         except Exception:
             log.exception("Fehler beim Tastendruck von %s", bid)
 
-    def _made_good(self, name: str, room: str, before: dict, said: str, at: float) -> None:
+    def _made_good(self, name: str, room: str, before: dict, said: str, at: float) -> bool:
         """The Hue Smart Button said on or off to the lamps: if they all were that already, the press went into the void
-        – the app switches the other way."""
+        – the app switches the other way (True)."""
         self._room_said[room] = (said, time.monotonic())
         states = set(before.values())
         if states != {said} or self._room_switched.get(room, 0.0) > at - BUTTON_CALM:
-            return   # it changed something – or the lamps were not known, or the app switched just now
+            return False   # it changed something – or the lamps were not known, or the app switched just now
         time.sleep(max(0.0, BUTTON_AFTER - (time.monotonic() - at)))
         if self._room_switched.get(room, 0.0) > at:
-            return
+            return True   # by someone in the app meanwhile: that counts
         log.debug("%s: der Druck ging ins Leere (Licht war schon %s) – die App schaltet um", name,
                   "an" if said == "ON" else "aus")
         self.switch_room_light(room, {"on": said == "OFF"})
         self._room_said[room] = ("OFF" if said == "ON" else "ON", time.monotonic())
+        return True
+
+    def _along(self, name: str, room: str, meaning: str | None) -> None:
+        """The Matter lamps of the room do what a coupled switch told the Zigbee ones itself: on, off, up or down."""
+        lamps = [x for x in self._light_list(self.store.snapshot())
+                 if x["room"] == room and x["kind"] == "matter" and not x["lost"]]
+        lit, wanted = [x for x in lamps if x["state"] == "ON"], {}
+        if meaning == "off":
+            wanted = {x["id"]: self._light_switch(x, False) for x in lit}
+        elif meaning == "on" or (meaning == "up" and not lit):   # brighter from off: on, as the switch does it itself
+            wanted = {x["id"]: self._light_switch(x, True) for x in lamps if x not in lit}
+        elif meaning in ("up", "down"):
+            dim = [x for x in lit if x["dim"] and x["brightness"] is not None]
+            target = self._next_level(statistics.mean(x["brightness"] for x in dim), 1 if meaning == "up" else -1) \
+                if dim else None
+            wanted = {x["id"]: {"brightness": self._level(target)} for x in dim} if target else {}
+        if wanted:
+            log.debug("%s: Matter-Lampen im Raum %s über die App (%s)", name, room, meaning)
+            self._send_lights(wanted)
 
     def _asked_good(self, name: str, room: str, before: dict, at: float) -> None:
-        """The Hue Dimmschalter's power button sent on or off – which, the app does not hear: it asks the lamps. If
-        none changed, the press went into the void – the app switches the other way."""
-        states = set(before.values())
-        if len(states) != 1 or None in states or self._room_switched.get(room, 0.0) > at - BUTTON_CALM:
+        """The Hue Dimmschalter's power button sent on or off – which, the app does not hear: it asks the Zigbee lamps.
+        If none changed – and the Matter lamps were like them –, the press went into the void: the app switches the other
+        way. Else the Matter lamps go along."""
+        states, matter = set(before.values()), {lid for lid in before if _kind_of(lid) == "matter"}
+        if ((len(states) != 1 or None in states) and not matter) or self._room_switched.get(room, 0.0) > at - BUTTON_CALM:
             return
+        before = {lid: state for lid, state in before.items() if lid not in matter}
         time.sleep(max(0.0, BUTTON_ASK - (time.monotonic() - at)))
         asked = {lid: self.zigbee.send(lid, {"state": ""}, "get") for lid in before}
         deadline, now = time.monotonic() + LIGHT_ANSWER, {}
@@ -4031,7 +4173,11 @@ class Service:
             if v is None:
                 return   # a lamp did not answer: better nothing than the wrong thing
             now[lid] = v["state"]
-        if now != before or self._room_switched.get(room, 0.0) > at:
+        if self._room_switched.get(room, 0.0) > at:
+            return
+        if now != before or len(states) != 1:
+            if matter and len(set(now.values())) == 1:   # this is what the switch said
+                self._along(name, room, "on" if "ON" in now.values() else "off")
             return
         was = states.pop()
         log.debug("%s: der Druck ging ins Leere (Licht war schon %s) – die App schaltet um", name,
@@ -4077,15 +4223,15 @@ class Service:
         return self._bound(bid, self.store.snapshot())
 
     def _switch_group(self, bid: str, room: str | None, data: dict, groups: dict) -> None:
-        """The switch's group: there, with exactly the lamps of its room in it – none without a room (a lamp that does
-        not answer: later)."""
+        """The switch's group: there, with exactly the Zigbee lamps of its room in it – none without a room (a lamp that
+        does not answer: later)."""
         name = self._group(bid)
         if name not in groups:
             self.zigbee.add_group(name)
             members: list[str] = []
         else:
             members = groups[name]["members"]
-        lamps = {x["id"] for x in self._light_list(data) if room and x["room"] == room}
+        lamps = {x["id"] for x in self._light_list(data) if room and x["room"] == room and x["kind"] == "zigbee"}
         gone = {x for x in members if (self.zigbee.thermostat(x) or {}).get("device") is None}   # no longer paired:
         for lid, add in ([(x, True) for x in sorted(lamps - set(members))]                    # nothing to take out
                          + [(x, False) for x in sorted(set(members) - lamps - gone)]):
@@ -4757,7 +4903,7 @@ class Service:
         since = now - self.STANDBY_DAYS * 86400
         recent = rows if before_first <= self.energy.local(since).date() and last >= today \
             else self.energy.rows_between(self.energy.local(since).date(), today)
-        plugs = {p["id"] for p in self._plug_list(data)}
+        plugs = {p["id"] for p in self._plug_list(data) if p["meter"] and not p["twin"]}   # a twin: its WLAN plug counts
         price = self._costs(data)["price_ct"]
         compare = span != "day"
         runs = {}   # plug id -> its runs that began in the period (and the one before)

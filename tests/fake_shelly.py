@@ -64,7 +64,7 @@ class FakeShelly:
 
         self.server = _Server(("127.0.0.1", 0), Handler)
         self.port = self.server.server_address[1]
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()   # close() waits for it
 
     def answer(self, method: str, path: str, body: bytes) -> tuple[int, object]:
         if method == "GET" and path == "/shelly":

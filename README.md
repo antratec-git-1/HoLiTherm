@@ -7,8 +7,8 @@ Thermotec-Elektroheizungen mit **FlexiSmart-Pro-Regler**, Heizkörper-Thermostat
 Bewegungsmelder und Steckdosen mit Strommessung – ohne Cloud, ohne Konto, ohne Zusatzpakete (nur
 Python-Standardbibliothek). Nur die
 freiwillige [Fernwartung](#fernwartung-tailscale) nutzt Tailscale, und die
-[Zigbee-Thermostate](#zigbee-thermostate-in-arbeit) (in Arbeit) brauchen Zusatzprogramme, die die App auf Knopfdruck
-installiert.
+[Zigbee-Thermostate](#zigbee-thermostate-in-arbeit) (in Arbeit) und [Matter-Geräte](#matter-geräte) (in Arbeit) brauchen
+Zusatzprogramme, die die App auf Knopfdruck installiert.
 
 Inoffizielles Projekt – kein Produkt von Thermotec, SONOFF, Shelly, IKEA, Philips Hue, Raspberry Pi oder anderen
 Herstellern, deren Geräte es nutzt, und von keinem dieser Hersteller unterstützt. Die genannten Marken gehören ihren
@@ -173,8 +173,9 @@ App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener 
   Raum („1 von 2“) – bis 0.5.14 nur beim ersten, die anderen musste man danach einzeln suchen. Ab 0.5.17 lässt sich bei
   einem Zigbee-Gerät mit Batterie wählen, über welche Steckdose oder Lampe es funken soll (**Anlernen über**, siehe
   [Funknetz](#zigbee-funknetz-prüfen-und-gezielt-anlernen)). Eine AeroFlow lässt sich weiter von Hand mit
-  Adresse und Token eintragen. Jedes Gerät trägt das Schild „WLAN“ oder „Zigbee“; Raum, Heizung, Firmware und
-  **Entfernen …** stehen direkt beim Gerät.
+  Adresse und Token eintragen. Ab 0.5.20 steht dort auch **Matter-Gerät** – statt zu suchen, trägt man den Code des Geräts
+  ein (siehe [Matter-Geräte](#matter-geräte)). Jedes Gerät trägt das Schild „WLAN“, „Zigbee“ oder „Matter“; Raum, Heizung,
+  Firmware und **Entfernen …** stehen direkt beim Gerät.
 - **Geräte-Liste filtern:** Im Tab „Geräte“ nach Raum filtern (Alle / je Raum / Nicht zugeordnet,
   jeweils mit Anzahl); die Auswahl merkt sich die App.
 - **Heizplan aus Heizung auslesen** (Tab „Geräte“): liest alle drei Planplätze einer Heizung
@@ -184,7 +185,7 @@ App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener 
 - **Uhren:** werden automatisch gestellt (beim Start, bei > 1 min Abweichung, täglich 3 Uhr –
   deckt Sommer-/Winterzeit ab). Ohne Internet stellt der Regler sie nicht selbst um.
 - **Verbindungen** (Tab, nur auf dem Raspberry Pi, ab 0.4.15): **Heimnetz**, **Zigbee-Funk** und **Fernwartung** an
-  einem Ort – bis 0.4.14 waren das die drei Tabs „WLAN“, „Zigbee“ und „Fernwartung“. Geräte stehen hier keine.
+  einem Ort – bis 0.4.14 waren das die drei Tabs „WLAN“, „Zigbee“ und „Fernwartung“. Ab 0.5.20 dazu **Matter**.
 - **WLAN** („Verbindungen“ → „Heimnetz“): Netze in der Nähe suchen, mit Passwort verbinden, gespeicherte
   WLANs vergessen – siehe [WLAN einrichten](#wlan-einrichten).
 - **Fernwartung** („Verbindungen“ → „Fernwartung“): den Pi mit Tailscale aus der Ferne erreichbar machen, um einem
@@ -197,6 +198,9 @@ App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener 
   Firmware per Knopf – siehe [Zigbee-Thermostate](#zigbee-thermostate-in-arbeit). Ab 0.5.17 zeigt **Funknetz prüfen**
   dort, welches Gerät über welche Steckdose oder Lampe funkt und wo der Funk schwach ist – siehe
   [Funknetz](#zigbee-funknetz-prüfen-und-gezielt-anlernen).
+- **Matter** (ab 0.5.20, in Arbeit): unter „Verbindungen“ → „Matter“ das Matter-Programm einrichten, anhalten und
+  entfernen, dazu der Thread-Stick und der Thread-Router; Steckdosen und Lampen mit Matter unter „Geräte“ anlernen – siehe
+  [Matter-Geräte](#matter-geräte).
 - **Protokoll** (Tab „Über“): die E-Mail-Adresse des Helfers eintragen, das ausführliche Protokoll für 24 Stunden
   einschalten, selbst ein Protokoll speichern – siehe [Protokoll](#protokoll-wenn-etwas-schiefgeht).
 - **IP-Adressen** (ab 0.4.17): Jede angezeigte IP-Adresse ist ein Link und öffnet die Seite des Geräts (Shelly, Pill,
@@ -645,12 +649,13 @@ einem Thermostat auslesen und ein Raumfühler für die SONOFF-Thermostate (beim 
 - **Entfernen …** (bei den Programmen) hält Zigbee2MQTT an und löscht die Programme und Mosquitto wieder. Ein
   Mosquitto, das schon vorher auf dem Pi war, bleibt und
   verliert nur die Einstellungen von HoLiTherm. Die Daten von Zigbee2MQTT bleiben, damit angelernte Thermostate nach
-  einer neuen Installation noch verbunden sind. `--uninstall` nimmt die Programme mit, auch den Thread-Router;
-  `--uninstall --purge` auch die Daten und die Benutzer.
+  einer neuen Installation noch verbunden sind. `--uninstall` nimmt die Programme mit, auch den Thread-Router und das
+  Matter-Programm; `--uninstall --purge` auch die Daten und die Benutzer.
 - **Wie es abgesichert ist:** wie beim Update-Knopf. Die App legt nur eine Anfrage in ihren Datenordner; der Dienst
-  `holitherm-zigbee` (root) kennt genau sieben Aktionen: nachsehen, installieren, entfernen, einrichten, starten,
-  anhalten und neu starten. Was er lädt, kann die App nicht bestimmen; beim Einrichten nimmt er nur einen Funkkanal von 11 bis 26
-  und einen Stick, der wirklich am Pi steckt. Archive entpackt er selbst, ohne Pfade außerhalb des Programmordners.
+  `holitherm-zigbee` (root) kennt nur eine feste Liste von Aktionen: nachsehen, installieren, entfernen, einrichten,
+  starten, anhalten und neu starten, dazu die für Stick-Firmware, Thread-Stick, Thread-Router und Matter-Programm. Was
+  er lädt, kann die App nicht bestimmen; beim Einrichten nimmt er nur einen Funkkanal von 11 bis 26 und einen Stick,
+  der wirklich am Pi steckt. Archive entpackt er selbst, ohne Pfade außerhalb des Programmordners.
   Meldungen: `journalctl -u holitherm-zigbee`.
 
 **Zigbee einrichten** (nach der Installation, mit eingestecktem Stick):
@@ -729,51 +734,6 @@ einem Thermostat auslesen und ein Raumfühler für die SONOFF-Thermostate (beim 
   EmberZNet 7.4.5 auf 9.1.1; Zigbee2MQTT lief danach wieder, und die angelernten Geräte blieben im Netz. Die Fälle, in
   denen etwas schiefgeht (Abbruch, ein Stick, der schweigt, eine falsche Datei), sind nur simuliert geprüft
   (`tests/test_stick.py`).
-- **Thread-Stick (für Matter)** (ab 0.5.8, der erste Schritt zu Matter-Geräten mit Thread): Steckt neben dem
-  Zigbee-Stick ein zweiter SONOFF Dongle Plus MG24, erscheint unter *Verbindungen › Zigbee-Funk* der Abschnitt
-  „Thread-Stick (für Matter)“ – erst, wenn Zigbee2MQTT mit seinem Stick eingerichtet ist, damit der erste Stick immer
-  der Zigbee-Stick wird. **Als Thread-Stick einrichten …** (mit PIN, `POST /api/zigbee/thread`) lädt aus derselben
-  Liste von SONOFF die neueste stabile Thread-Firmware für den Stick („OpenThread RCP“ mit 115200 Baud; am 18.12.2026
-  ist das 2.4.4), prüft sie (Größe und SHA-256) und spielt sie auf dem gleichen Weg auf wie die Zigbee-Firmware: Der
-  Stick kommt von SONOFF mit EmberZNet, das ihn in seinen Flash-Modus schickt. Danach fragt der Pi die neue Firmware
-  in ihrer eigenen Sprache (Spinel, wie OpenThread sie beschreibt) nach ihrer Version und merkt sich den Stick als
-  Thread-Stick (`/var/lib/holitherm-thread/stick.json`). Den Zigbee-Stick fasst das nie an – Zigbee2MQTT läuft in der
-  Zeit weiter –, und „Zigbee einrichten“ nimmt den Thread-Stick nicht. **Mit dem echten Stick ausprobiert** am
-  22.12.2026 (mit 0.5.18): Der Pi brachte einen zweiten SONOFF Dongle Plus MG24 in 24 Sekunden von der Zigbee-Firmware
-  7.4.5 auf die Thread-Firmware 2.4.4. Eine neuere Thread-Firmware kann der Pi später nur aufspielen, wenn die Firmware
-  auf dem Stick ihren Flash-Modus selbst öffnet; ob SONOFFs 2.4.4 das kann, ist noch nicht ausprobiert. Berichte auf
-  GitHub sagen, sie stürze mehrmals am Tag ab oder bleibe hängen – deshalb zählt HoLiTherm die Aussetzer (siehe
-  Thread-Router).
-- **Thread-Router (für Matter)** (ab 0.5.19, der zweite Schritt): Er spannt über den Thread-Stick das Funknetz auf, in
-  dem später Matter-Geräte mit Thread funken, und verbindet es mit dem Heimnetz. Matter-Geräte anlernen kann HoLiTherm
-  damit noch nicht, das kommt mit einer späteren Version. Bis dahin zeigt der Router, ob der Stick zuverlässig funkt.
-  - **Einrichten:** *Verbindungen › Zigbee-Funk › Thread-Router (für Matter)*, **Thread-Router einrichten …** (mit PIN,
-    `POST /api/zigbee/router`). Das dauert etwa eine halbe Minute und lädt nichts aus dem Internet: Das Programm
-    (OpenThread Border Router 2026.11.0) bringt HoLiTherm mit, `install.py` prüft seine Prüfsumme. Es läuft als Dienst
-    `holitherm-thread-router` unter dem eigenen Benutzer `holitherm-thread`, nie als root, und startet mit dem Pi. Klappt
-    das erste Einrichten nicht, räumt der Pi alles wieder weg und zeigt die Meldungen des Routers.
-  - **Funknetz:** Den Schlüssel würfelt der Router; der Name ist „HoLiTherm-“ mit vier Zeichen. Als Funkkanal nimmt er
-    von 15, 20 und 25 den, auf dem der Stick am wenigsten hört – nie den von Zigbee. Root behält eine Kopie des Netzes
-    (`/var/lib/holitherm-thread/network.json`, nur für root lesbar): Nach dem Entfernen oder mit einem anderen Stick
-    kommt dasselbe Netz wieder, und Geräte darin müssten nicht neu angelernt werden. Der Schlüssel steht nie im Status,
-    auf der Seite oder in „Protokoll speichern“.
-  - **Was sich im Heimnetz ändert:** Der Pi reicht IPv6 zwischen dem Heimnetz und dem Funknetz weiter und sagt den
-    Geräten im Heimnetz, dass der Weg ins Funknetz über ihn führt. Einen Weg ins Internet bietet er nicht an. Eigene
-    Adressen vergibt er nur, wenn es im Heimnetz sonst keine IPv6-Adressen gibt. **Anhalten** und **Entfernen** machen
-    das rückgängig. Hat der Pi LAN und WLAN, nimmt der Router die Verbindung, die steht, zuerst das Kabel; fällt sie aus,
-    startet er mit der anderen neu.
-  - **Aussetzer:** Die App fragt den Router alle 5 Sekunden, ob sein Funknetz steht. Fehlt es zweimal hintereinander, zählt
-    das als Aussetzer; die Seite nennt die Zahl und von den letzten zehn Uhrzeit, Dauer und Grund. Nicht gezählt wird,
-    solange der Router angehalten ist oder gerade an ihm gearbeitet wird. „Stick-Fehler“ zählt der Router selbst, seit dem
-    letzten Start des Pi: So oft hat der Stick nicht geantwortet oder ist von selbst neu gestartet. Kurze
-    Störungen fängt der Router selbst ab, ohne dass das Netz ausfällt. Ist der Stick abgezogen, wartet der Router auf ihn.
-  - **Woraus das Programm gebaut ist:** `thread/bauen.sh` baut es aus dem veröffentlichten Quelltext nach, mit denselben
-    Paketen Byte für Byte gleich. Die Lizenzen seiner Teile stehen in `thread/LIZENZEN.txt`. Es läuft nur auf 64-Bit-ARM
-    (Raspberry Pi mit 64-Bit-System). Meldungen: `journalctl -u holitherm-thread-router`.
-  - **Geprüft** in einem Linux wie auf dem Pi (Debian 13, 64-Bit-ARM) mit dem echten Router, aber mit nachgebautem Stick
-    und dem simulierten Funk von OpenThread: Einrichten, Abstürze und Hänger des Sticks, Abziehen, Neustart, Entfernen, und
-    dass ein Rechner im Heimnetz ein Gerät im Funknetz findet und erreicht. **Mit dem echten Stick, echtem Funk und einem
-    Matter-Gerät noch nicht.**
 - **Startet nicht:** Die Seite sagt es und zeigt die letzten Meldungen von Zigbee2MQTT (Passwörter und Schlüssel
   darin versteckt), daneben „Neu starten“. Meldungen: `journalctl -u holitherm-zigbee2mqtt`.
 
@@ -1010,8 +970,8 @@ Shelly-Steckdose im WLAN. Die App fragt sie direkt im Heimnetz (wie die Pill) �
 - **Welche:** gebaut für die **Shelly Plug M Gen3** (S3PL-30110EU, Schuko, 13 A, bis 3.000 W, etwa 10 €, Stand
   26.11.2026); die größte AeroFlow hat 2.450 W. Andere Shelly-Steckdosen ab Generation 2 mit Strommessung gehen auch,
   wenn sie die Leistung der Heizung vertragen (die Plug S Gen3 nur 2.500 W); Steckdosenleisten mit mehreren Schaltern
-  nicht. Nicht passend: Tapo, Tuya/Smart Life, Meross und reine Matter-Steckdosen – sie lassen sich nicht einfach ohne
-  Cloud lesen.
+  nicht. Nicht passend: Tapo, Tuya/Smart Life und Meross – sie lassen sich nicht einfach ohne Cloud lesen. Hat eine
+  Steckdose das Matter-Zeichen, geht sie ab 0.5.20 auf diesem Weg: [Matter-Geräte](#matter-geräte).
 - **Ins WLAN bringen:** einstecken. Eine neue Steckdose öffnet ein eigenes WLAN, dessen Name mit „Shelly“ beginnt
   (sonst in der ersten Minute die Taste 5 Sekunden halten, bis sie blau blinkt). Mit dem Handy hinein, im Browser
   192.168.33.1 öffnen und das Heim-WLAN eintragen. Kein Passwort für die Steckdose einschalten – dann kann die App sie
@@ -1045,6 +1005,112 @@ Shelly-Steckdose im WLAN. Die App fragt sie direkt im Heimnetz (wie die Pill) �
   `DELETE /api/plugs/<Kennung>` entfernt, `PUT /api/plugs/<Kennung>/heater` ordnet zu, ab 0.4.18
   `POST /api/plugs/<Kennung>/switch` schaltet und `PUT /api/plugs/<Kennung>/name` benennt um (alle sechs mit PIN);
   die Kennung ist hier `shellyplugmg3-…`.
+
+## Matter-Geräte
+
+Ab 0.5.20 (in Arbeit). Steckdosen und Lampen mit dem Matter-Zeichen lassen sich direkt am Pi anlernen und schalten – im
+Heimnetz und über Thread, ohne Cloud und ohne Konto. Dafür braucht der Pi ein Zusatzprogramm, das er auf Knopfdruck lädt.
+Zigbee braucht man dafür nicht.
+
+- **Welche:** Steckdosen, auch doppelte, und Lampen – an und aus, dazu Helligkeit, Lichtfarbe und Farbe, soweit die Lampe
+  das kann –, auch hinter einer Matter-Bridge. Misst eine Steckdose den Strom, zählt er wie bei jeder anderen Steckdose.
+  Andere Matter-Geräte (Fühler, Schalter, Bewegungsmelder, Thermostate) lassen sich anlernen, die App kann damit aber noch
+  nichts anfangen; sie sagt es dann. Der Aqara W600 kommt über [Zigbee](#zigbee-thermostate-in-arbeit) an den Pi.
+- **Matter-Programm einrichten:** *Einrichtung › Verbindungen › Matter*, **Matter-Programm einrichten …** (mit PIN,
+  `POST /api/matter/setup`). Das Programm ist matter-server 1.6.2 aus dem freien Projekt matter.js. Der Pi lädt es mit
+  seinen 182 Bausteinen von npmjs.org (etwa 21 MB) und prüft jeden mit der Prüfsumme aus `matter/package-lock.json`;
+  Installationsskripte der Bausteine führt er nicht aus. Node.js nimmt er vom Zigbee-Funk; fehlt es, lädt er es von
+  nodejs.org (weitere 58 MB). Er braucht ein 64-Bit-System, IPv6 und 700 MB Platz auf der Speicherkarte. Das Programm läuft
+  als Dienst `holitherm-matter` unter einem eigenen Benutzer, nie als root, und startet mit dem Pi. Klappt das erste
+  Einrichten nicht, räumt der Pi alles wieder weg. Bringt HoLiTherm später eine neuere Version mit, bietet die Seite sie an;
+  startet die neue nicht, läuft die alte weiter.
+- **Anlernen:** *Einrichtung › Geräte* › **+ Gerät hinzufügen** › „Matter-Gerät“ und den Matter-Code eintragen
+  (`POST /api/matter/pair`): 11 Ziffern beim QR-Code – auf dem Gerät, in der Anleitung oder auf der Schachtel. Es gehen auch
+  die langen Codes mit 21 Ziffern und der Text im QR-Code („MT:…“).
+  - Ein Gerät mit **WLAN** zuerst mit der App des Herstellers ins Heim-WLAN bringen. Das WLAN-Passwort gibt HoLiTherm
+    nicht weiter.
+  - Ein neues Gerät mit **Thread** findet der Pi über sein Bluetooth. Er gibt ihm den Zugang zum Funknetz seines
+    Thread-Routers ([unten](#thread-stick-und-router)).
+  - Ist es schon in **Apple Home, Google Home oder Alexa**, schaltet man dort beim Gerät den Kopplungsmodus ein und nimmt
+    den Code, den diese App zeigt. Danach gehört es zu beiden.
+
+  Zum Schluss bekommt es wie jedes andere Gerät einen Namen und einen Raum, eine Steckdose auch, was an ihr hängt.
+- **Im Alltag** steht es zwischen den anderen Geräten: Lampen auf der Kachel ihres Raums mit „Licht an“, „heller“ und
+  „dunkler“, unter „Einstellen ›“ und bei „Licht bei Bewegung“, Steckdosen mit an und aus, Watt und „heute … kWh“. Auch eine
+  AeroFlow kann an einer Matter-Steckdose hängen. Drückt man einen [Schalter](#licht-schalter) des Raums, schaltet die App
+  die Matter-Lampen mit – nur, solange der Pi läuft; die Zigbee-Lampen schaltet der Schalter weiter selbst.
+- **Dieselbe Steckdose auf zwei Wegen:** Manche Steckdosen – zum Beispiel von Shelly – sprechen WLAN und Matter
+  gleichzeitig. Ist so eine schon als WLAN-Steckdose in der App, erkennt die App sie an ihrer Geräteadresse (MAC). Schalten
+  lässt sie sich dann auf beiden Wegen; ihr Strom zählt nur einmal, bei der WLAN-Steckdose.
+- **Keine Verbindung:** Antwortet ein Gerät nicht auf einen Befehl, steht es auf „keine Verbindung“, bis es sich wieder
+  meldet. Hat eines zehn Minuten nichts gesagt, fragt die App nach.
+- **Was das Matter-Programm darf:** Bedienen lässt es sich nur auf dem Pi, von der App (über einen Socket, den nur sie und
+  root öffnen dürfen). Im Heimnetz spricht es Matter – verschlüsselt, über einen Port, den es bei jedem Start neu wählt –
+  und sucht Geräte über mDNS (UDP 5353). Ins Internet geht es nicht: Die Zertifikate der Hersteller bringt es mit, neue
+  Firmware für Geräte lädt es nicht. Die Codes der Geräte und der Schlüssel des Funknetzes stehen nie in „Protokoll
+  speichern“.
+- **Anhalten und Entfernen:** beides unter *Verbindungen › Matter*. An ihren eigenen Tasten gehen die Geräte weiter. Auch
+  nach „Entfernen …“ bleiben die Schlüssel des Matter-Netzes und die angelernten Geräte in `/var/lib/holitherm-matter`
+  gespeichert: Neu eingerichtet sind sie wieder da. Ein einzelnes Gerät meldet **Entfernen …** unter *Geräte* oder in der
+  Liste „Matter-Geräte“ ab (`POST /api/matter/devices/<Nummer>/remove`); in anderen Apps bleibt es. War es dabei nicht zu
+  erreichen, muss man es vor dem nächsten Anlernen zurücksetzen. Meldungen: `journalctl -u holitherm-matter`.
+- **Geprüft** am 22.12.2026 in einem Linux wie auf dem Pi (Debian 13, 64-Bit-ARM) mit dem echten Matter-Programm, aber mit
+  nachgebauten Geräten und nachgebautem Bluetooth: Einrichten, Anlernen im Heimnetz und über Bluetooth, Schalten, Geräte
+  ohne Strom, Absturz und Neustart, Wechsel zwischen LAN und WLAN, Update von 0.5.19, Entfernen und neu Einrichten. Das
+  nachgebaute Thread-Gerät nahm den Zugang zum Funknetz an, sprach danach aber über das Heimnetz. **Noch nicht geprüft: ein
+  echtes Matter-Gerät, das Bluetooth des Pi und Matter über den Thread-Funk.** Auch nicht ausprobiert: ein Gerät, das schon
+  im Thread-Netz eines Apple TV oder HomePod funkt. Nach dem Standard sollte der Pi es über das Heimnetz erreichen.
+
+### Thread: Stick und Router
+
+Matter-Geräte mit Thread funken nicht im WLAN, sondern in einem eigenen Funknetz. Der Pi spannt es mit einem zweiten Stick
+auf; für Matter-Geräte im WLAN oder LAN braucht man beides nicht.
+
+- **Thread-Stick** (ab 0.5.8): Steckt neben dem Zigbee-Stick ein zweiter SONOFF Dongle Plus MG24, erscheint unter
+  *Verbindungen › Matter* (bis 0.5.19 unter „Zigbee-Funk“) der Abschnitt „Thread-Stick“ – erst, wenn Zigbee2MQTT mit
+  seinem Stick eingerichtet ist, damit der erste Stick immer der Zigbee-Stick wird. **Als Thread-Stick einrichten …**
+  (mit PIN, `POST /api/zigbee/thread`) lädt aus derselben Liste wie beim Zigbee-Stick, der von SONOFF, die neueste
+  stabile Thread-Firmware für den Stick („OpenThread RCP“ mit 115200 Baud; am 18.12.2026 ist das 2.4.4), prüft sie
+  (Größe und SHA-256) und spielt sie auf dem gleichen Weg auf wie die Zigbee-Firmware: Der Stick kommt von SONOFF mit
+  EmberZNet, das ihn in seinen Flash-Modus schickt. Danach fragt der Pi die neue Firmware in ihrer eigenen Sprache
+  (Spinel, wie OpenThread sie beschreibt) nach ihrer Version und merkt sich den Stick als Thread-Stick
+  (`/var/lib/holitherm-thread/stick.json`). Den Zigbee-Stick fasst das nie an – Zigbee2MQTT läuft in der Zeit weiter –,
+  und „Zigbee einrichten“ nimmt den Thread-Stick nicht. **Mit dem echten Stick ausprobiert** am 22.12.2026 (mit 0.5.18):
+  Der Pi brachte einen zweiten SONOFF Dongle Plus MG24 in 24 Sekunden von der Zigbee-Firmware 7.4.5 auf die
+  Thread-Firmware 2.4.4. Eine neuere Thread-Firmware kann der Pi später nur aufspielen, wenn die Firmware auf dem Stick
+  ihren Flash-Modus selbst öffnet; ob SONOFFs 2.4.4 das kann, ist noch nicht ausprobiert. Berichte auf GitHub sagen, sie
+  stürze mehrmals am Tag ab oder bleibe hängen – deshalb zählt HoLiTherm die Aussetzer (siehe Thread-Router).
+- **Thread-Router** (ab 0.5.19): Er spannt über den Thread-Stick das Funknetz auf, in dem Matter-Geräte mit Thread
+  funken, und verbindet es mit dem Heimnetz. Am besten läuft er ein paar Tage, bevor man solche Geräte kauft: An den
+  Aussetzern sieht man, ob der Stick zuverlässig funkt.
+  - **Einrichten:** *Verbindungen › Matter › Thread-Router*, **Thread-Router einrichten …** (mit PIN,
+    `POST /api/zigbee/router`). Das dauert etwa eine halbe Minute und lädt nichts aus dem Internet: Das Programm
+    (OpenThread Border Router 2026.11.0) bringt HoLiTherm mit, `install.py` prüft seine Prüfsumme. Es läuft als Dienst
+    `holitherm-thread-router` unter dem eigenen Benutzer `holitherm-thread`, nie als root, und startet mit dem Pi. Klappt
+    das erste Einrichten nicht, räumt der Pi alles wieder weg und zeigt die Meldungen des Routers.
+  - **Funknetz:** Den Schlüssel würfelt der Router; der Name ist „HoLiTherm-“ mit vier Zeichen. Als Funkkanal nimmt er
+    von 15, 20 und 25 den, auf dem der Stick am wenigsten hört – nie den von Zigbee. Root behält eine Kopie des Netzes
+    (`/var/lib/holitherm-thread/network.json`, nur für root lesbar): Nach dem Entfernen oder mit einem anderen Stick
+    kommt dasselbe Netz wieder, und Geräte darin müssten nicht neu angelernt werden. Der Schlüssel steht nie im Status,
+    auf der Seite oder in „Protokoll speichern“.
+  - **Was sich im Heimnetz ändert:** Der Pi reicht IPv6 zwischen dem Heimnetz und dem Funknetz weiter und sagt den
+    Geräten im Heimnetz, dass der Weg ins Funknetz über ihn führt. Einen Weg ins Internet bietet er nicht an. Eigene
+    Adressen vergibt er nur, wenn es im Heimnetz sonst keine IPv6-Adressen gibt. **Anhalten** und **Entfernen** machen
+    das rückgängig. Hat der Pi LAN und WLAN, nimmt der Router die Verbindung, die steht, zuerst das Kabel; fällt sie aus,
+    startet er mit der anderen neu.
+  - **Aussetzer:** Die App fragt den Router alle 5 Sekunden, ob sein Funknetz steht. Fehlt es zweimal hintereinander, zählt
+    das als Aussetzer; die Seite nennt die Zahl und von den letzten zehn Uhrzeit, Dauer und Grund. Nicht gezählt wird,
+    solange der Router angehalten ist oder gerade an ihm gearbeitet wird. „Stick-Fehler“ zählt der Router selbst, seit dem
+    letzten Start des Pi: So oft hat der Stick nicht geantwortet oder ist von selbst neu gestartet. Kurze
+    Störungen fängt der Router selbst ab, ohne dass das Netz ausfällt. Ist der Stick abgezogen, wartet der Router auf ihn.
+  - **Woraus das Programm gebaut ist:** `thread/bauen.sh` baut es aus dem veröffentlichten Quelltext nach, mit denselben
+    Paketen Byte für Byte gleich. Die Lizenzen seiner Teile stehen in `thread/LIZENZEN.txt`. Es läuft nur auf 64-Bit-ARM
+    (Raspberry Pi mit 64-Bit-System). Meldungen: `journalctl -u holitherm-thread-router`.
+  - **Geprüft** in einem Linux wie auf dem Pi (Debian 13, 64-Bit-ARM) mit dem echten Router, aber mit nachgebautem Stick
+    und dem simulierten Funk von OpenThread: Einrichten, Abstürze und Hänger des Sticks, Abziehen, Neustart, Entfernen, und
+    dass ein Rechner im Heimnetz ein Gerät im Funknetz findet und erreicht. **Mit dem echten Stick** läuft er auf einem
+    Pi 4 seit dem 22.12.2026 (eingerichtet in 14 Sekunden, Funkkanal 20). Ein Matter-Gerät hing noch nicht daran, und wie
+    zuverlässig der Stick auf Dauer funkt, muss sich erst zeigen.
 
 ## Strom der Steckdosen in Viertelstunden
 
@@ -1157,7 +1223,7 @@ meldet nur Änderungen).
 
 Ab 0.4.21, Einstellungen je Lampe ab 0.4.22. Zigbee-Lampen – Philips Hue, IKEA, Innr und andere – hängen direkt am
 Zigbee-Stick des Pi, ohne Hue-Bridge und ohne Cloud. Die Lampen brauchen immer Strom: Der Lichtschalter an der Wand
-bleibt an, geschaltet wird in der App.
+bleibt an, geschaltet wird in der App. Lampen mit Matter gehen ab 0.5.20 auch, siehe [Matter-Geräte](#matter-geräte).
 
 - **Welche:** gebaut für IKEA FLOALT und JETSTRÖM, Innr und Philips Hue. Andere gehen auch, wenn Zigbee2MQTT sie als
   Licht mit an/aus kennt; ein Gerät mit mehreren Lichtern, die es einzeln schaltet, nicht.
@@ -1564,7 +1630,13 @@ Prüfsumme verglichen, aber nicht gestartet; den Router spielt `tests/fake_route
 einem Test-Linux gab. Geprüft werden Einrichten, Starten, Anhalten und Entfernen, der ruhigste Funkkanal, ein anderer
 Stick mit dem Netz von früher, ein erstes Einrichten, das misslingt, ein Pi ohne 64-Bit-System, IPv6 oder Netzwerk, ein
 Update, dass Schlüssel und Netz nirgends auftauchen, und was als Aussetzer zählt – auch nach einem Neustart der App. Ob
-Stick und Funk zuverlässig sind, prüfen die Tests nicht.
+Stick und Funk zuverlässig sind, prüfen die Tests nicht. Matter (ab 0.5.20): `tests/fake_matter.py` spielt das
+Matter-Programm mit den Antworten, die das echte in einem Test-Linux gab. `tests/test_websocket.py` prüft die Verbindung
+dorthin, auch mit zerteilten und unsinnigen Nachrichten; `tests/test_matter.py`, was die App aus den Angaben eines Geräts
+macht, jeden Befehl mit seiner Bestätigung, Geräte ohne Strom, das Anlernen mit allen Gründen, aus denen es misslingt, und
+das Entfernen; `tests/test_matter_app.py` Steckdosen und Lampen in der App neben denen mit Zigbee und WLAN, mit Schaltern
+und „Licht bei Bewegung“; `tests/test_matter_setup.py` das Einrichten, Aktualisieren und Entfernen auf einem nachgebauten Pi
+ohne Download. Ein echtes Matter-Gerät, Bluetooth und Funk prüfen die Tests nicht.
 „Gleichmäßig“ (ab 0.5.7) prüft `tests/test_valve.py`: die
 Regeln mit erfundenen Temperaturen, dazu ein gerechneter Raum (Heizkörper, Wände, Nacht und Morgen), in dem die
 Öffnung gleichmäßig bleibt statt zwischen 5 und 60 % zu springen, auch mit einem zu starken Heizkörper; in der App
@@ -1596,8 +1668,7 @@ er Befehle verliert, prüfen die Tests nicht.
 - Strom, Teil 3: ein Wächter für Kühlschrank und Gefriergerät; später die Spülmaschine (Durchgänge wie bei
   Waschmaschine und Trockner) und der Stromzähler des Hauses.
 - Heizungen zusätzlich in Apple Home einbinden.
-- Matter mit Thread, nach dem Thread-Stick (0.5.8) und dem Thread-Router (0.5.19): das Matter-Programm
-  (matterjs-server) und Matter-Thermostate als Heizungen.
+- Matter, Teil 2: Thermostate als Heizungen, Raumfühler, Schalter und Bewegungsmelder (ab 0.5.20 Steckdosen und Lampen).
 
 ## Lizenz
 
@@ -1613,3 +1684,7 @@ unter der SIL Open Font License 1.1 (siehe [web/fonts/OFL.txt](web/fonts/OFL.txt
 
 Das Programm des Thread-Routers in `thread/` ist der OpenThread Border Router; für seine Teile gelten eigene, freie
 Lizenzen, und dort steht auch, wo der Quelltext liegt (siehe [thread/LIZENZEN.txt](thread/LIZENZEN.txt)).
+
+Das Matter-Programm (matter-server und matter.js, Apache License 2.0) gehört nicht zu HoLiTherm: Der Pi lädt es mit seinen
+Bausteinen erst beim Einrichten von npmjs.org. In `matter/` steht nur, welche Bausteine das sind, mit ihren Prüfsummen und
+Lizenzen.

@@ -695,6 +695,34 @@ class DropOutTest(unittest.TestCase):
             self.assertEqual(self.router._ask(), (None, "silent"))
 
 
+class AccessTest(unittest.TestCase):
+    """The access to the network, for the Matter program on the same Pi (0.5.20)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(dir="/tmp"))
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.fake = FakeRouter(self.tmp, attach=0)
+        self.addCleanup(self.fake.stop)
+        self.router = ThreadRouter(self.tmp)
+        self.router.answer = 0.2
+
+    def test_there_is_one(self):
+        self.fake.dataset = make_dataset()
+        self.fake.start()
+        self.assertEqual(self.router.dataset(), self.fake.dataset)
+        self.assertEqual(logs.redact(f"dataset {self.fake.dataset} set"), "dataset ••• set")   # it is a secret from now on
+
+    def test_there_is_none(self):
+        self.assertIsNone(ThreadRouter(None).dataset())
+        self.assertIsNone(self.router.dataset())   # the router does not run
+        self.fake.start()
+        self.assertIsNone(self.router.dataset())   # it has no network yet
+        self.fake.dataset = "nothing of the kind"
+        self.assertIsNone(self.router.dataset())
+        self.fake.dataset, self.fake.hangs = make_dataset(), True
+        self.assertIsNone(self.router.dataset())
+
+
 class SecretTest(unittest.TestCase):
     def test_the_password_key_of_a_thread_network(self):
         text = '{"networkKey": "00112233445566778899aabbccddeeff", "pskc": "ffeeddccbbaa99887766554433221100", "channel": 15}'

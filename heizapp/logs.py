@@ -46,6 +46,7 @@ PATTERNS = (
     (re.compile(r"(?i)\b(Basic|Bearer)\s+[A-Za-z0-9+/=._~-]{8,}"), rf"\1 {HIDDEN}"),       # Authorization header
     (re.compile(r"(https://[A-Za-z0-9.-]+(?::\d{1,5})?/a/)[A-Za-z0-9]+"), rf"\1{HIDDEN}"),  # Tailscale's login link
     (re.compile(r"\btskey-[A-Za-z0-9_-]+"), f"tskey-{HIDDEN}"),                            # Tailscale auth key
+    (re.compile(r"\bMT:[A-Z0-9.-]{12,}"), f"MT:{HIDDEN}"),                                 # QR code of a Matter device
     (re.compile(r"data:image/png;base64,[A-Za-z0-9+/=]{16,}"), f"data:image/png;base64,{HIDDEN}"),  # login QR code
 )
 

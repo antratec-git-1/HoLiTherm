@@ -1,0 +1,9 @@
+{
+  "name": "holitherm-matter",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Das Matter-Programm für HoLiTherm: install.py lädt damit genau diese Bausteine von npmjs.org (npm ci).",
+  "dependencies": {
+    "matter-server": "1.6.2"
+  }
+}

@@ -30,13 +30,14 @@ MAX_BODY = 256 * 1024
 PUBLIC, SETUP = True, False   # PUBLIC: usable from the simple view without PIN
 # When someone switches the light is none of the protocol's business: these requests go to the detailed log only
 # (failures are logged as always)
-QUIET = re.compile(r"/api/(rooms/[\w\-]+/light(/dim)?|lights/0x[0-9a-f]{16}/(switch|set))")
+QUIET = re.compile(r"/api/(rooms/[\w\-]+/light(/dim)?|lights/(0x[0-9a-f]{16}|matter-\d+-\d+)/(switch|set))")
 
 
 def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support):
     h = r"([\w:.\-]+)"  # heater id (serial number or host:<ip>)
     i = r"([\w\-]+)"    # room / plan id
     x = r"(0x[0-9a-f]{16})"   # a Zigbee device: its IEEE address
+    lamp = r"(0x[0-9a-f]{16}|matter-\d{1,18}-\d{1,5})"   # a lamp: in the Zigbee network or in the Matter program
     return [
         # simple view (residents) – never needs the PIN
         ("GET", r"/api/state", lambda m, b, r: r.state(), PUBLIC),
@@ -50,8 +51,8 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support):
         ("POST", rf"/api/notices/{i}/ok", lambda m, b, r: s.notice_ok(m[1]), PUBLIC),   # „Die Waschmaschine ist fertig“
         ("POST", rf"/api/rooms/{i}/light", lambda m, b, r: s.switch_room_light(m[1], b), PUBLIC),   # „Licht an“ / „aus“
         ("POST", rf"/api/rooms/{i}/light/dim", lambda m, b, r: s.dim_room_light(m[1], b), PUBLIC),  # „heller“ / „dunkler“
-        ("POST", rf"/api/lights/{x}/switch", lambda m, b, r: s.switch_light(m[1], b), PUBLIC),     # one lamp
-        ("POST", rf"/api/lights/{x}/set", lambda m, b, r: s.set_light(m[1], b), PUBLIC),   # „Einstellen“: brightness, colour
+        ("POST", rf"/api/lights/{lamp}/switch", lambda m, b, r: s.switch_light(m[1], b), PUBLIC),     # one lamp
+        ("POST", rf"/api/lights/{lamp}/set", lambda m, b, r: s.set_light(m[1], b), PUBLIC),   # „Einstellen“: brightness, colour
         ("GET", rf"/api/rooms/{i}/history/(\d{{4}}-\d{{2}}-\d{{2}})",   # Verlauf of one day
          lambda m, b, r: s.history_view("room", m[1], m[2]), PUBLIC),
         ("GET", rf"/api/heaters/{h}/history/(\d{{4}}-\d{{2}}-\d{{2}})",
@@ -97,10 +98,10 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support):
         ("PUT", rf"/api/plugs/{i}/name", lambda m, b, r: s.rename_plug(m[1], b), SETUP),
         ("PUT", rf"/api/plugs/{i}/appliance", lambda m, b, r: s.set_plug_appliance(m[1], b), SETUP),   # „Angeschlossen“
         ("POST", rf"/api/plugs/{i}/switch", lambda m, b, r: s.switch_plug(m[1], b), SETUP),   # on and off, to test
-        ("PUT", rf"/api/lights/{x}/name", lambda m, b, r: s.rename_light(m[1], b), SETUP),   # Geräte › Licht
-        ("PUT", rf"/api/lights/{x}/room", lambda m, b, r: s.set_light_room(m[1], b), SETUP),
-        ("PUT", rf"/api/lights/{x}/color", lambda m, b, r: s.set_light_color(m[1], b), SETUP),   # „Beim Einschalten“
-        ("PUT", rf"/api/lights/{x}/level", lambda m, b, r: s.set_light_level(m[1], b), SETUP),
+        ("PUT", rf"/api/lights/{lamp}/name", lambda m, b, r: s.rename_light(m[1], b), SETUP),   # Geräte › Licht
+        ("PUT", rf"/api/lights/{lamp}/room", lambda m, b, r: s.set_light_room(m[1], b), SETUP),
+        ("PUT", rf"/api/lights/{lamp}/color", lambda m, b, r: s.set_light_color(m[1], b), SETUP),   # „Beim Einschalten“
+        ("PUT", rf"/api/lights/{lamp}/level", lambda m, b, r: s.set_light_level(m[1], b), SETUP),
         ("PUT", rf"/api/buttons/{x}/name", lambda m, b, r: s.rename_button(m[1], b), SETUP),   # Geräte › Schalter
         ("PUT", rf"/api/buttons/{x}/room", lambda m, b, r: s.set_button_room(m[1], b), SETUP),
         ("PUT", rf"/api/detectors/{x}/name", lambda m, b, r: s.rename_detector(m[1], b), SETUP),   # … › Bewegungsmelder
@@ -151,6 +152,13 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support):
         ("POST", r"/api/zigbee/devices/(0x[0-9a-f]{16})/remove",   # a thermostat leaves the app, a plug its heater
          lambda m, b, r: s.forget_thermostat(m[1], z.remove_device(m[1], b.get("force"))),
          SETUP),
+        # Matter (its view is part of GET /api/zigbee): the program on the Pi, pairing by the device's code, removing
+        ("POST", r"/api/matter/setup", lambda m, b, r: z.set_up_matter(), SETUP),
+        ("POST", r"/api/matter/service", lambda m, b, r: z.matter_service(b.get("on")), SETUP),
+        ("POST", r"/api/matter/remove", lambda m, b, r: z.remove_matter(), SETUP),
+        ("POST", r"/api/matter/pair", lambda m, b, r: z.pair_matter(b.get("code")), SETUP),
+        ("POST", r"/api/matter/devices/(\d{1,18})/remove",
+         lambda m, b, r: s.forget_matter(*z.remove_matter_device(m[1])), SETUP),
         ("PUT", r"/api/logs/settings", lambda m, b, r: p.change(b), SETUP),
         # Fernhilfe in the residents' view, without PIN: allowing works only in the home network, ending everywhere
         ("POST", r"/api/remote/help", lambda m, b, r: t.help(r.local_ip()), PUBLIC),
@@ -227,6 +235,7 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
                              "repo": REPO_URL, "commit": updater.installed["commit"],
                              "installed": updater.installed["installed"], "updates": updater.supported,
                              "wifi": wifi.supported, "remote": remote.supported, "zigbee": zigbee.supported,
+                             "matter": zigbee.supported and zigbee.matter.folder is not None,
                              "device": remote.device}
             result["update"] = updater.status()   # also shown to residents: "the app restarts in a moment"
             result["remote"] = remote.summary(self.local_ip())   # residents see when remote maintenance is on

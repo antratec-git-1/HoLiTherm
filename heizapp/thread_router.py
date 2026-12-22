@@ -1,4 +1,4 @@
-"""Der Thread-Router (Einrichtung › Verbindungen › Zigbee-Funk › Thread-Stick): steht sein Funknetz, und wie oft fällt es aus?
+"""Der Thread-Router (Einrichtung › Verbindungen › Matter › Thread-Router): steht sein Funknetz, und wie oft fällt es aus?
 
 Der Thread-Router ist ein eigenes Programm auf dem Pi (OpenThread Border Router). Über den Thread-Stick spannt er das
 Funknetz für Matter-Geräte mit Thread auf und verbindet es mit dem Heimnetz. Einrichten, starten, anhalten und entfernen
@@ -18,12 +18,15 @@ import http.client
 import json
 import logging
 import os
+import re
 import secrets
 import socket
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
+
+from . import logs
 
 log = logging.getLogger(__name__)
 SOCKET = "rest.sock"
@@ -34,6 +37,7 @@ LOOK, CLOSER = 5.0, 2.0    # seconds between two looks – and while the network
 ANSWER = 4.0               # seconds the router has to answer
 KEEP, SHOWN = 100, 10      # drop-outs that are kept, and shown at the page, one by one – all are counted
 MAX_ANSWER = 1 << 16
+DATASET = re.compile(r"(?:[0-9A-Fa-f]{2}){20,254}")   # the access to the network, as Thread writes it
 
 
 def _now() -> str:
@@ -108,6 +112,25 @@ class ThreadRouter:
         return (f"Zustand {view['state'] or 'keine Antwort'} · {view['count']} Aussetzer seit {view['since']}"
                 + (f" (zuletzt {last['at']}, {'Dauer unbekannt' if last['seconds'] is None else str(last['seconds']) + ' s'}, "
                    f"{WORDS[last['kind']]})" if last else ""))
+
+    def dataset(self) -> str | None:
+        """The access to the router's radio network, for the Matter program on this Pi (heizapp.matter_net): with it a new
+        Thread device finds the network. It holds the network's key: never shown, never logged. None: there is none."""
+        if not self.folder:
+            return None
+        link = _Link(str(self.folder / SOCKET), self.answer)
+        try:
+            link.request("GET", "/node/dataset/active", headers={"Accept": "text/plain"})
+            answer = link.getresponse()
+            text = answer.read(MAX_ANSWER).decode("ascii", "replace").strip() if answer.status == 200 else ""
+        except (OSError, http.client.HTTPException):
+            return None
+        finally:
+            link.close()
+        if not DATASET.fullmatch(text):
+            return None
+        logs.keep_secret(text)
+        return text
 
     # ------------------------------------------------------------------ looking
     def _run(self) -> None:
