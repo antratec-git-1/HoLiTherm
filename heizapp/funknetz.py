@@ -15,6 +15,11 @@ Was die Karte nicht sagt, behauptet die App auch nicht:
 - Steckdosen und Lampen suchen sich ihren Weg zum Pi selbst und wechseln ihn. Ob eine den Pi gut hört, steht in der
   Karte; über welche andere sie sonst geht, ist aus den Nachbarn geschätzt.
 
+Die Seite zeigt jede Verbindung als Zahl von 0 (kein Empfang: die Station hat nicht geantwortet) bis 10 (sehr gut), ab
+0.5.18 – score(). Ab 4 reicht der Funk: Die Hilfe von Zigbee2MQTT nennt eine LQI ab 40 brauchbar, und SONOFF hat mit dem
+Funkchip dieses Sticks (EFR32MG24, der niedrigere Werte meldet als sein Vorgänger) gemessen, dass Befehle auch bei Werten
+um 40 ohne merkliche Verzögerung ankommen (Mai 2026).
+
 Hier steht nur die Auswertung, ohne Verbindung und ohne Uhr: read() nimmt aus der Karte, was die App braucht, view()
 macht daraus die Liste für die Seite und die Tipps, summary() die Zeile für das Protokoll.
 """
@@ -27,6 +32,8 @@ MAX_NODES, MAX_LINKS = 300, 6000   # more than any network has: the map comes fr
 CHILD = 1                  # relationship: the neighbour hangs on the asked station (a battery device)
 PI = "pi"                  # the stick among the stations
 GOOD, FAIR = 100, 40       # lqi from which the radio is „gut“, „mittel“ – below: „schwach“ (as on the page: zigbeeSignal)
+# the lowest lqi for each number from 1 to 10: 1 … 3 schwach, 4 … 6 mittel, 7 … 10 gut
+SCALE = (1, 14, 27, FAIR, 60, 80, GOOD, 133, 167, 200)
 KINDS = {"thermostat": "Thermostat", "plug": "Steckdose", "light": "Lampe", "button": "Schalter", "detector": "Melder",
          "climate": "Fühler"}   # what the app calls a device without a name: this and the end of its address
 
@@ -37,6 +44,12 @@ def default_name(ieee: str, kind: str | None) -> str:
 
 def strength(lqi: int | None) -> str | None:
     return None if lqi is None else "gut" if lqi >= GOOD else "mittel" if lqi >= FAIR else "schwach"
+
+
+def score(lqi: int | None) -> int | None:
+    """The same as a number for the page: 1 … 10. What was heard at all is never 0, not even with an lqi of 0 – 0 is a
+    station that did not answer."""
+    return None if lqi is None else max(1, sum(lqi >= least for least in SCALE))
 
 
 def _whole(value, low: int, high: int) -> int | None:
@@ -120,11 +133,11 @@ def view(found: dict, devices: dict[str, dict], moved: set[str] = frozenset()) -
     signal (the lqi of its last message at the stick)}; moved: those that connected anew since the check: their way is
     not known any more. Returns
     - stations: the Pi first, then the plugs and lamps that answered, those with devices first – {id („pi“ or its
-      address), name, kind, lqi, strength (to the Pi), over (the name of the station it reaches the Pi over, None:
-      directly), devices: [{id, name, kind, lqi, strength, also: [names of other stations that say so too]}]}
+      address), name, kind, lqi, strength, score (to the Pi), over (the name of the station it reaches the Pi over, None:
+      directly), devices: [{id, name, kind, lqi, strength, score, also: [names of other stations that say so too]}]}
     - silent: plugs and lamps that did not answer; unknown: battery devices no station knows; changed: devices that
-      connected anew since – each [{id, name, kind}]
-    - stick_silent: the stick itself did not answer; tips: what helps (tips())."""
+      connected anew since – each [{id, name, kind}], the silent ones with score 0
+    - stick_silent: the stick itself did not answer; worst: the weakest connection (worst()); tips: what helps (tips())."""
     stick, kinds, links = found["stick"], found["kinds"], found["links"]
     present = [ieee for ieee in devices if kinds.get(ieee) in ("Router", "EndDevice") and ieee not in moved]
 
@@ -148,18 +161,21 @@ def view(found: dict, devices: dict[str, dict], moved: set[str] = frozenset()) -
         lqi = said[first]
         if lqi is None and first == stick:   # nothing between them: how the stick heard its last message
             lqi = devices[ieee].get("signal")
-        hang[first].append({**brief(ieee), "lqi": over[first], "strength": strength(lqi) if len(over) == 1 else None,
+        if len(over) > 1:   # over which of them it talks is not certain, so neither is how well
+            lqi = None
+        hang[first].append({**brief(ieee), "lqi": over[first], "strength": strength(lqi), "score": score(lqi),
                             "also": ["Pi" if s == stick else devices[s]["name"] for s in over if s != first]})
-    stations = [{"id": PI, "name": "Pi", "kind": PI, "lqi": None, "strength": None, "over": None,
+    stations = [{"id": PI, "name": "Pi", "kind": PI, "lqi": None, "strength": None, "score": None, "over": None,
                  "devices": hang[stick]}]
     for ieee in sorted(answered, key=lambda s: not hang[s]):   # as paired, those with devices first
         over, lqi = ways[ieee]
-        stations.append({**brief(ieee), "lqi": lqi, "strength": strength(lqi),
+        stations.append({**brief(ieee), "lqi": lqi, "strength": strength(lqi), "score": score(lqi),
                          "over": devices[over]["name"] if over else None, "devices": hang[ieee]})
-    result = {"stations": stations, "silent": [brief(ieee) for ieee in routers if ieee in found["silent"]],
+    result = {"stations": stations,
+              "silent": [{**brief(ieee), "score": 0} for ieee in routers if ieee in found["silent"]],
               "unknown": unknown, "changed": [brief(ieee) for ieee in devices if ieee in moved],
               "stick_silent": stick in found["silent"]}
-    return {**result, "tips": tips(result)}
+    return {**result, "worst": worst(result), "tips": tips(result)}
 
 
 # ---------------------------------------------------------------------- words
@@ -180,6 +196,20 @@ def _to(station: dict) -> str:   # zur Steckdose „Flur“, zu „Steckdose 1A2
         return "zum Pi"
     words = _the(station, "zur")
     return words if words.startswith("zur ") else f"zu {words}"
+
+
+def worst(result: dict) -> dict | None:
+    """The result of the check in one number: the weakest connection in the network – {score, text: „Bad“ zur Steckdose
+    „Flur“}. Of equal ones that of a plug or a lamp straight to the Pi: what goes over it is as weak because of it. What
+    did not answer has no power – that says nothing about the radio. None: no strength is known."""
+    known = []   # (score, 0: this is the weak spot – 1: rather the station it goes over, words)
+    for s in result["stations"]:
+        way = f" (vermutlich über „{s['over']}“)" if s["over"] else ""
+        known.append((s["score"], 1 if s["over"] else 0, f"„{s['name']}“ zum Pi{way}"))
+    for s in result["stations"]:
+        known += [(d["score"], 0, f"„{d['name']}“ {_to(s)}") for d in s["devices"]]
+    found = min((k for k in known if k[0] is not None), key=lambda k: k[:2], default=None)
+    return {"score": found[0], "text": found[2]} if found else None
 
 
 def tips(result: dict) -> list[dict]:

@@ -892,12 +892,19 @@ Thermostat an einer Lampe, die jemand an der Wand ausschaltet, hat es so lange k
   jede Steckdose und Lampe nacheinander, welche Geräte sie hören. Das dauert bis zu zwei Minuten, mit einer Lampe ohne
   Strom auch länger, und so lange reagieren die Zigbee-Geräte träge oder gar nicht. Darum prüft die App nur auf den Knopf,
   nie von selbst – und nicht, während Geräte gesucht werden oder eine Firmware eingespielt wird. Die Seite darf dabei zu.
-- **Was dann da steht:** zuerst, was direkt am Pi hängt, dann jede Station mit den Geräten, die über sie funken, und wie
-  gut der Funk ist (gut, mittel oder schwach: ab 100, ab 40 und darunter, von höchstens 255). Bei jeder Station steht
-  auch ihr Funk zum Pi oder über welche andere sie vermutlich geht – Steckdosen und Lampen suchen sich ihren Weg selbst
-  und wechseln ihn. Wer nicht antwortet, steht unter „Keine Antwort“ (meist eine Lampe ohne Strom), ein Gerät, das keine
-  Station nennt, unter „Weg unbekannt“ und eins, das sich seither neu verbunden hat, unter „Seit der Prüfung neu
-  verbunden“. Manche Stationen sagen nicht, wie gut sie ein schlafendes Gerät hören; dann steht es auch nicht da.
+- **Was dann da steht:** zuerst, was direkt am Pi hängt, dann jede Station mit den Geräten, die über sie funken. Bei jeder
+  Station steht auch ihr Funk zum Pi oder über welche andere sie vermutlich geht – Steckdosen und Lampen suchen sich
+  ihren Weg selbst und wechseln ihn. Wer nicht antwortet, steht unter „Keine Antwort“ (meist eine Lampe ohne Strom), ein
+  Gerät, das keine Station nennt, unter „Weg unbekannt“ und eins, das sich seither neu verbunden hat, unter „Seit der
+  Prüfung neu verbunden“.
+- **Von 0 bis 10** (ab 0.5.18): Wie gut der Funk ist, steht als Zahl bei jedem Gerät und jeder Station – 0 heißt kein
+  Empfang (keine Antwort), 10 sehr gut. Ab 4 reicht er, darunter ist er schwach. Oben steht das **Ergebnis**: die Zahl der
+  schwächsten Verbindung im Netz und welche das ist. Die Zahl kommt aus dem Messwert der Funkchips (LQI, höchstens 255):
+  4 ab 40, 7 ab 100, 10 ab 200. Ab 40 nennt die Hilfe von Zigbee2MQTT eine Verbindung brauchbar; der SONOFF MG24 meldet
+  niedrigere Werte als sein Vorgänger, und nach SONOFFs Messung kommen Befehle auch damit ohne merkliche Verzögerung an.
+  Jeder Chip misst etwas anders, darum taugt die Zahl vor allem zum Vergleichen, etwa vor und nach dem Umstecken. Manche
+  Stationen sagen nicht, wie gut sie ein schlafendes Gerät hören; dann steht dort keine Zahl. In 0.5.17 stand statt der
+  Zahl „gut“, „mittel“ oder „schwach“, so wie weiter in den Listen unter *Geräte*.
 - **Tipps:** Ist der Funk schwach oder hängt ein Gerät mit Batterie an einer Lampe, sagt die Seite, was hilft – eine
   Steckdose näher an die Geräte oder an den Pi stecken oder ein Gerät über eine andere Station anlernen – mit dem Knopf
   **„…“ neu anlernen …** gleich dabei.
@@ -911,14 +918,18 @@ Thermostat an einer Lampe, die jemand an der Wand ausschaltet, hat es so lange k
   angelernten etwa 20 Sekunden später wieder ein – wie nach einem Firmware-Update, mit bis zu drei Versuchen. Das steht
   beim Thermostat unter *Geräte* und in seinem Verlauf. Einen Schalter koppelt die App beim nächsten Druck neu, und ein
   Raumfühler, der auf 0,2 °C gestellt war, wird es wieder.
-- **Nur simuliert geprüft:** mit erfundenen Netzkarten und nachgebauten Geräten (`tests/test_funknetz.py`) und in der
-  Demo. Offen ist, wie lange eine echte Prüfung dauert, was echte Steckdosen und Lampen über schlafende Geräte sagen und
-  ob sich die echten Geräte immer über die gewählte Station anmelden.
+- **Geprüft:** Auf dem echten Pi lief die erste Prüfung am 22.12.2026 mit 0.5.17 ohne Fehler, mit 11 Geräten in weniger
+  als zwei Minuten. Die SONOFF-Steckdose (S60ZBTPF) nannte für die Geräte, die über sie funken, echte Werte (109 bis 221),
+  und eine Lampe ohne Strom stand unter „Keine Antwort“. Nur simuliert geprüft – mit erfundenen Netzkarten und
+  nachgebauten Geräten (`tests/test_funknetz.py`) und in der Demo – sind die Tipps, **Anlernen über** und **Neu anlernen
+  …**. Offen ist, was echte Lampen über schlafende Geräte sagen und ob sich echte Geräte immer über die gewählte Station
+  anmelden.
 - **Schnittstelle** (mit PIN): `POST /api/zigbee/check` startet die Prüfung und antwortet sofort (409, wenn gerade etwas
   anderes läuft); `POST /api/zigbee/search` nimmt neben `on` auch `via`: `"pi"` oder die IEEE-Adresse einer Steckdose oder
   Lampe. In `GET /api/zigbee` steht unter `net.check`: `running`, `seconds`, `error`, `at` und `result` – mit `stations`
-  (je Station `id`, `name`, `kind`, `lqi`, `strength`, `over` und ihre `devices`), `silent`, `unknown`, `changed`,
-  `stick_silent` und `tips`; unter `net.search.via` die gewählte Station. Im [Protokoll](#protokoll-wenn-etwas-schiefgeht)
+  (je Station `id`, `name`, `kind`, `lqi`, `strength`, `score`, `over` und ihre `devices`), `silent`, `unknown`,
+  `changed`, `stick_silent`, `worst` (die schwächste Verbindung: `score` und `text`) und `tips`; unter `net.search.via`
+  die gewählte Station. Im [Protokoll](#protokoll-wenn-etwas-schiefgeht)
   steht jede Prüfung in einer Zeile mit den gemessenen Zahlen.
 
 ## Zigbee-Steckdosen mit Strommessung
@@ -1497,8 +1508,8 @@ deren Antworten der nachgebaute Stick bis zum Neustart verwirft – auch eine, d
 `tests/test_aftercare.py` (ein Thermostat, das nach dem Neustart schweigt, bis seine Taste gedrückt wird; dazu ein
 Raumfühler, ein Bewegungsmelder, ein zweiter Neustart, „OK“ und ein entferntes Gerät); ob echte Geräte sich so
 verhalten, prüfen die Tests nicht. „Funknetz prüfen“ und das gezielte Anlernen (ab 0.5.17) prüft
-`tests/test_funknetz.py`: mit erfundenen Netzkarten, was die Seite daraus liest und rät – ein Gerät, das zwei Stationen
-nennen, Werte, die nichts sagen, eine Karte, die keine ist –, und mit dem nachgebauten Zigbee2MQTT eine Lampe ohne Strom,
+`tests/test_funknetz.py`: mit erfundenen Netzkarten, was die Seite daraus liest und rät – die Zahl von 0 bis 10 und die
+schwächste Verbindung (ab 0.5.18), ein Gerät, das zwei Stationen nennen, Werte, die nichts sagen, eine Karte, die keine ist –, und mit dem nachgebauten Zigbee2MQTT eine Lampe ohne Strom,
 ein Neustart mitten in der Prüfung, die Suche nur über eine Station, eine Station, die nicht antwortet, und ein Schalter,
 ein Fühler und ein Thermostat, die es beim neuen Anlernen schon kennt: Was am Thermostat eingestellt war, kommt danach
 zurück, auch wenn es zum Anlernen ausgeschaltet wurde. Wie ein echtes Netz antwortet, prüfen die Tests nicht. Das Aufspielen der Stick-Firmware (ab 0.5.3) prüft `tests/test_stick.py` mit

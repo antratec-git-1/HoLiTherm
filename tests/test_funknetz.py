@@ -73,6 +73,37 @@ class MapTest(unittest.TestCase):
     def stations(self, result):
         return {s["id"]: s for s in result["stations"]}
 
+    def test_from_0_to_10(self):
+        """The number on the page: 1 … 3 schwach, 4 … 6 mittel, 7 … 10 gut – 0 only for a station that did not answer."""
+        lowest = {number: next(lqi for lqi in range(1, 256) if funknetz.score(lqi) == number) for number in range(1, 11)}
+        self.assertEqual(lowest, {1: 1, 2: 14, 3: 27, 4: 40, 5: 60, 6: 80, 7: 100, 8: 133, 9: 167, 10: 200})
+        self.assertEqual([funknetz.score(lqi) for lqi in range(1, 256)],
+                         sorted(funknetz.score(lqi) for lqi in range(1, 256)))
+        words = {number: funknetz.strength(lqi) for number, lqi in lowest.items()}
+        self.assertEqual({w: [n for n in words if words[n] == w] for w in ("schwach", "mittel", "gut")},
+                         {"schwach": [1, 2, 3], "mittel": [4, 5, 6], "gut": [7, 8, 9, 10]})
+        self.assertEqual((funknetz.score(255), funknetz.score(0), funknetz.score(None)), (10, 1, None))
+
+    def test_the_result_in_one_number(self):
+        def result(links, **more):
+            worst = look(links, **more)["worst"]
+            return worst and (worst["score"], worst["text"])
+        links = [(STICK, PLUG, 2, 64), (PLUG, STICK, 2, 88), (PLUG, TRV, 1, 221), (PLUG, FEELER, 1, 109), (STICK, EYE, 1, 190),
+                 (STICK, LAMP2, 2, 180)]   # like the first real check (22.12.2026), with a lamp without power
+        found = look(links, silent={LAMP})
+        self.assertEqual(result(links, silent={LAMP}), (5, "„Flur“ zum Pi"))
+        self.assertEqual([(s["name"], s["score"], [(d["name"], d["score"]) for d in s["devices"]]) for s in found["stations"]],
+                         [("Pi", None, [("Melder 0A01", 9)]), ("Flur", 5, [("Bad", 10), ("Fensterbank", 7)]),
+                          ("Keller", 9, [])])
+        self.assertEqual([(d["name"], d["score"]) for d in found["silent"]], [("Lampe Bad", 0)])   # no power: not „the weakest“
+        self.assertEqual(result([(STICK, PLUG, 2, 120), (PLUG, TRV, 1, 30)]), (3, "„Bad“ zur Steckdose „Flur“"))
+        self.assertEqual(result([(STICK, PLUG, 2, 50), (PLUG, TRV, 1, 45), (STICK, EYE, 1, 41)]), (4, "„Flur“ zum Pi"))   # all 4
+        self.assertEqual(result([(STICK, EYE, 1, 41), (STICK, PLUG, 2, 250)]), (4, "„Melder 0A01“ zum Pi"))
+        far = [(LAMP, STICK, 2, 90), (PLUG, LAMP, 2, 200), (LAMP2, LAMP, 2, 50)]
+        self.assertEqual(result(far), (4, "„Keller“ zum Pi (vermutlich über „Lampe Bad“)"))
+        self.assertEqual(result(far[:2]), (6, "„Lampe Bad“ zum Pi"))   # not the plug behind it, which is as weak on its way
+        self.assertIsNone(result([(PLUG, TRV, 1, 255), (LAMP, FEELER, 1, 0)]))   # nobody said how well
+
     def test_who_talks_over_which_station(self):
         result = look([(STICK, PLUG, 2, 120), (PLUG, STICK, 2, 96), (STICK, LAMP, 1, 210), (STICK, LAMP2, 3, 60),
                        (STICK, EYE, 1, 146), (PLUG, TRV, 1, 199), (LAMP, FEELER, 1, 66)])
@@ -99,8 +130,8 @@ class MapTest(unittest.TestCase):
         """It changed its station, and the old one has it in its list for a while: the app says both and advises nothing."""
         result = look([(LAMP, TRV, 1, 30), (PLUG, TRV, 1, 90), (STICK, TRV, 1, 255)])
         found = [d for s in result["stations"] for d in s["devices"]]
-        self.assertEqual([(d["name"], sorted(d["also"]), d["strength"]) for d in found],
-                         [("Bad", ["Lampe Bad", "Pi"], None)])   # nor how well
+        self.assertEqual([(d["name"], sorted(d["also"]), d["strength"], d["score"]) for d in found],
+                         [("Bad", ["Lampe Bad", "Pi"], None, None)])   # nor how well
         self.assertEqual(self.stations(result)[PLUG]["devices"], found)   # the one that hears it best
         self.assertEqual(result["tips"], [])
 

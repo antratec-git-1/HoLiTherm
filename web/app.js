@@ -6302,31 +6302,40 @@ function radioResultHTML(c) {
       climate: "Fühler" }[d.kind];
     return word && !d.name.toLowerCase().includes(word.toLowerCase()) ? word : "";
   };
-  const way = s => s.over ? `zum Pi vermutlich über „${s.over}“` : s.strength ? `Funk zum Pi ${s.strength}` : "Funk zum Pi unbekannt";
-  const device = d => `<li>${esc(d.name)}${kind(d) ? ` <span class="muted">${kind(d)}</span>` : ""}${
-    d.strength === "schwach" ? ' <span class="tag warn">Funk schwach</span>'
-    : d.strength ? ` <span class="muted">· Funk ${esc(d.strength)}</span>` : ""}${
-    d.also.length ? ` <span class="muted">· vielleicht auch über ${esc(d.also.map(x => x === "Pi" ? "den Pi" : `„${x}“`).join(", "))}</span>` : ""}</li>`;
-  const row = (dot, title, text, more = "", what = "") => `<li><span class="dot ${dot}"></span><span class="hname"><b>${
-    esc(title)}</b>${what ? ` <span class="muted">${what}</span>` : ""}${text ? `<span class="muted zigbee-facts">${esc(text)}</span>` : ""}${more}</span></li>`;
+  const line = (d, score, more = "") => `<li><span>${esc(d.name)}${kind(d) || more ? ` <span class="muted">${
+    esc([kind(d), more].filter(Boolean).join(" · "))}</span>` : ""}</span>${radioScore(score)}</li>`;
+  const over = s => s.over ? `zum Pi vermutlich über „${s.over}“` : "";
+  const way = s => `<li><span class="muted">${esc(over(s) || "zum Pi")}</span>${radioScore(s.score)}</li>`;
+  const device = d => line(d, d.score, d.also.length ? `vielleicht auch über ${d.also.map(x => x === "Pi" ? "den Pi" : `„${x}“`).join(", ")}` : "");
+  const row = (dot, title, text, lines = "", what = "") => `<li><span class="dot ${dot}"></span><span class="hname"><b>${
+    esc(title)}</b>${what ? ` <span class="muted">${what}</span>` : ""}${text ? `<span class="muted zigbee-facts">${esc(text)}</span>` : ""}${
+    lines ? `<ul class="radio-devices">${lines}</ul>` : ""}</span></li>`;
   const used = r.stations.filter(s => s.id === "pi" || s.devices.length), free = r.stations.filter(s => !used.includes(s));
   const all = r.stations.flatMap(s => s.devices);
   const again = t => t.again.map(id => all.find(d => d.id === id)).filter(d => d && d.kind);   // a device the app has a guide for
   const tips = r.tips.map(t => `<li>${esc(t.text)}${again(t).length ? `<div class="row">${again(t).map(d => `<button class="small"
       data-action="radio-again" data-ieee="${esc(d.id)}">„${esc(d.name)}“ neu anlernen …</button>`).join("")}</div>` : ""}</li>`);
-  const fine = !tips.length && !r.silent.length && !r.unknown.length && !r.changed.length;
+  const w = r.worst;
   return `<p class="muted">Geprüft am ${esc(fmtTime(c.at))}</p>
+    ${w ? `<p class="radio-worst"><b>Ergebnis: ${w.score} von 10</b> <span class="muted">Das ist die schwächste Verbindung: ${esc(w.text)}.</span></p>` : ""}
+    <p class="hint">0 = kein Empfang, 10 = sehr gutes Signal. Ab 4 reicht es, darunter ist der Funk schwach.</p>
     ${tips.length ? `<div class="wifi-note"><p><b>${tips.length === 1 ? "Tipp" : "Tipps"}</b></p><ul class="radio-tips">${tips.join("")}</ul></div>`
-      : fine ? '<div class="wifi-note ok"><p>✓ Alles ist gut verbunden.</p></div>' : ""}
+      : w ? '<div class="wifi-note ok"><p>✓ Kein schwacher Funk gefunden.</p></div>' : ""}
     <ul class="net-list zigbee-list">${used.map(s => row(s.strength === "schwach" ? "on" : "ok", s.id === "pi" ? "Direkt am Pi" : s.name,
-        s.id === "pi" ? s.devices.length ? "" : "kein Gerät mit Batterie" : way(s),
-        s.devices.length ? `<ul class="radio-devices">${s.devices.map(device).join("")}</ul>` : "", kind(s))).join("")}
-      ${free.length ? row("ok", "Ohne Gerät mit Batterie", free.map(s => `„${s.name}“ (${way(s)})`).join(", ")) : ""}
-      ${r.silent.length ? row("offline", "Keine Antwort", `${names(r.silent)} – ohne Strom?`) : ""}
-      ${r.unknown.length ? row("", "Weg unbekannt", `${names(r.unknown)} – ${r.silent.length || r.stick_silent
-        ? "vielleicht über eine Station, die nicht geantwortet hat" : "das Gerät einmal benutzen, dann noch einmal prüfen"}`) : ""}
+        s.id === "pi" && !s.devices.length ? "kein Gerät mit Batterie" : "",
+        (s.id === "pi" ? "" : way(s)) + s.devices.map(device).join(""), kind(s))).join("")}
+      ${free.length ? row("ok", "Ohne Gerät mit Batterie", "Funk zum Pi", free.map(s => line(s, s.score, over(s))).join("")) : ""}
+      ${r.silent.length ? row("offline", "Keine Antwort", "", r.silent.map(d => line(d, d.score, "ohne Strom?")).join("")) : ""}
+      ${r.unknown.length ? row("", "Weg unbekannt", r.silent.length || r.stick_silent
+        ? "vielleicht über eine Station, die nicht geantwortet hat" : "das Gerät einmal benutzen, dann noch einmal prüfen",
+        r.unknown.map(d => line(d, null)).join("")) : ""}
       ${r.changed.length ? row("on", "Seit der Prüfung neu verbunden", `${names(r.changed)} – noch einmal prüfen zeigt den neuen Weg`) : ""}</ul>
-    ${all.some(d => !d.strength && !d.also.length) ? '<p class="hint">Steht bei einem Gerät nicht, wie gut sein Funk ist, hat seine Station es nicht gesagt.</p>' : ""}`;
+    ${all.some(d => d.score == null && !d.also.length) ? '<p class="hint">Steht bei einem Gerät keine Zahl, hat seine Station sie nicht gesagt.</p>' : ""}`;
+}
+
+function radioScore(n) {   // how good the radio is, 0 … 10 (heizapp.funknetz.score) – null: not known
+  return `<span class="radio-score ${n == null ? "" : n >= 7 ? "good" : n >= 4 ? "fair" : "weak"}" title="${
+    n == null ? "nicht bekannt" : `Funk ${n} von 10`}">${n == null ? "–" : n}</span>`;
 }
 
 async function radioCheck() {
