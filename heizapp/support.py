@@ -42,6 +42,7 @@ from pathlib import Path
 
 from . import APP_NAME, __version__, logs, trv
 from .service import ActionError, Service
+from .zigbee import WHAT as JOBS
 
 log = logging.getLogger(__name__)
 REQUEST, STATUS, SYSLOG = "logs-request.json", "logs-status.json", "system-log.txt"
@@ -575,12 +576,16 @@ class Support:
                          f" · {network['devices']} Gerät(e) angelernt")
             elif p["complete"]:
                 text += " · Zigbee2MQTT noch nicht eingerichtet"
+            router = (p["thread"] or {}).get("router")
+            if router and router["present"]:
+                text += (f" · Thread-Router {'an' if router['enabled'] else 'aus'}, Netz „{router['name'] or '?'}“ auf Kanal "
+                         f"{router['channel'] or '?'}, {self.zigbee.router.summary()}")
         net = getattr(self.zigbee, "net", None)
         if net is not None and getattr(net, "folder", None) is not None:
             text += f" · Netz: {net.summary()}"
         job = view.get("job")
         if job:
-            text += (f" · zuletzt {'Installation' if job.get('action') == 'install' else 'Entfernen'}: "
+            text += (f" · zuletzt {JOBS.get(job.get('action'), job.get('action'))}: "
                      f"{STATE_WORDS.get(job.get('state'), job.get('state'))}" + (f" – {job['message']}" if job.get("message") else ""))
         if view.get("error"):
             text += f" · Fehler: {view['error']}"

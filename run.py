@@ -28,6 +28,7 @@ from heizapp.server import make_server  # noqa: E402
 from heizapp.service import Service  # noqa: E402
 from heizapp.store import ConfigError, DataStore  # noqa: E402
 from heizapp.support import Support  # noqa: E402
+from heizapp.thread_router import ThreadRouter  # noqa: E402
 from heizapp.update import Updater  # noqa: E402
 from heizapp.wifi import Wifi  # noqa: E402
 from heizapp.zigbee import Zigbee  # noqa: E402
@@ -51,6 +52,8 @@ def main() -> int:
                         help=argparse.SUPPRESS)  # set by install.py: enables Einrichtung › Fernwartung
     parser.add_argument("--zigbee-dir", default=os.environ.get("HEIZAPP_ZIGBEE_DIR") or None,
                         help=argparse.SUPPRESS)  # set by install.py: enables Einrichtung › Zigbee
+    parser.add_argument("--thread-dir", default=os.environ.get("HEIZAPP_THREAD_DIR") or None,
+                        help=argparse.SUPPRESS)  # set by install.py: the Thread router's sockets, once it is set up
     parser.add_argument("--syslog-dir", default=os.environ.get("HEIZAPP_SYSLOG_DIR") or None,
                         help=argparse.SUPPRESS)  # set by install.py: „Protokoll speichern“ adds the Pi's system logs
     parser.add_argument("--reset-pin", action="store_true",
@@ -86,7 +89,8 @@ def main() -> int:
         return 2
 
     updater, wifi = Updater(args.update_dir), Wifi(args.wifi_dir)
-    remote, zigbee = Remote(args.remote_dir), Zigbee(args.zigbee_dir)
+    router = ThreadRouter(args.thread_dir, Path(args.data).resolve().with_name("thread-router.json"))
+    remote, zigbee = Remote(args.remote_dir), Zigbee(args.zigbee_dir, router=router)
     service.attach_zigbee(zigbee.net)   # the thermostats paired in Zigbee2MQTT are heaters too
     support = Support(service, updater, wifi, remote, zigbee, args.syslog_dir, password=bool(password))
     describe(service, updater, wifi, remote, zigbee, support, password)

@@ -92,7 +92,8 @@ ZIGBEE_PATH = f"/etc/systemd/system/{NAME}-zigbee.path"      # watches for the a
 ZIGBEE_REQUEST = "zigbee-request.json"   # in DATA_DIR: placed by the app (Einrichtung › Zigbee) – an action, for
                                          # „setup“ also the radio channel and the stick
 ZIGBEE_STATUS = "zigbee-status.json"     # in DATA_DIR: progress, result and what is installed, for the app
-ZIGBEE_ACTIONS = ("status", "install", "remove", "setup", "start", "stop", "restart", "firmware", "thread")
+ZIGBEE_ACTIONS = ("status", "install", "remove", "setup", "start", "stop", "restart", "firmware", "thread", "router",
+                  "router-start", "router-stop", "router-remove")
 ZIGBEE_DIR = f"/opt/{NAME}-zigbee"       # Node.js, pnpm and Zigbee2MQTT – belongs to root
 ZIGBEE_DATA = f"/var/lib/{NAME}-zigbee"  # Zigbee2MQTT's own data (network key, paired devices) – kept on removal
 ZIGBEE_USER = f"{NAME}-zigbee"           # builds and runs Zigbee2MQTT, may use the USB stick (group dialout)
@@ -109,6 +110,17 @@ ZIGBEE_STEPS = ("check", "mosquitto", "node", "pnpm", "zigbee2mqtt", "dependenci
 THREAD_DIR = f"/var/lib/{NAME}-thread"   # root's own: which stick is the Thread stick (for Matter), and its firmware
 THREAD_STICK = "stick.json"              # in THREAD_DIR
 THREAD_STEPS = ("firmware-load", "firmware-enter", "firmware-write", "firmware-check")   # „Als Thread-Stick einrichten“
+ROUTER_SERVICE = f"{NAME}-thread-router"   # the Thread router on that stick – set up with „Thread-Router einrichten“
+ROUTER_SERVICE_UNIT = f"/etc/systemd/system/{ROUTER_SERVICE}.service"
+ROUTER_DIR = f"/opt/{NAME}-thread"       # its program – belongs to root
+ROUTER_DATA = f"/var/lib/{NAME}-thread-router"   # its own data (the Thread network with its key) – kept on removal
+ROUTER_USER = f"{NAME}-thread"           # runs it, may use the USB stick (group dialout)
+ROUTER_RUN = f"/run/{NAME}-thread"       # while it runs: its sockets – only it, the app and root reach them
+ROUTER_NETWORK = "network.json"          # in THREAD_DIR: the Thread network once more, with its key – only root reads it
+ROUTER_BEFORE = "forwarding.json"        # in THREAD_DIR: whether the Pi passed on IPv6 before the router came
+ROUTER_STEPS = ("router-check", "router-program", "router-start", "router-channel", "router-network", "router-wait")
+ROUTER_CHANNELS = (15, 20, 25)           # between and beside the WLAN channels 1, 6 and 11 – as for Zigbee
+ROUTER_UP = ("leader", "router", "child")   # what the router is while its radio network stands
 MOSQUITTO_CONF = f"/etc/mosquitto/conf.d/{NAME}.conf"
 MOSQUITTO_PASSWD = f"/etc/mosquitto/{NAME}.passwd"
 MQTT_PORT = 1883
@@ -122,9 +134,9 @@ LOGS_DAYS = 7                            # the journal of the last week …
 LOGS_MAX = 6 << 20                       # … in at most this many bytes
 # whose journal goes in, with at most this many of its newest lines
 LOGS_UNITS = ((NAME, 3000), (f"{NAME}-update", 600), (f"{NAME}-wifi", 400), (f"{NAME}-remote", 400),
-              (f"{NAME}-zigbee", 800), (f"{NAME}-logs", 100), (ZIGBEE_SERVICE, 1500), ("mosquitto", 300),
-              ("NetworkManager", 1000), ("wpa_supplicant", 300), ("tailscaled", 800), ("systemd-timesyncd", 100),
-              (f"{NAME}-umzug", 200), (f"{OLD_NAME}-update", 400))   # the move from FlowThermPi: where it ran
+              (f"{NAME}-zigbee", 800), (f"{NAME}-logs", 100), (ZIGBEE_SERVICE, 1500), (ROUTER_SERVICE, 1500),
+              ("mosquitto", 300), ("NetworkManager", 1000), ("wpa_supplicant", 300), ("tailscaled", 800),
+              ("systemd-timesyncd", 100), (f"{NAME}-umzug", 200), (f"{OLD_NAME}-update", 400))   # the move from FlowThermPi: where it ran
 LOGS_KERNEL = 1500
 # An installation from before 0.4.29 (move_old_installation): what moves where, the old services, and the transient
 # service that finishes the move once the update – which still runs in the old update service – is over
@@ -139,7 +151,7 @@ MOVE_UNIT = f"{NAME}-umzug"
 HIDDEN = "•••"
 # What a secret looks like – the same list as in heizapp/logs.py (this script cannot import the app), plus the lines of
 # NetworkManager, wpa_supplicant and nmcli that hold a WLAN password
-SECRET_KEYS = r"token|pop|psk|password|passwort|passwd|secret|auth_?key|auth_?url|login_?url|pin|network_?key"
+SECRET_KEYS = r"token|pop|pskc?|password|passwort|passwd|secret|auth_?key|auth_?url|login_?url|pin|network_?key"
 SECRET_PATTERNS = (
     # Zigbee's network key as a list of numbers – before key=value below, which would hide only its first number
     (re.compile(r"(?i)((?<![A-Za-z0-9])network_?key[\"']?\s*[:=]\s*)\[[^\]\n]{0,400}\]"), rf"\1[{HIDDEN}]"),
@@ -166,6 +178,9 @@ ZIGBEE_PARTS = {
                        "81e77920c8fd8eee2ecf0b58b28cdcb00a84d97f69bcf7c56b2f344710238664"},
     "zigbee2mqtt": {"version": "2.14.3", "commit": "3c841fdfd66c92239921ef84fde8f039c64e1662"},
 }
+# The Thread router's program comes with HoLiTherm: OpenThread Border Router – thread/bauen.sh shows how it was built
+ROUTER_PROGRAM = {"version": "2026.11.0", "arch": "arm64", "file": "thread/otbr-agent-arm64.xz", "size": 4008000,
+                  "sha256": "53de23db76b9c43ecbfc6a04d69fdff6682db0cce4d700270cbcfe8b53e81e2b"}
 NODE_ARCH = {"arm64": "arm64", "amd64": "x64"}   # Debian's name of the system -> the one in Node.js's file names
 NODE_URL = "https://nodejs.org/dist/v{version}/node-v{version}-linux-{arch}.tar.gz"
 PNPM_URL = "https://registry.npmjs.org/pnpm/-/pnpm-{version}.tgz"
@@ -221,6 +236,7 @@ Environment=HEIZAPP_UPDATE_DIR={data}
 Environment=HEIZAPP_WIFI_DIR={data}
 Environment=HEIZAPP_REMOTE_DIR={data}
 Environment=HEIZAPP_ZIGBEE_DIR={data}
+Environment=HEIZAPP_THREAD_DIR={thread}
 Environment=HEIZAPP_SYSLOG_DIR={data}
 EnvironmentFile=-/etc/default/{name}
 ExecStart={python} {app}/current/run.py
@@ -444,6 +460,54 @@ Restart=on-failure
 RestartSec=15
 TimeoutStopSec=30
 UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths={data}
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+# The Thread router (OpenThread Border Router): all its settings are here, the network – name, channel, key – is in its own
+# data. „$$“ is a „$“ for the shell. -d5: notices, warnings and errors – no line for a message on the air.
+ROUTER_UNIT_TEMPLATE = """\
+# Geschrieben von install.py (Einrichtung › Zigbee-Funk › Thread-Stick) – wird bei jedem Update neu geschrieben.
+# Thread-Router: spannt über den Thread-Stick das Funknetz für Matter-Geräte mit Thread auf und verbindet es mit dem
+# Heimnetz. Er läuft unter eigenem Benutzer; root erlaubt vorher nur das Weiterreichen von IPv6.
+[Unit]
+Description=HoLiTherm – Thread-Router (Matter)
+Wants=network-online.target
+After=network-online.target
+# the stick may drop out at any time: started again and again, without end
+StartLimitIntervalSec=0
+
+[Service]
+User={user}
+# the app's group: over the sockets in {run} it asks the router how it is
+Group={group}
+SupplementaryGroups=dialout
+RuntimeDirectory={run_name}
+RuntimeDirectoryMode=0750
+# a Pi that passes on IPv6 would no longer learn its own address from the home router – where the kernel does that: = 2
+ExecStartPre=+/bin/sh -c 'cd /proc/sys/net/ipv6/conf || exit 1; for i in {links}; do if [ "$$(cat $$i/accept_ra 2>/dev/null)" = 1 ]; then echo 2 > $$i/accept_ra; fi; done; echo 1 > all/forwarding'
+# waits while the stick is not plugged in
+ExecStart=/bin/sh -c 'until [ -e "$$0" ]; do sleep 2; done; exec "$$@"' {stick} {base}/otbr-agent -I wpan0 {backbones} --data-path={data} --rest-listen-address={run}/rest.sock -d5 -v -s "spinel+hdlc+uart://{stick}?uart-baudrate={baud}&uart-init-deassert"
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+SyslogIdentifier=otbr-agent
+LogRateLimitIntervalSec=1h
+LogRateLimitBurst=1000
+UMask=0007
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
@@ -1090,7 +1154,7 @@ def write_units(root: Path, port: int, user: str = NAME) -> None:
     Zigbee programs and „Protokoll speichern“. user: the app's user (app_user)."""
     values = {"name": NAME, "user": user, "app": APP_DIR, "data": DATA_DIR, "port": port, "request": UPDATE_REQUEST,
               "wifi_request": WIFI_REQUEST, "remote_request": REMOTE_REQUEST, "zigbee_request": ZIGBEE_REQUEST,
-              "logs_request": LOGS_REQUEST, "python": sys.executable or "/usr/bin/python3"}
+              "logs_request": LOGS_REQUEST, "thread": ROUTER_RUN, "python": sys.executable or "/usr/bin/python3"}
     for unit, template in ((UNIT, UNIT_TEMPLATE), (UPDATE_UNIT, UPDATE_UNIT_TEMPLATE), (UPDATE_PATH, UPDATE_PATH_TEMPLATE),
                            (WIFI_UNIT, WIFI_UNIT_TEMPLATE), (WIFI_PATH, WIFI_PATH_TEMPLATE),
                            (REMOTE_UNIT, REMOTE_UNIT_TEMPLATE), (REMOTE_PATH, REMOTE_PATH_TEMPLATE),
@@ -1451,7 +1515,8 @@ def install(args: argparse.Namespace, system: System) -> None:
                                "Mit „--port 8080“ einen anderen Port wählen.")
         previous = switch_current(app, release)
         write_units(root, port, app_user(system))
-        zigbee_changed = refresh_zigbee2mqtt_unit(root)   # Zigbee2MQTT's service, if it is set up
+        zigbee_changed = refresh_zigbee2mqtt_unit(root)   # Zigbee2MQTT's service, if it is set up …
+        router_changed = refresh_router(system, root, release)   # … and the Thread router, program and service
         system.run("systemctl", "daemon-reload")
         system.run("systemctl", "enable", NAME)
         system.run("systemctl", "enable", "--now", f"{NAME}-update.path")
@@ -1459,6 +1524,8 @@ def install(args: argparse.Namespace, system: System) -> None:
         system.run("systemctl", "enable", "--now", f"{NAME}-remote.path")
         system.run("systemctl", "enable", "--now", f"{NAME}-zigbee.path")
         system.run("systemctl", "enable", "--now", f"{NAME}-logs.path")
+        if router_changed:   # right before the app: it counts the drop-outs it sees while it runs – this is none
+            system.run("systemctl", "try-restart", "--no-block", ROUTER_SERVICE, check=False)
         system.run("systemctl", "restart", NAME)
         if moved.get("zigbee"):      # Zigbee2MQTT ran under its old name: now under the new one
             system.run("systemctl", "enable", "--now", ZIGBEE_SERVICE, check=False)
@@ -2045,13 +2112,13 @@ def fetch(url: str, missing: str, limit: int = 1 << 16, headers: dict | None = N
     raise InstallError(f"Download von {url} fehlgeschlagen ({error}). Hat der Pi Internet?")
 
 
-def write_system_file(path: Path, data: bytes) -> None:
-    """A file of the system (root's own folder, 0644), replaced in one step."""
+def write_system_file(path: Path, data: bytes, mode: int = 0o644) -> None:
+    """A file of the system (root's own folder; 0644, a program 0755), replaced in one step."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
     try:
         tmp.write_bytes(data)
-        os.chmod(tmp, 0o644)
+        os.chmod(tmp, mode)
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
@@ -2334,15 +2401,21 @@ def zigbee_state(system: System, root: Path, folder: int | None = None) -> dict:
             "mosquitto": {"version": package_version(system, "mosquitto"),
                           "active": system.ok("systemctl", "is-active", "--quiet", "mosquitto")},
             "service": zigbee2mqtt_state(system, root, folder), "network": zigbee_network(root),
-            "ports": serial_ports(root), "stick_firmware": stick_firmware_view(root), "thread": thread_view(root)}
+            "ports": serial_ports(root), "stick_firmware": stick_firmware_view(root),
+            "thread": thread_view(system, root, folder)}
 
 
 def zigbee2mqtt_state(system: System, root: Path, folder: int | None) -> dict:
-    """Zigbee2MQTT's service as systemd sees it – and while it does not run although it should, its last messages."""
-    present = (root / ZIGBEE_SERVICE_UNIT.lstrip("/")).exists()
+    return service_state(system, root, folder, ZIGBEE_SERVICE, ZIGBEE_SERVICE_UNIT)
+
+
+def service_state(system: System, root: Path, folder: int | None, service: str, unit: str) -> dict:
+    """A service (Zigbee2MQTT, the Thread router) as systemd sees it – and while it does not run although it should, its
+    last messages."""
+    present = (root / unit.lstrip("/")).exists()
     props: dict[str, str] = {}
     if present:
-        for line in system.run("systemctl", "show", ZIGBEE_SERVICE, "-p", "ActiveState", "-p", "SubState", "-p",
+        for line in system.run("systemctl", "show", service, "-p", "ActiveState", "-p", "SubState", "-p",
                                "UnitFileState", "-p", "NRestarts", check=False).splitlines():
             key, _, value = line.partition("=")
             props[key.strip()] = value.strip()
@@ -2352,11 +2425,15 @@ def zigbee2mqtt_state(system: System, root: Path, folder: int | None) -> dict:
              "failed": props.get("ActiveState") == "failed" or props.get("SubState") == "auto-restart",
              "restarts": int(restarts) if restarts.isdigit() else 0, "log": None}
     if present and (state["failed"] or (state["enabled"] and not state["active"])):
-        text = system.run("journalctl", "-u", ZIGBEE_SERVICE, "-n", "40", "--no-pager", "-o", "cat", check=False)
-        known = known_secrets(root, folder) if folder is not None else set()
-        text = scrub(re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text), known).strip()
-        state["log"] = text[-4000:] or None
+        state["log"] = service_log(system, root, folder, service) or None
     return state
+
+
+def service_log(system: System, root: Path, folder: int | None, service: str) -> str:
+    """The service's last messages, without colours and without the secrets root knows."""
+    text = system.run("journalctl", "-u", service, "-n", "40", "--no-pager", "-o", "cat", check=False)
+    known = known_secrets(root, folder) if folder is not None else router_secrets(root)
+    return scrub(re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text), known).strip()[-4000:]
 
 
 def zigbee_data(root: Path, system: System | None = None) -> int | None:
@@ -3148,11 +3225,12 @@ def thread_kept(root: Path) -> dict | None:
             else None}
 
 
-def thread_view(root: Path) -> dict | None:
+def thread_view(system: System, root: Path, folder: int | None) -> dict | None:
     """For the app: the Thread stick (for Matter) and the sticks that could become it – those plugged in whose maker's
     list HoLiTherm knows, but not Zigbee2MQTT's. Offered only once Zigbee2MQTT is set up with its stick, so the first
     stick always becomes the Zigbee stick. {"port", "firmware", "at", "candidates", "model", "newest" (the newest
-    Thread firmware in the maker's list), "checked", "error"} – None if there is nothing to show."""
+    Thread firmware in the maker's list), "checked", "error", "router" (router_view, once there is a Thread stick)} –
+    None if there is nothing to show."""
     kept, zigbee = thread_kept(root), zigbee2mqtt_unit_port(root)
     plugged = [item["id"] for item in serial_ports(root)]
     candidates = [port for port in plugged if zigbee and port != zigbee and stick_maker(port)
@@ -3163,6 +3241,7 @@ def thread_view(root: Path) -> dict | None:
     view = {"port": None, "firmware": None, "at": None, **(kept or {}), "candidates": candidates[:4],
             "model": maker["model"] if maker else None, "newest": None, "checked": None, "error": None}
     view["plugged"] = view["port"] in plugged
+    view["router"] = router_view(system, root, folder) if kept else None
     if maker and (root / ZIGBEE_DIR.lstrip("/")).is_dir():
         found = stick_list(root, maker)
         view.update(newest=(found.get("thread") or {}).get("version"), error=found.get("error"),
@@ -3795,7 +3874,15 @@ def thread_stick(system: System, root: Path, port: str, status: dict, report) ->
         report()
 
     offer, image = stick_image(root, maker, "thread", phase)
-    before, after = thread_flash(root / "dev/serial/by-id" / port, image, offer["version"], phase)
+    meant = router_unit_port(root) == port and system.ok("systemctl", "is-enabled", "--quiet", ROUTER_SERVICE)
+    if router_unit_port(root) == port:   # the Thread router must let go of its stick
+        system.run("systemctl", "stop", ROUTER_SERVICE, check=False)
+    try:
+        before, after = thread_flash(root / "dev/serial/by-id" / port, image, offer["version"], phase)
+    finally:
+        if meant:
+            system.run("systemctl", "start", ROUTER_SERVICE, check=False)
+            say("• Der Thread-Router startet wieder")
     write_system_file(root / THREAD_DIR.lstrip("/") / THREAD_STICK, (json.dumps(
         {"port": port, "firmware": after, "at": now_text()}, indent=1) + "\n").encode())
     if before == f"Thread-Firmware {firmware_text(after)}":
@@ -3806,6 +3893,420 @@ def thread_stick(system: System, root: Path, port: str, status: dict, report) ->
                            f"{offer['version']}.")
     was = f" (vorher {before})" if before else ""
     return f"Der Thread-Stick ist eingerichtet: Er hat jetzt die Thread-Firmware {firmware_text(after)}{was}."
+
+
+# ---------------------------------------------------------------------- „Thread-Router einrichten“
+# Matter devices with Thread need a Thread border router: a program that spans their radio network with the Thread stick
+# and connects it to the home network. Ours is OpenThread's own (otbr-agent). It comes with HoLiTherm as a finished
+# program (thread/, checked like every other file of a release, and once more against ROUTER_PROGRAM), so nothing is
+# downloaded or built here. It runs as its own user; only root and the app reach its sockets in ROUTER_RUN. Its network
+# – name, channel, key – is made here once and stays: the router keeps it in ROUTER_DATA, root one copy in THREAD_DIR (for
+# another stick, whose number the router's own file carries in its name). The key is never shown or logged.
+class RouterHTTP(http.client.HTTPConnection):
+    """HTTP to the Thread router over its socket (a file)."""
+
+    def __init__(self, path: Path, timeout: float):
+        super().__init__("localhost", timeout=timeout)
+        self.path = str(path)
+
+    def connect(self) -> None:
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
+
+
+def router_ask(root: Path, method: str, path: str, body: str | None = None, headers: dict | None = None,
+               timeout: float = 10) -> tuple[int, str]:
+    """Status and text of the router's answer. OSError if there is none."""
+    link = RouterHTTP(root / ROUTER_RUN.lstrip("/") / "rest.sock", timeout)
+    try:
+        link.request(method, path, body=body, headers=headers or {})
+        answer = link.getresponse()
+        return answer.status, answer.read(1 << 16).decode("utf-8", "replace")
+    except http.client.HTTPException as exc:
+        raise OSError(f"unverständliche Antwort ({type(exc).__name__})") from None
+    finally:
+        link.close()
+
+
+def router_command(root: Path, line: str, timeout: float = 10) -> list[str]:
+    """What the router's own command line (its second socket) prints for this command. OSError if it does not answer,
+    InstallError if it refuses."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as link:
+        link.settimeout(timeout)
+        link.connect(str(root / ROUTER_RUN.lstrip("/") / "wpan0.sock"))
+        link.sendall(line.encode("ascii") + b"\n")
+        text = b""
+        while part := link.recv(4096):
+            text += part
+            lines = [found.removeprefix("> ").strip() for found in text.decode("utf-8", "replace").splitlines()]
+            if "Done" in lines:
+                return lines[:lines.index("Done")]
+            wrong = next((found for found in lines if found.startswith("Error ")), None)
+            if wrong:
+                raise InstallError(f"Der Thread-Router versteht „{line}“ nicht ({wrong}).")
+    raise OSError("Verbindung beendet")
+
+
+def router_role(root: Path) -> str | None:
+    """What the router is in its radio network: "leader", "router" or "child" – it stands –, "detached" while it still
+    looks for it, "disabled"; None if the router does not answer."""
+    try:
+        code, text = router_ask(root, "GET", "/node/state", timeout=5)
+        role = json.loads(text) if code == 200 else None
+    except (OSError, ValueError):
+        return None
+    return role if isinstance(role, str) and re.fullmatch(r"[a-z]{1,20}", role) else None
+
+
+def router_links(root: Path) -> list[str]:
+    """The Pi's own network connections, cable before WLAN: over these the router reaches the home network – it takes the
+    first one that is up. Not Tailscale's, not its own."""
+    base, cable, wlan = root / "sys/class/net", [], []
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return []
+    for name in names:
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,14}", name) and (base / name / "device").exists():
+            wireless = (base / name / "wireless").exists() or (base / name / "phy80211").exists()
+            (wlan if wireless else cable).append(name)
+    return (cable + wlan)[:4]
+
+
+def router_unit_port(root: Path) -> str | None:
+    """The stick the router's service uses (its name under /dev/serial/by-id); None if the router is not set up."""
+    try:
+        text = (root / ROUTER_SERVICE_UNIT.lstrip("/")).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    found = re.search(r"spinel\+hdlc\+uart:///dev/serial/by-id/([\w.:+-]{1,200})\?", text)
+    return found.group(1) if found else None
+
+
+def write_router_unit(root: Path, port: str) -> bool:
+    """The router's service, with this stick and the Pi's network connections. True if the unit changed."""
+    links = router_links(root)
+    if not links:
+        raise InstallError("Der Pi hat weder einen LAN-Anschluss noch WLAN – der Thread-Router braucht das Heimnetz.")
+    path = root / ROUTER_SERVICE_UNIT.lstrip("/")
+    text = ROUTER_UNIT_TEMPLATE.format(user=ROUTER_USER, group=NAME, run=ROUTER_RUN, run_name=os.path.basename(ROUTER_RUN),
+                                       links=" ".join(links), backbones=" ".join(f"-B {link}" for link in links),
+                                       stick=f"/dev/serial/by-id/{port}", base=ROUTER_DIR, data=ROUTER_DATA,
+                                       baud=STICK_BAUD)
+    try:
+        if path.read_text(encoding="utf-8") == text:
+            return False
+    except OSError:
+        pass
+    write_system_file(path, text.encode())
+    return True
+
+
+def write_router_program(root: Path, source: Path) -> bool:
+    """The router's program from HoLiTherm's folder source, unpacked and checked. True if it was not there yet."""
+    path, wanted = root / ROUTER_DIR.lstrip("/") / "otbr-agent", ROUTER_PROGRAM["sha256"]
+    try:
+        if hashlib.sha256(path.read_bytes()).hexdigest() == wanted:
+            return False
+    except OSError:
+        pass
+    import lzma
+    try:
+        with lzma.open(source / ROUTER_PROGRAM["file"]) as fh:
+            program = fh.read(ROUTER_PROGRAM["size"] + 1)
+    except (OSError, EOFError, lzma.LZMAError) as exc:
+        raise InstallError(f"Das Programm des Thread-Routers lässt sich nicht auspacken ({exc}).") from None
+    if hashlib.sha256(program).hexdigest() != wanted:
+        raise InstallError("Das Programm des Thread-Routers ist beschädigt – bitte HoLiTherm noch einmal aktualisieren.")
+    write_system_file(path, program, 0o755)
+    return True
+
+
+def router_user(system: System, root: Path) -> None:
+    """The user that runs the router – without login, with access to the USB stick (group dialout) – and its data
+    folder (0700)."""
+    if not system.user_exists(ROUTER_USER):
+        system.run("useradd", "--system", "--user-group", "--groups", "dialout", "--home-dir", ROUTER_DATA,
+                   "--no-create-home", "--shell", "/usr/sbin/nologin", ROUTER_USER)
+        say(f"• Benutzer „{ROUTER_USER}“ für den Thread-Router angelegt")
+    data = root / ROUTER_DATA.lstrip("/")
+    data.parent.mkdir(parents=True, exist_ok=True)
+    os.close(open_folder(data, system, user=ROUTER_USER, mode=0o700))
+
+
+def router_dataset(text: str) -> dict[int, bytes] | None:
+    """A Thread network as its members keep it (hex): {kind: value}, e.g. 3 = its name, 5 = its key. None if it is none."""
+    try:
+        data = bytes.fromhex(text.strip())
+    except ValueError:
+        return None
+    found, pos = {}, 0
+    while pos + 2 <= len(data):
+        kind, length = data[pos], data[pos + 1]
+        found[kind] = data[pos + 2:pos + 2 + length]
+        pos += 2 + length
+    return found if pos == len(data) and len(found.get(0, b"")) == 3 and len(found.get(5, b"")) == 16 else None
+
+
+def router_kept(root: Path) -> dict | None:
+    """The router's network as root keeps it: {"name", "channel", "dataset" (hex, with the key: never out of here)}."""
+    try:
+        kept = json.loads((root / THREAD_DIR.lstrip("/") / ROUTER_NETWORK).read_text(encoding="utf-8"))
+        dataset = kept["dataset"].strip().lower()
+        parts = router_dataset(dataset)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if parts is None:
+        return None
+    return {"name": parts.get(3, b"").decode("utf-8", "replace")[:16], "channel": int.from_bytes(parts[0][1:], "big"),
+            "dataset": dataset}
+
+
+def router_quietest(root: Path) -> int:
+    """The radio channel for a new network: of ROUTER_CHANNELS – not the one our Zigbee uses – the one on which the stick
+    hears least, five times 0.3 seconds each. If it cannot listen, the first of them."""
+    zigbee = zigbee_network(root)["channel"]
+    channels = [channel for channel in ROUTER_CHANNELS if channel != zigbee]
+    heard: dict[int, list[int]] = {channel: [] for channel in channels}
+    try:
+        for _ in range(5):
+            for channel in channels:
+                for line in router_command(root, f"scan energy 300 {channel}"):
+                    if found := re.fullmatch(rf"\|\s*{channel}\s*\|\s*(-?\d{{1,3}})\s*\|", line):
+                        heard[channel].append(int(found.group(1)))
+    except (OSError, InstallError) as exc:
+        say(f"• Funkkanäle ließen sich nicht abhören ({exc})")
+        return channels[0]
+    level = {channel: round(sum(found) / len(found)) for channel, found in heard.items() if found}
+    say("• Am Stick zu hören: " + ", ".join(f"Kanal {channel} {value} dBm" for channel, value in level.items()))
+    return min(level, key=level.get) if len(level) == len(channels) else channels[0]
+
+
+def router_network(system: System, root: Path, phase) -> dict:
+    """The router's radio network: the one it has – else the one root kept, else a new one with a random key on the
+    quietest channel. Root keeps a copy. Returns {"name", "channel"}."""
+    def dataset() -> str | None:
+        code, text = router_ask(root, "GET", "/node/dataset/active", headers={"Accept": "text/plain"})
+        if code == 204:
+            return None
+        if code != 200 or router_dataset(text) is None:
+            raise InstallError(f"Der Thread-Router nennt sein Funknetz nicht (Antwort {code}).")
+        return text.strip().lower()
+
+    def give(body: str, kind: str) -> None:
+        code, _ = router_ask(root, "PUT", "/node/dataset/active", body, {"Content-Type": kind, "If-None-Match": "*"})
+        if code not in (200, 201):
+            raise InstallError(f"Der Thread-Router hat das Funknetz nicht angenommen (Antwort {code}).")
+
+    found, kept = dataset(), router_kept(root)
+    if found is None and kept is not None:
+        phase("router-network")
+        say(f"• Das Thread-Netz von früher, „{kept['name']}“, bekommt der Router zurück")
+        give(kept["dataset"], "text/plain")
+        found = dataset()
+    elif found is None:
+        phase("router-channel")
+        channel, name = router_quietest(root), f"HoLiTherm-{secrets.token_hex(2).upper()}"
+        phase("router-network")
+        give(json.dumps({"networkName": name, "channel": channel}), "application/json")
+        found = dataset()
+        say(f"• Neues Thread-Netz „{name}“ auf Funkkanal {channel} – den Schlüssel hat der Router gewürfelt")
+    if found is None:
+        raise InstallError("Der Thread-Router hat sein Funknetz nicht behalten.")
+    if kept is None or kept["dataset"] != found:
+        write_root_secret(root / THREAD_DIR.lstrip("/") / ROUTER_NETWORK, json.dumps({"dataset": found, "at": now_text()}) + "\n")
+    kept = router_kept(root)
+    return {"name": kept["name"], "channel": kept["channel"]}
+
+
+def router_wait(system: System, done, seconds: int) -> bool:
+    """Until done() says yes, at most this long – done() itself may take a while when the router does not answer."""
+    deadline = time.monotonic() + seconds
+    for _ in range(seconds):
+        if done():
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        system.sleep(1)
+    return False
+
+
+def router_forwarding(root: Path) -> Path:
+    return root / "proc/sys/net/ipv6/conf/all/forwarding"
+
+
+def router_forwarding_back(root: Path) -> None:
+    """The Pi passes on no IPv6 any more – unless it did so before the router came."""
+    try:
+        before = json.loads((root / THREAD_DIR.lstrip("/") / ROUTER_BEFORE).read_text(encoding="utf-8"))
+        if before == {"forwarding": 0}:
+            router_forwarding(root).write_text("0\n", encoding="ascii")
+    except (OSError, ValueError):
+        pass
+
+
+def router_secrets(root: Path) -> set[str]:
+    """The router's network in the forms it could show up in: as a whole, its key and the key made from its password."""
+    kept = router_kept(root)
+    if kept is None:
+        return set()
+    parts = router_dataset(kept["dataset"])
+    values = [kept["dataset"], *(parts[kind].hex() for kind in (4, 5) if parts.get(kind))]
+    return {form for value in values for form in (value, value.upper())}
+
+
+def thread_router(system: System, root: Path, folder: int, status: dict, report) -> str:
+    """„Thread-Router einrichten“: program, user, service – started now and at every start of the Pi – and its radio
+    network. Again, everything that is there stays: the network, too. A first setup that fails leaves nothing running."""
+    def phase(name: str) -> None:
+        status.update(phase=name, step=ROUTER_STEPS.index(name) + 1, steps=len(ROUTER_STEPS), progress=None)
+        report()
+
+    phase("router-check")
+    port = (thread_kept(root) or {}).get("port")
+    if port is None:
+        raise InstallError("Erst einen Thread-Stick einrichten – der Router funkt über ihn.")
+    if debian_arch(system) != ROUTER_PROGRAM["arch"]:
+        raise InstallError("Den Thread-Router gibt es bisher nur für den Raspberry Pi mit 64-Bit-System.")
+    if port not in [item["id"] for item in serial_ports(root)]:
+        raise InstallError("Der Thread-Stick steckt nicht (mehr) am Pi.")
+    try:
+        forwarding = int(router_forwarding(root).read_text(encoding="ascii"))
+    except (OSError, ValueError):
+        raise InstallError("Auf diesem Pi ist IPv6 abgeschaltet – der Thread-Router braucht es.") from None
+    first = router_unit_port(root) is None
+    before = root / THREAD_DIR.lstrip("/") / ROUTER_BEFORE
+    if first and not before.exists():
+        write_system_file(before, (json.dumps({"forwarding": forwarding}) + "\n").encode())
+    try:
+        phase("router-program")
+        write_router_program(root, Path(__file__).resolve().parent)
+        router_user(system, root)
+        write_router_unit(root, port)
+        say(f"• OpenThread Border Router {ROUTER_PROGRAM['version']} als Dienst {ROUTER_SERVICE} mit dem Stick {port}")
+        phase("router-start")
+        system.run("systemctl", "daemon-reload")
+        system.run("systemctl", "enable", ROUTER_SERVICE)
+        try:
+            system.run("systemctl", "restart", ROUTER_SERVICE)
+        except CommandError as exc:
+            raise InstallError(f"Der Thread-Router startet nicht ({first_line(exc.detail) or 'ohne Meldung'}).") from None
+        if not router_wait(system, lambda: router_role(root) is not None, 60):
+            raise InstallError("Der Thread-Router meldet sich nicht – wahrscheinlich antwortet ihm der Thread-Stick nicht.")
+        try:
+            network = router_network(system, root, phase)
+            phase("router-wait")
+            if router_role(root) == "disabled" and router_ask(root, "PUT", "/node/state", '"enable"', {
+                    "Content-Type": "application/json"})[0] != 200:
+                raise InstallError("Der Thread-Router schaltet sein Funknetz nicht ein.")
+        except OSError as exc:
+            raise InstallError(f"Der Thread-Router antwortet nicht mehr ({exc}).") from None
+        if not router_wait(system, lambda: router_role(root) in ROUTER_UP, 90):
+            raise InstallError("Das Funknetz des Thread-Routers steht nach anderthalb Minuten noch nicht.")
+    except (InstallError, OSError) as exc:
+        details = service_log(system, root, folder, ROUTER_SERVICE)
+        if first:   # nothing half set up stays behind; the network it may have made is kept for the next try
+            router_remove(system, root)
+        raise StepFailed(str(exc), details) from None
+    return f"Der Thread-Router läuft: Funknetz „{network['name']}“ auf Kanal {network['channel']}."
+
+
+def router_switch(system: System, root: Path, on: bool) -> str:
+    """„Starten“ and „Anhalten“ of the Thread router – also for the next start of the Pi. Its network stays."""
+    if router_unit_port(root) is None:
+        raise InstallError("Der Thread-Router ist noch nicht eingerichtet.")
+    if on:
+        system.run("systemctl", "reset-failed", ROUTER_SERVICE, check=False)
+        system.run("systemctl", "enable", "--now", ROUTER_SERVICE)
+        return "Der Thread-Router startet."
+    system.run("systemctl", "disable", "--now", ROUTER_SERVICE)
+    router_forwarding_back(root)
+    return "Der Thread-Router ist angehalten."
+
+
+def router_remove(system: System, root: Path, keep_data: bool = True) -> str:
+    """„Entfernen“: the router's service and program. Its network stays – set up anew, the router has it again, and the
+    devices in it need nothing – unless keep_data is False."""
+    system.run("systemctl", "disable", "--now", ROUTER_SERVICE, check=False)
+    unit = root / ROUTER_SERVICE_UNIT.lstrip("/")
+    if unit.exists():
+        unit.unlink()
+        system.run("systemctl", "daemon-reload", check=False)
+    router_forwarding_back(root)
+    (root / THREAD_DIR.lstrip("/") / ROUTER_BEFORE).unlink(missing_ok=True)
+    shutil.rmtree(root / ROUTER_DIR.lstrip("/"), ignore_errors=True)
+    if not keep_data:
+        shutil.rmtree(root / ROUTER_DATA.lstrip("/"), ignore_errors=True)
+        (root / THREAD_DIR.lstrip("/") / ROUTER_NETWORK).unlink(missing_ok=True)
+        system.run("userdel", ROUTER_USER, check=False)
+    return "Der Thread-Router ist entfernt. Sein Funknetz ist gemerkt, falls du ihn wieder einrichtest."
+
+
+def refresh_router(system: System, root: Path, release: Path) -> bool:
+    """At an update of HoLiTherm: the Thread router – if it is set up – with this version's program and service. True if
+    something changed. Whatever is wrong with it, the update goes on."""
+    port = router_unit_port(root)
+    if port is None:
+        return False
+    try:
+        program, unit = write_router_program(root, release), write_router_unit(root, port)
+        return program or unit
+    except (InstallError, OSError) as exc:
+        say(f"⚠ Der Thread-Router bleibt, wie er ist: {exc}")
+        return False
+
+
+def router_counters(root: Path) -> dict | None:
+    """How often the stick failed the router since the Pi's last start, as the router counts it in its data folder:
+    {"timeouts" (no answer), "resets" (started anew by itself), "restored" (the router carried on at once), "errors"
+    (garbled messages)}. The folder belongs to ROUTER_USER, so nothing in it is trusted."""
+    try:
+        folder = os.open(root / ROUTER_DATA.lstrip("/"), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        found = []
+        for name in os.listdir(folder)[:50]:   # one file for each stick it ever had: the newest
+            if re.fullmatch(r"\d{1,3}_[0-9a-fA-F]{16}-tmp\.data", name) and (fd := open_file(folder, name)) is not None:
+                with os.fdopen(fd, "rb") as fh:
+                    found.append((os.fstat(fh.fileno()).st_mtime, fh.read(4096)))
+    except (InstallError, OSError):
+        return None
+    finally:
+        os.close(folder)
+    data, pos = max(found)[1] if found else b"", 0
+    while pos + 4 <= len(data):   # entries of kind, length (two bytes each) and value; kind 2 = the four counters
+        kind, length = int.from_bytes(data[pos:pos + 2], "little"), int.from_bytes(data[pos + 2:pos + 4], "little")
+        value, pos = data[pos + 4:pos + 4 + length], pos + 4 + length
+        if kind == 2 and len(value) == 16:
+            return dict(zip(("timeouts", "resets", "restored", "errors"),
+                            (int.from_bytes(value[at:at + 4], "little") for at in range(0, 16, 4))))
+    return None
+
+
+def router_text(root: Path) -> str:
+    """The Thread router in one line, for „Protokoll speichern“."""
+    if router_unit_port(root) is None:
+        return "nicht eingerichtet"
+    kept, counters = router_kept(root), router_counters(root)
+    return (f"{ROUTER_PROGRAM['version']}, Zustand {router_role(root) or 'antwortet nicht'}"
+            + (f", Netz „{kept['name']}“ auf Kanal {kept['channel']}" if kept else "")
+            + (f" – der Stick seit dem Start des Pi: {counters['timeouts']}-mal keine Antwort, {counters['resets']}-mal von "
+               f"selbst neu gestartet, {counters['restored']}-mal gleich weitergefunkt, {counters['errors']} unlesbare "
+               "Nachrichten" if counters else ""))
+
+
+def router_view(system: System, root: Path, folder: int | None) -> dict:
+    """For the app: whether this Pi can have the Thread router, its service, its network and how often the stick failed
+    it. Its last messages only while it is meant to run but its network does not stand."""
+    state = service_state(system, root, folder, ROUTER_SERVICE, ROUTER_SERVICE_UNIT)
+    kept = router_kept(root) or {}
+    if state["enabled"] and state["log"] is None and router_role(root) not in ROUTER_UP:
+        state["log"] = service_log(system, root, folder, ROUTER_SERVICE) or None
+    return {**state, "arch_ok": debian_arch(system) == ROUTER_PROGRAM["arch"], "version": ROUTER_PROGRAM["version"],
+            "port": router_unit_port(root), "name": kept.get("name"), "channel": kept.get("channel"),
+            "counters": router_counters(root) if state["present"] else None}
 
 
 def zigbee_from_app(args: argparse.Namespace, system: System) -> None:
@@ -3855,6 +4356,12 @@ def zigbee_from_app(args: argparse.Namespace, system: System) -> None:
                         status["message"] = zigbee_firmware(system, root, status, report)
                     elif action == "thread":
                         status["message"] = thread_stick(system, root, request["port"], status, report)
+                    elif action == "router":
+                        status["message"] = thread_router(system, root, folder, status, report)
+                    elif action == "router-remove":
+                        status["message"] = router_remove(system, root)
+                    elif action in ("router-start", "router-stop"):
+                        status["message"] = router_switch(system, root, action == "router-start")
                     else:
                         status["message"] = zigbee_switch(system, root, action == "start")
                 say(f"✓ {status['message']}")
@@ -3902,8 +4409,9 @@ def scrub(text: str, known: set[str]) -> str:
 
 def known_secrets(root: Path, folder: int) -> set[str]:
     """Values that must not leave the Pi: the heaters' tokens, the WLAN passwords, the MQTT logins, the app's password,
-    Zigbee's network key. Files in the data folders are read without following a link (read_private)."""
-    found: set[str] = set()
+    Zigbee's network key, the Thread network. Files in the data folders are read without following a link
+    (read_private)."""
+    found: set[str] = router_secrets(root)
 
     def take(value) -> None:
         value = str(value or "").strip().strip("\"'")
@@ -4004,6 +4512,7 @@ def system_overview(system: System, root: Path) -> list[str]:
     lines.append("Zigbee-Programme: " + (", ".join(f"{part} {zigbee[part]}" for part in ZIGBEE_PARTS if zigbee.get(part))
                                          or "nicht installiert"))
     lines.append(f"Mosquitto:        {package_version(system, 'mosquitto') or 'nicht installiert'}")
+    lines.append(f"Thread-Router:    {router_text(root)}")
     lines.append(f"Tailscale:        {first_line(call('tailscale', 'version')) or 'nicht installiert'}")
     lines.append(f"Python:           {platform.python_version()}")
     return lines
@@ -4093,10 +4602,11 @@ def system_report(system: System, root: Path, folder: int) -> str:
     command("Dienste", "systemctl", "show", "--no-pager", "-p",
             "Id,LoadState,ActiveState,SubState,Result,NRestarts,ActiveEnterTimestamp,ExecMainStatus",
             NAME, *(f"{NAME}-{kind}.path" for kind in ("update", "wifi", "remote", "zigbee", "logs")), ZIGBEE_SERVICE,
-            "mosquitto", "tailscaled", "NetworkManager", "systemd-timesyncd")
+            ROUTER_SERVICE, "mosquitto", "tailscaled", "NetworkManager", "systemd-timesyncd")
     command("Fehlgeschlagene Dienste", "systemctl", "--failed", "--no-pager", "--no-legend", "--plain")
     command("Netz: Adressen", "ip", "-brief", "address")
     command("Netz: Wege", "ip", "route")
+    command("Netz: Wege (IPv6)", "ip", "-6", "route")   # the Thread router's, too
     command("Netz: Geräte", "nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status")
     command("WLAN in Reichweite", "nmcli", "-f", "IN-USE,SSID,CHAN,SIGNAL,SECURITY", "device", "wifi", "list",
             "--rescan", "no")
@@ -4182,6 +4692,9 @@ def uninstall(args: argparse.Namespace, system: System) -> None:
             if path.exists():
                 path.unlink()
         system.run("systemctl", "daemon-reload", check=False)
+        if router_unit_port(root) or (args.purge and system.user_exists(ROUTER_USER)):
+            router_remove(system, root, keep_data=not args.purge)
+            say(f"✓ Thread-Router entfernt ({ROUTER_DIR}).")
         left = [root / name.lstrip("/") for name in (ZIGBEE_DIR, MOSQUITTO_CONF, ZIGBEE_ENV, ZIGBEE_SERVICE_UNIT)]
         if args.purge:   # also what „Entfernen“ in the app kept: the paired thermostats and their user
             left.append(root / ZIGBEE_DATA.lstrip("/"))

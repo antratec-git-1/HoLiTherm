@@ -330,7 +330,9 @@ function openConnTab() {
 function setHTML(el, html) {  // only touch the DOM if something changed (keeps open dropdowns and focus)
   if (el._html === html) return;
   el._html = html;
+  const open = [...el.querySelectorAll("details[data-keep][open]")].map(d => d.dataset.keep);   // what is open stays open
   el.innerHTML = html;
+  for (const d of el.querySelectorAll("details[data-keep]")) if (open.includes(d.dataset.keep)) d.open = true;
   linkAddresses(el);
 }
 
@@ -5812,7 +5814,8 @@ function remoteHTML() {   // „Verbindungen“ › „Fernwartung“
 let zigbee = null;          // what api/zigbee answered: programs (versions, Mosquitto, Zigbee2MQTT, USB devices), job, busy, net
 let zigbeeError = null;     // api/zigbee could not be loaded
 let zigbeePending = null;   // a button pressed here whose answer is still out: "refresh" | "install" | "remove" | "setup" |
-                            // "start" | "stop" | "firmware" | "thread"
+                            // "start" | "stop" | "firmware" | "thread" | "router" | "router-start" | "router-stop" |
+                            // "router-remove"
 let zigbeeNetPending = null;   // the same for the network: "search" | "unsearch" | the IEEE address of a device being removed
 let zigbeeSeen = null;      // id of the job whose failure was closed with "OK"
 let zigbeeTimer = null;     // looks every 2 s while something changes by itself (installing, searching, starting) …
@@ -5823,13 +5826,19 @@ const ZIGBEE_PHASES = { check: "Prüfe den Pi", mosquitto: "Richte Mosquitto ein
   finish: "Räume auf", remove: "Entferne die Programme",
   "firmware-load": "Lade die Firmware", "firmware-stop": "Halte Zigbee2MQTT an",
   "firmware-enter": "Schalte den Stick in den Flash-Modus", "firmware-write": "Spiele die Firmware auf",
-  "firmware-check": "Prüfe die neue Firmware", "firmware-start": "Starte Zigbee2MQTT" };
+  "firmware-check": "Prüfe die neue Firmware", "firmware-start": "Starte Zigbee2MQTT",
+  "router-check": "Prüfe den Pi", "router-program": "Lege das Programm bereit", "router-start": "Starte den Thread-Router",
+  "router-channel": "Suche einen ruhigen Funkkanal", "router-network": "Lege das Funknetz an",
+  "router-wait": "Warte auf das Funknetz" };
 const ZIGBEE_DOING = { setup: "richte ein …", start: "starte …", stop: "halte an …", firmware: "beginne …",
-  thread: "beginne …" };
+  thread: "beginne …", router: "beginne …", "router-start": "starte …", "router-stop": "halte an …",
+  "router-remove": "entferne …" };
+const ROUTER_OUT = { network: "Funknetz weg", silent: "keine Antwort", restart: "Programm neu gestartet" };
 
 function zigbeeRunning() { return !!(zigbee && zigbee.job && ["waiting", "running"].includes(zigbee.job.state)); }
-// a job for a stick's firmware – the Zigbee stick's or the Thread stick's: shown at that stick, not as an installation
-function stickJob(j) { return !!(j && ["firmware", "thread"].includes(j.action)); }
+// a job for a stick's firmware – the Zigbee stick's or the Thread stick's – or for the Thread router: shown there, not as
+// an installation
+function stickJob(j) { return !!(j && ["firmware", "thread", "router"].includes(j.action)); }
 function zigbeeBusy() {     // a quick look at the Pi ("status") does not count: the server waits for it
   return !!zigbeePending || !!(zigbee && zigbee.busy && zigbee.busy !== "status") || zigbeeRunning();
 }
@@ -5838,8 +5847,12 @@ function zigbeeStarting() { // Zigbee2MQTT should run, Mosquitto is there, but Z
   return !!(p && net && p.service.present && (p.service.enabled || p.service.active) && !p.service.failed &&
     net.broker === "connected" && net.bridge !== "online");
 }
+function routerStarting() { // the Thread router should run, but its network does not stand (yet, or just now)
+  const t = zigbee && zigbee.programs && zigbee.programs.thread, r = t && t.router;
+  return !!(r && r.present && r.enabled && t.plugged && zigbee.router && !zigbee.router.up);
+}
 function zigbeeLive() {
-  if (zigbeeRunning() || zigbeeStarting()) return true;
+  if (zigbeeRunning() || zigbeeStarting() || routerStarting()) return true;
   const net = zigbee && zigbee.net;
   return !!(net && ((net.search && net.search.active) || (net.check && net.check.running) ||
     (net.devices || []).some(d => d.interview === "pending" || d.interview === "running")));
@@ -5849,7 +5862,8 @@ async function loadZigbee() {
   try { zigbee = await api("GET", "api/zigbee"); zigbeeError = null; }
   catch (e) { zigbeeError = e.message; }
   // still not running after half a minute: ask the Pi – if it fails, systemd knows and the page shows its messages
-  if (zigbeeStarting() && !zigbeeBusy() && Date.now() - zigbeeAsked > 30000) zigbeeDo("refresh", { quiet: true });
+  if ((zigbeeStarting() || routerStarting()) && !zigbeeBusy() && Date.now() - zigbeeAsked > 30000)
+    zigbeeDo("refresh", { quiet: true });
   followZigbee();
   render();
 }
@@ -6068,7 +6082,8 @@ function zigbeeProgressHTML(j) {
   return `<p class="searching"><b>${esc(what)}</b>${j.progress != null ? ` <span class="muted">${j.progress} %</span>` : ""}</p>
     <div class="progress" role="progressbar" aria-valuenow="${share}" aria-valuemin="0" aria-valuemax="100"><span style="width:${share}%"></span></div>
     <p class="muted">${j.step && j.steps ? `Schritt ${j.step} von ${j.steps}` : "Der Pi beginnt gleich"}${j.started ? ` · gestartet ${esc(fmtTime(j.started))}` : ""}.
-      ${firmware ? "Das dauert etwa zwei bis drei Minuten. Bitte den Stick so lange nicht abziehen und den Pi nicht ausschalten."
+      ${j.action === "router" ? "Das dauert etwa eine halbe Minute. Zigbee und die Heizungen laufen dabei weiter."
+        : firmware ? "Das dauert etwa zwei bis drei Minuten. Bitte den Stick so lange nicht abziehen und den Pi nicht ausschalten."
         : "Das dauert etwa 10 bis 20 Minuten. Die Heizungen heizen dabei ganz normal weiter."}</p>`;
 }
 
@@ -6273,7 +6288,7 @@ function zigbeeHTML() {   // „Verbindungen“ › „Zigbee-Funk“: programs,
   if (!z) return `<div class="card"><p class="${zigbeeError ? "error-text" : "searching"}">${esc(zigbeeError || "Frage den Pi …")}</p></div>`;
   if (!z.supported) return `<div class="card"><p>Zigbee gibt es nur, wenn HoLiTherm mit dem
     Installationsbefehl auf dem Raspberry Pi läuft.</p></div>`;
-  return zigbeeStatusHTML(z) + zigbeeNetHTML(z) + radioNetHTML(z) + threadHTML(z) + zigbeeAboutHTML();
+  return zigbeeStatusHTML(z) + zigbeeNetHTML(z) + radioNetHTML(z) + threadHTML(z) + threadRouterHTML(z) + zigbeeAboutHTML();
 }
 
 // „Funknetz“ (from 0.5.17): which device talks over which station, where the radio is weak and what helps against it
@@ -6354,7 +6369,7 @@ async function radioCheck() {
 
 // „Thread-Stick (für Matter)“ (from 0.5.8): a second stick next to the Zigbee stick gets the Thread firmware – the radio
 // for Matter devices with Thread. install.py names the sticks that could become it (never Zigbee2MQTT's) and the one
-// that is it; the Thread border router that will use it comes with a later version.
+// that is it; the Thread router that uses it has the card below (threadRouterHTML).
 function threadHTML(z) {
   const p = z.programs, t = p && p.thread, j = z.job;
   if (!t) return "";
@@ -6376,8 +6391,6 @@ function threadHTML(z) {
           : t.error ? ` <span class="muted" title="${esc(t.error)}">(Hersteller gerade nicht erreichbar)</span>` : ""}</dd>
         ${t.at ? `<dt>Eingerichtet</dt><dd>${esc(fmtTime(t.at))}</dd>` : ""}
       </dl>
-      <p class="hint">Der Stick ist bereit. Den Thread-Router, der ihn benutzt, richtet eine der nächsten Versionen von
-        HoLiTherm ein – bis dahin hat der Stick nichts zu tun.</p>
       ${(newer || again) && t.plugged ? `<div class="row">${b(t.port, newer ? "Thread-Firmware aufspielen …"
         : "Noch einmal versuchen …")}</div>` : ""}`;
   } else {
@@ -6397,6 +6410,97 @@ function threadHTML(z) {
       ${j.details ? `<details><summary>Meldungen des Pi</summary><pre class="zigbee-log">${esc(j.details)}</pre></details>` : ""}
       <button class="small" data-action="zigbee-ok">OK</button></div>` : "";
   return `<div class="card thread-stick"><div class="card-head"><h2>Thread-Stick (für Matter)</h2></div>${body}${note}</div>`;
+}
+
+// „Thread-Router (für Matter)“ (from 0.5.19): the program that spans the radio network for Matter devices with Thread over
+// the Thread stick. t.router: what the root service found (service, network, how often the stick failed), z.router: what
+// the app sees itself every few seconds (does the network stand, its drop-outs).
+function threadRouterHTML(z) {
+  const p = z.programs, t = p && p.thread, r = t && t.router, j = z.job;
+  if (!r || (zigbeeRunning() && !stickJob(j))) return "";
+  const busy = zigbeeBusy(), mine = j && j.action === "router", live = z.router || { outages: [], count: 0 };
+  const b = (action, label, cls = "") => `<button class="${cls}" data-action="${action}" ${busy ? "disabled" : ""}>${
+    zigbeePending === action ? ZIGBEE_DOING[action] : label}</button>`;
+  let body;
+  if (zigbeeRunning() && mine) {
+    body = zigbeeProgressHTML(j);
+  } else if (!r.present) {
+    body = `<p>Der Thread-Router spannt über den Thread-Stick ein Funknetz für Matter-Geräte auf und verbindet es mit deinem
+        Heimnetz. HoLiTherm bringt das Programm dafür mit.</p>
+      ${r.arch_ok ? `<div class="row">${b("router", "Thread-Router einrichten …", "primary")}</div>`
+        : `<p class="error-text">Den Thread-Router gibt es bisher nur für den Raspberry Pi mit 64-Bit-System.</p>`}`;
+  } else {
+    const [dot, words] = threadRouterState(t, r, live), other = r.port && r.port !== t.port, c = r.counters;
+    const failures = c ? c.timeouts + c.resets : 0;
+    body = `<ul class="net-list"><li><span class="dot ${dot}"></span><span class="hname"><b>${esc(words)}</b></span></li></ul>
+      <dl class="about-facts">
+        <dt>Funknetz</dt><dd>${esc(r.name || "–")}</dd>
+        <dt>Funkkanal</dt><dd>${esc(String(r.channel || "–"))}</dd>
+        ${live.since ? `<dt>Aussetzer</dt><dd>${live.count ? `<b>${esc(String(live.count))}</b>` : "keine"}
+          <span class="muted">seit ${esc(fmtTime(live.since))}</span></dd>` : ""}
+        ${failures ? `<dt>Stick-Fehler</dt><dd>${failures} <span class="muted">seit dem letzten Start des Pi – kurze Störungen fängt der
+          Router selbst ab</span></dd>` : ""}
+      </dl>
+      ${live.outages.length ? `<details data-keep="router-outages"><summary>${live.count > live.outages.length ? "Letzte Aussetzer" : "Alle Aussetzer"}</summary>
+        <ul class="zigbee-parts">${live.outages.map((o, i) => `<li>${esc(fmtTime(o.at))} · ${esc(o.seconds != null ? outageText(o.seconds)
+          : live.out && i === 0 ? "dauert noch an" : "Dauer unbekannt")} <span class="muted">(${esc(ROUTER_OUT[o.kind])})</span></li>`)
+          .join("")}</ul></details>` : ""}
+      ${r.enabled && !live.up && r.log ? `<details data-keep="router-log"><summary>Meldungen des Thread-Routers</summary>
+        <pre class="zigbee-log">${esc(r.log)}</pre></details>` : ""}
+      ${other ? `<p class="error-text">Der Router benutzt noch den bisherigen Stick.</p>`
+        : r.enabled ? `<p class="hint">Matter-Geräte anlernen kommt mit einer der nächsten Versionen. Lass den Router bis dahin
+          ein paar Tage laufen, bevor du welche kaufst: An den Aussetzern siehst du, ob der Stick zuverlässig funkt.</p>` : ""}
+      <div class="row">${other ? b("router", "Neu einrichten …", "primary") : ""}${r.enabled || r.active
+        ? b("router-stop", "Anhalten …") : b("router-start", "Starten", "primary")}${b("router-remove", "Entfernen …")}</div>`;
+  }
+  const done = mine && !zigbeeRunning() && (j.state === "failed" || (j.state === "done" && r.enabled)) &&   // not once it is held
+    j.id !== zigbeeSeen && j.finished && Date.now() - Date.parse(j.finished) < 60 * 60 * 1000;
+  const note = done ? `<div class="wifi-note ${j.state === "done" ? "ok" : "bad"}"><p><b>${j.state === "done"
+      ? "Thread-Router eingerichtet." : "Das Einrichten des Thread-Routers hat nicht geklappt."}</b></p>
+      <p>${esc(j.message || "")}</p>
+      ${j.details ? `<details><summary>Meldungen des Pi</summary><pre class="zigbee-log">${esc(j.details)}</pre></details>` : ""}
+      <button class="small" data-action="zigbee-ok">OK</button></div>` : "";
+  return `<div class="card thread-router"><div class="card-head"><h2>Thread-Router (für Matter)</h2></div>${body}${note}</div>`;
+}
+
+function threadRouterState(t, r, live) {   // [dot, words]
+  if (!r.enabled && !r.active) return ["", "Angehalten"];
+  if (live.up) return ["ok", "Läuft"];
+  if (!t.plugged) return ["offline", "Wartet auf den Thread-Stick – er steckt nicht"];
+  if (live.state) return ["on", "Baut sein Funknetz auf …"];   // it answers, but its network does not stand yet
+  if (r.failed || r.restarts || live.out) return ["offline", "Antwortet nicht – der Pi startet ihn immer wieder neu"];
+  return ["on", "Startet …"];
+}
+
+function outageText(s) {   // how long a drop-out took: "18 Sekunden", "4 Min.", "2 Std. 10 Min."
+  return s < 90 ? (s === 1 ? "1 Sekunde" : `${s} Sekunden`) : durText(s);
+}
+
+async function threadRouterSetup() {
+  const yes = await ask({ title: "Thread-Router einrichten?",
+    text: "HoLiTherm bringt das Programm mit, geladen wird nichts. Der Router bekommt ein eigenes Funknetz auf einem Funkkanal, " +
+      "den dein Zigbee nicht benutzt. Damit er es mit dem Heimnetz verbinden kann, darf der Pi danach Daten zwischen beiden " +
+      "Netzen weiterreichen. Das dauert etwa eine halbe Minute. Zigbee und die Heizungen laufen dabei weiter.",
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Einrichten", value: "yes", cls: "primary" }] });
+  if (!yes) return;
+  zigbeeSeen = null;
+  zigbeeDo("router", { quiet: true });
+}
+
+async function threadRouterStop() {
+  const yes = await ask({ title: "Thread-Router anhalten?",
+    text: "Solange er angehalten ist, sind Geräte in seinem Funknetz nicht erreichbar. Er bleibt auch nach einem Neustart des Pi " +
+      "aus, bis du hier „Starten“ drückst. Sein Funknetz bleibt gespeichert.",
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Anhalten", value: "yes", cls: "danger-solid" }] });
+  if (yes) zigbeeDo("router-stop", { path: "router/service", body: { on: false } });
+}
+
+async function threadRouterRemove() {
+  const yes = await ask({ title: "Thread-Router entfernen?",
+    text: "Das Programm und die Liste der Aussetzer werden vom Pi gelöscht. Geräte in seinem Funknetz sind dann nicht mehr " +
+      "erreichbar. Das Funknetz selbst bleibt gespeichert: Richtest du den Router wieder ein, hat er es wieder.",
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Entfernen", value: "yes", cls: "danger-solid" }] });
+  if (yes) zigbeeDo("router-remove", { path: "router/remove" });
 }
 
 function threadSerial(id) {   // usb-SONOFF_SONOFF_Dongle_Plus_MG24_8a2c1d0e-if00-port0 → „Nr. …1d0e“: two alike sticks apart
@@ -6625,6 +6729,10 @@ document.addEventListener("click", e => {
     case "zigbee-restart": return restartZigbee();
     case "zigbee-firmware": return zigbeeFirmware();
     case "thread-setup": return threadSetup(t.closest("[data-port]").dataset.port);
+    case "router": return threadRouterSetup();
+    case "router-start": return zigbeeDo("router-start", { path: "router/service", body: { on: true } });
+    case "router-stop": return threadRouterStop();
+    case "router-remove": return threadRouterRemove();
     case "zigbee-unsearch": return zigbeeSearch(false);
     case "zigbee-forget": return zigbeeForget(t.closest("[data-ieee]").dataset.ieee);
     case "logs-email": return logsEmailSave();

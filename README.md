@@ -645,8 +645,8 @@ einem Thermostat auslesen und ein Raumfühler für die SONOFF-Thermostate (beim 
 - **Entfernen …** (bei den Programmen) hält Zigbee2MQTT an und löscht die Programme und Mosquitto wieder. Ein
   Mosquitto, das schon vorher auf dem Pi war, bleibt und
   verliert nur die Einstellungen von HoLiTherm. Die Daten von Zigbee2MQTT bleiben, damit angelernte Thermostate nach
-  einer neuen Installation noch verbunden sind. `--uninstall` nimmt die Programme mit; `--uninstall --purge` auch die
-  Daten und den Benutzer.
+  einer neuen Installation noch verbunden sind. `--uninstall` nimmt die Programme mit, auch den Thread-Router;
+  `--uninstall --purge` auch die Daten und die Benutzer.
 - **Wie es abgesichert ist:** wie beim Update-Knopf. Die App legt nur eine Anfrage in ihren Datenordner; der Dienst
   `holitherm-zigbee` (root) kennt genau sieben Aktionen: nachsehen, installieren, entfernen, einrichten, starten,
   anhalten und neu starten. Was er lädt, kann die App nicht bestimmen; beim Einrichten nimmt er nur einen Funkkanal von 11 bis 26
@@ -738,12 +738,42 @@ einem Thermostat auslesen und ein Raumfühler für die SONOFF-Thermostate (beim 
   Stick kommt von SONOFF mit EmberZNet, das ihn in seinen Flash-Modus schickt. Danach fragt der Pi die neue Firmware
   in ihrer eigenen Sprache (Spinel, wie OpenThread sie beschreibt) nach ihrer Version und merkt sich den Stick als
   Thread-Stick (`/var/lib/holitherm-thread/stick.json`). Den Zigbee-Stick fasst das nie an – Zigbee2MQTT läuft in der
-  Zeit weiter –, und „Zigbee einrichten“ nimmt den Thread-Stick nicht. Eine neuere Thread-Firmware kann der Pi später
-  nur aufspielen, wenn die Firmware auf dem Stick ihren Flash-Modus selbst öffnet. Ob SONOFFs Thread-Firmware das kann
-  und ob sie auf dem MG24 zuverlässig läuft (ein Bericht auf GitHub sagt, sie bleibe hängen), zeigt erst der echte
-  Stick. Noch hat der Thread-Stick nichts zu tun: Den Thread-Router (OpenThread Border Router) und das Matter-Programm,
-  die ihn benutzen, bringen spätere Versionen. **Nur simuliert geprüft** (`tests/test_thread.py`) – der echte zweite
-  Stick ist noch nicht da.
+  Zeit weiter –, und „Zigbee einrichten“ nimmt den Thread-Stick nicht. **Mit dem echten Stick ausprobiert** am
+  22.12.2026 (mit 0.5.18): Der Pi brachte einen zweiten SONOFF Dongle Plus MG24 in 24 Sekunden von der Zigbee-Firmware
+  7.4.5 auf die Thread-Firmware 2.4.4. Eine neuere Thread-Firmware kann der Pi später nur aufspielen, wenn die Firmware
+  auf dem Stick ihren Flash-Modus selbst öffnet; ob SONOFFs 2.4.4 das kann, ist noch nicht ausprobiert. Berichte auf
+  GitHub sagen, sie stürze mehrmals am Tag ab oder bleibe hängen – deshalb zählt HoLiTherm die Aussetzer (siehe
+  Thread-Router).
+- **Thread-Router (für Matter)** (ab 0.5.19, der zweite Schritt): Er spannt über den Thread-Stick das Funknetz auf, in
+  dem später Matter-Geräte mit Thread funken, und verbindet es mit dem Heimnetz. Matter-Geräte anlernen kann HoLiTherm
+  damit noch nicht, das kommt mit einer späteren Version. Bis dahin zeigt der Router, ob der Stick zuverlässig funkt.
+  - **Einrichten:** *Verbindungen › Zigbee-Funk › Thread-Router (für Matter)*, **Thread-Router einrichten …** (mit PIN,
+    `POST /api/zigbee/router`). Das dauert etwa eine halbe Minute und lädt nichts aus dem Internet: Das Programm
+    (OpenThread Border Router 2026.11.0) bringt HoLiTherm mit, `install.py` prüft seine Prüfsumme. Es läuft als Dienst
+    `holitherm-thread-router` unter dem eigenen Benutzer `holitherm-thread`, nie als root, und startet mit dem Pi. Klappt
+    das erste Einrichten nicht, räumt der Pi alles wieder weg und zeigt die Meldungen des Routers.
+  - **Funknetz:** Den Schlüssel würfelt der Router; der Name ist „HoLiTherm-“ mit vier Zeichen. Als Funkkanal nimmt er
+    von 15, 20 und 25 den, auf dem der Stick am wenigsten hört – nie den von Zigbee. Root behält eine Kopie des Netzes
+    (`/var/lib/holitherm-thread/network.json`, nur für root lesbar): Nach dem Entfernen oder mit einem anderen Stick
+    kommt dasselbe Netz wieder, und Geräte darin müssten nicht neu angelernt werden. Der Schlüssel steht nie im Status,
+    auf der Seite oder in „Protokoll speichern“.
+  - **Was sich im Heimnetz ändert:** Der Pi reicht IPv6 zwischen dem Heimnetz und dem Funknetz weiter und sagt den
+    Geräten im Heimnetz, dass der Weg ins Funknetz über ihn führt. Einen Weg ins Internet bietet er nicht an. Eigene
+    Adressen vergibt er nur, wenn es im Heimnetz sonst keine IPv6-Adressen gibt. **Anhalten** und **Entfernen** machen
+    das rückgängig. Hat der Pi LAN und WLAN, nimmt der Router die Verbindung, die steht, zuerst das Kabel; fällt sie aus,
+    startet er mit der anderen neu.
+  - **Aussetzer:** Die App fragt den Router alle 5 Sekunden, ob sein Funknetz steht. Fehlt es zweimal hintereinander, zählt
+    das als Aussetzer; die Seite nennt die Zahl und von den letzten zehn Uhrzeit, Dauer und Grund. Nicht gezählt wird,
+    solange der Router angehalten ist oder gerade an ihm gearbeitet wird. „Stick-Fehler“ zählt der Router selbst, seit dem
+    letzten Start des Pi: So oft hat der Stick nicht geantwortet oder ist von selbst neu gestartet. Kurze
+    Störungen fängt der Router selbst ab, ohne dass das Netz ausfällt. Ist der Stick abgezogen, wartet der Router auf ihn.
+  - **Woraus das Programm gebaut ist:** `thread/bauen.sh` baut es aus dem veröffentlichten Quelltext nach, mit denselben
+    Paketen Byte für Byte gleich. Die Lizenzen seiner Teile stehen in `thread/LIZENZEN.txt`. Es läuft nur auf 64-Bit-ARM
+    (Raspberry Pi mit 64-Bit-System). Meldungen: `journalctl -u holitherm-thread-router`.
+  - **Geprüft** in einem Linux wie auf dem Pi (Debian 13, 64-Bit-ARM) mit dem echten Router, aber mit nachgebautem Stick
+    und dem simulierten Funk von OpenThread: Einrichten, Abstürze und Hänger des Sticks, Abziehen, Neustart, Entfernen, und
+    dass ein Rechner im Heimnetz ein Gerät im Funknetz findet und erreicht. **Mit dem echten Stick, echtem Funk und einem
+    Matter-Gerät noch nicht.**
 - **Startet nicht:** Die Seite sagt es und zeigt die letzten Meldungen von Zigbee2MQTT (Passwörter und Schlüssel
   darin versteckt), daneben „Neu starten“. Meldungen: `journalctl -u holitherm-zigbee2mqtt`.
 
@@ -1523,11 +1553,18 @@ das Nachsehen zweimal am Tag; und SONOFFs echten Eintrag für den MG24. Die Rahm
 mit Rahmen aus Protokollen echter Sticks; ob der echte SONOFF-Stick die echte Datei so annimmt, prüfen sie nicht – das
 hat der echte Stick am 29.11.2026 gezeigt (7.4.5 → 9.1.1). „Als Thread-Stick einrichten“ (ab 0.5.8) prüft
 `tests/test_thread.py` mit zwei nachgebauten Sticks: Der eine bleibt der Zigbee-Stick, der andere bekommt die
-Thread-Firmware – von EmberZNet aus, aus dem Flash-Modus und als Ersatz einer älteren Thread-Firmware; dazu eine
+Thread-Firmware – von EmberZNet aus (das hat der echte Stick am 22.12.2026 gezeigt), aus dem Flash-Modus und als Ersatz
+einer älteren Thread-Firmware; dazu eine
 Thread-Firmware, die ihren Flash-Modus nicht öffnet, Abbrüche, eine Datei, die keine Thread-Firmware ist, eine mit
 falscher Prüfsumme, ein Stick, der schweigt, und einer, den ein anderes Programm belegt; außerdem, dass der Zigbee-Stick
 nie gemeint sein kann und „Zigbee einrichten“ den Thread-Stick nie nimmt. Die Prüfsumme der Spinel-Rahmen vergleichen
-sie mit dem Prüfwert aus dem Standard; wie SONOFFs echte Thread-Firmware antwortet, prüfen sie nicht.
+sie mit dem Prüfwert aus dem Standard; wie SONOFFs echte Thread-Firmware antwortet, prüfen sie nicht. Den Thread-Router
+(ab 0.5.19) prüft `tests/test_thread_router.py`: Das mitgebrachte Programm wird wirklich ausgepackt und mit seiner
+Prüfsumme verglichen, aber nicht gestartet; den Router spielt `tests/fake_router.py` mit den Antworten, die der echte in
+einem Test-Linux gab. Geprüft werden Einrichten, Starten, Anhalten und Entfernen, der ruhigste Funkkanal, ein anderer
+Stick mit dem Netz von früher, ein erstes Einrichten, das misslingt, ein Pi ohne 64-Bit-System, IPv6 oder Netzwerk, ein
+Update, dass Schlüssel und Netz nirgends auftauchen, und was als Aussetzer zählt – auch nach einem Neustart der App. Ob
+Stick und Funk zuverlässig sind, prüfen die Tests nicht.
 „Gleichmäßig“ (ab 0.5.7) prüft `tests/test_valve.py`: die
 Regeln mit erfundenen Temperaturen, dazu ein gerechneter Raum (Heizkörper, Wände, Nacht und Morgen), in dem die
 Öffnung gleichmäßig bleibt statt zwischen 5 und 60 % zu springen, auch mit einem zu starken Heizkörper; in der App
@@ -1559,7 +1596,7 @@ er Befehle verliert, prüfen die Tests nicht.
 - Strom, Teil 3: ein Wächter für Kühlschrank und Gefriergerät; später die Spülmaschine (Durchgänge wie bei
   Waschmaschine und Trockner) und der Stromzähler des Hauses.
 - Heizungen zusätzlich in Apple Home einbinden.
-- Matter mit Thread, nach dem Thread-Stick (0.5.8): der Thread-Router auf dem Pi, dann das Matter-Programm
+- Matter mit Thread, nach dem Thread-Stick (0.5.8) und dem Thread-Router (0.5.19): das Matter-Programm
   (matterjs-server) und Matter-Thermostate als Heizungen.
 
 ## Lizenz
@@ -1573,3 +1610,6 @@ HoLiTherm wird ohne jede Gewährleistung bereitgestellt.
 
 Die Schrift Atkinson Hyperlegible Next (Braille Institute; lateinischer Teil, von Google Fonts) in `web/fonts/` steht
 unter der SIL Open Font License 1.1 (siehe [web/fonts/OFL.txt](web/fonts/OFL.txt)).
+
+Das Programm des Thread-Routers in `thread/` ist der OpenThread Border Router; für seine Teile gelten eigene, freie
+Lizenzen, und dort steht auch, wo der Quelltext liegt (siehe [thread/LIZENZEN.txt](thread/LIZENZEN.txt)).

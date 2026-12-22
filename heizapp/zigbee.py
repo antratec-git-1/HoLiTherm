@@ -3,8 +3,8 @@
 Die Thermostate funken mit Zigbee. Dafür braucht der Pi drei Programme: Zigbee2MQTT (spricht über den USB-Stick mit
 den Thermostaten), Mosquitto (reicht die Nachrichten zwischen Zigbee2MQTT und dieser App weiter) und Node.js (darauf
 läuft Zigbee2MQTT). Die App darf am System nichts ändern. Sie legt nur zigbee-request.json in ihren Datenordner, darin
-steht eine Aktion (status, install, remove, setup, start, stop, restart, firmware) – bei „setup“ dazu der Funkkanal und
-der Stick –, und holitherm-zigbee.path startet daraufhin als root „install.py --zigbee“. Welche Versionen das lädt,
+steht eine Aktion (ZIGBEE_ACTIONS in install.py) – bei „setup“ dazu der Funkkanal und der Stick, bei „thread“ der
+Stick –, und holitherm-zigbee.path startet daraufhin als root „install.py --zigbee“. Welche Versionen das lädt,
 steht fest in install.py; jede Datei wird nach dem Laden geprüft. Fortschritt und Ergebnis schreibt es nach
 zigbee-status.json, am Ende immer mit dem Stand der Programme und des Dienstes von Zigbee2MQTT.
 
@@ -29,6 +29,11 @@ sie (Größe und SHA-256 aus der Liste), hält Zigbee2MQTT an, spielt sie über 
 startet Zigbee2MQTT wieder – zwei bis drei Minuten, die Seite verfolgt das wie eine Installation. Die angelernten Geräte
 bleiben im Netz.
 
+„Als Thread-Stick einrichten“ (Aktion thread, ab 0.5.8) gibt einem zweiten Stick die Thread-Firmware, „Thread-Router
+einrichten“ (Aktion router, ab 0.5.19) startet den Router, der über ihn das Funknetz für Matter-Geräte mit Thread
+aufspannt. Sein Programm bringt HoLiTherm mit, geladen wird dafür nichts. router-start, router-stop und router-remove
+starten, stoppen und entfernen ihn; ob sein Netz steht, sieht die App selbst nach (heizapp.thread_router).
+
 Den Reiter gibt es nur, wenn HoLiTherm mit install.py eingerichtet ist: dessen systemd-Unit setzt
 HEIZAPP_ZIGBEE_DIR.
 """
@@ -46,17 +51,22 @@ from pathlib import Path
 
 from .funknetz import PI
 from .service import ActionError
+from .thread_router import ThreadRouter
 from .zigbee_net import FINE_STEP, IEEE, ZigbeeNet
 
 log = logging.getLogger(__name__)
 REQUEST, STATUS = "zigbee-request.json", "zigbee-status.json"
 PARTS = ("node", "pnpm", "zigbee2mqtt")
 PHASES = ("check", "mosquitto", "node", "pnpm", "zigbee2mqtt", "dependencies", "build", "finish", "remove",
-          "firmware-load", "firmware-stop", "firmware-enter", "firmware-write", "firmware-check", "firmware-start")
+          "firmware-load", "firmware-stop", "firmware-enter", "firmware-write", "firmware-check", "firmware-start",
+          "router-check", "router-program", "router-start", "router-channel", "router-network", "router-wait")
 PICKUP = 15.0              # seconds: by then the root service has taken the request (it starts within a second)
 ANSWER = 90.0              # seconds for „status“
 TIMES = {"install": 65 * 60.0, "remove": 10 * 60.0,   # systemd stops the root service after 60 minutes …
-         "firmware": 20 * 60.0, "thread": 20 * 60.0}   # … a stick's firmware takes two to three
+         "firmware": 20 * 60.0, "thread": 20 * 60.0,   # … a stick's firmware takes two to three …
+         "router": 10 * 60.0}                          # … the Thread router half a minute
+ROUTER_WORK = ("thread", "router", "router-start", "router-stop", "router-remove")   # while one of these goes on, a
+                                                                                     # network that does not stand is no drop-out
 RESTART_WAIT = 120.0       # seconds Zigbee2MQTT has after „Zigbee neu starten“ to be back (it sets the stick back first)
 RESTART_GAP = 5 * 60.0     # seconds between two restarts asked for at the page – anyone there may ask, without PIN
 AUTO_GAP = 6 * 3600.0      # seconds at least between two restarts the app does by itself
@@ -80,12 +90,17 @@ BUSY = {"install": "Die Zigbee-Programme werden gerade installiert – das dauer
         "firmware": "Die Firmware des Zigbee-Sticks wird gerade aufgespielt – das dauert zwei bis drei Minuten. Bitte "
                     "den Stick so lange nicht abziehen.",
         "thread": "Der Thread-Stick wird gerade eingerichtet – das dauert zwei bis drei Minuten. Bitte den Stick so "
-                  "lange nicht abziehen."}
+                  "lange nicht abziehen.",
+        "router": "Der Thread-Router wird gerade eingerichtet – das dauert etwa eine halbe Minute.",
+        "router-start": "Der Thread-Router wird gerade gestartet – einen Moment bitte.",
+        "router-stop": "Der Thread-Router wird gerade angehalten – einen Moment bitte.",
+        "router-remove": "Der Thread-Router wird gerade entfernt – einen Moment bitte."}
 FAILED = {"status": "Das Nachsehen hat nicht geklappt.", "setup": "Das Einrichten hat nicht geklappt.",
           "start": "Das Starten hat nicht geklappt.", "stop": "Das Anhalten hat nicht geklappt.",
-          "restart": "Der Neustart hat nicht geklappt."}
+          "restart": "Der Neustart hat nicht geklappt.", "router-start": "Das Starten hat nicht geklappt.",
+          "router-stop": "Das Anhalten hat nicht geklappt.", "router-remove": "Das Entfernen hat nicht geklappt."}
 WHAT = {"install": "Installation", "remove": "Entfernen", "firmware": "Stick-Firmware",   # the jobs, for the log
-        "thread": "Thread-Stick"}
+        "thread": "Thread-Stick", "router": "Thread-Router"}
 INTERRUPTED = {   # a job that was still running when the Pi started anew (or the power was gone)
     "install": "Die Installation wurde unterbrochen (Neustart oder Strom weg?). Bitte noch einmal „Installieren“ "
                "drücken.",
@@ -93,7 +108,9 @@ INTERRUPTED = {   # a job that was still running when the Pi started anew (or th
     "firmware": "Das Aufspielen der Stick-Firmware wurde unterbrochen (Neustart oder Strom weg?). Bitte noch einmal "
                 "„Stick-Firmware aufspielen“ drücken.",
     "thread": "Das Einrichten des Thread-Sticks wurde unterbrochen (Neustart oder Strom weg?). Bitte noch einmal „Als "
-              "Thread-Stick einrichten“ drücken."}
+              "Thread-Stick einrichten“ drücken.",
+    "router": "Das Einrichten des Thread-Routers wurde unterbrochen (Neustart oder Strom weg?). Bitte noch einmal "
+              "„Thread-Router einrichten“ drücken."}
 VERSION = re.compile(r"[0-9][0-9A-Za-z.+~:-]{0,40}")
 PORT = re.compile(r"[\w.:+-]{1,200}")
 # the stick's name under /dev/serial/by-id, e.g. usb-SONOFF_SONOFF_Dongle_Plus_MG24_…-if00-port0
@@ -180,7 +197,8 @@ def _programs(value) -> dict | None:
 
 def _thread(value: dict) -> dict | None:
     """The Thread stick as the root service reported it: {"port" (None while there is none), "plugged", "firmware",
-    "at", "candidates" (sticks that could become it), "model", "newest" (in its maker's list), "checked", "error"}."""
+    "at", "candidates" (sticks that could become it), "model", "newest" (in its maker's list), "checked", "error",
+    "router" (the Thread router on it, _router; None while there is no Thread stick)}."""
     port, candidates = value.get("port"), value.get("candidates")
     port = port if isinstance(port, str) and PORT.fullmatch(port) else None
     found = [item for item in candidates if isinstance(item, str) and PORT.fullmatch(item)][:4] \
@@ -190,11 +208,27 @@ def _thread(value: dict) -> dict | None:
     return {"port": port, "plugged": port is not None and value.get("plugged") is True,
             "firmware": _version(value.get("firmware")), "at": _text(value.get("at"), 40), "candidates": found,
             "model": _text(value.get("model"), 80), "newest": _version(value.get("newest")),
-            "checked": _text(value.get("checked"), 40), "error": _text(value.get("error"), 300)}
+            "checked": _text(value.get("checked"), 40), "error": _text(value.get("error"), 300),
+            "router": _router(value.get("router")) if port else None}
+
+
+def _router(value) -> dict | None:
+    """The Thread router as the root service reported it: whether this Pi can have it ("arch_ok"), its service, its stick
+    ("port"), its radio network ("name", "channel") and how often the stick failed it since the Pi's last start."""
+    if not isinstance(value, dict):
+        return None
+    port, counters = value.get("port"), value.get("counters")
+    return {**{key: value.get(key) is True for key in ("arch_ok", "present", "enabled", "active", "failed")},
+            "restarts": _number(value.get("restarts"), 0, 1 << 30) or 0, "log": _text(value.get("log"), 4000),
+            "version": _version(value.get("version")), "name": _text(value.get("name"), 32),
+            "port": port if isinstance(port, str) and PORT.fullmatch(port) else None,
+            "channel": _number(value.get("channel"), 11, 26),
+            "counters": {key: _number(counters.get(key), 0, 1 << 32) or 0
+                         for key in ("timeouts", "resets", "restored", "errors")} if isinstance(counters, dict) else None}
 
 
 class Zigbee:
-    def __init__(self, folder: str | os.PathLike | None, poll: float = 0.25):
+    def __init__(self, folder: str | os.PathLike | None, poll: float = 0.25, router: ThreadRouter | None = None):
         self.folder = Path(folder) if folder else None
         self.poll, self.pickup, self.answer, self.times = poll, PICKUP, ANSWER, dict(TIMES)
         self._lock = threading.Lock()                 # guards the fields below
@@ -219,6 +253,8 @@ class Zigbee:
         self.net.on_counters = self._counters
         self.net.on_paired = self._paired
         self.net.on_again = self._again
+        self.router = router or ThreadRouter(None)   # does the Thread router's network stand?
+        self.router.meant = self._router_meant
         if self.folder:
             status = self._read_status()
             if status:
@@ -234,6 +270,7 @@ class Zigbee:
         if not self.supported:
             return
         self.net.start()
+        self.router.start()
         with self._lock:
             job = self._job if self._adopted and self._job and self._job["state"] == "running" else None
         if job:
@@ -244,6 +281,13 @@ class Zigbee:
 
     def stop(self) -> None:
         self.net.stop()
+        self.router.stop()
+
+    def _router_meant(self) -> bool:
+        """The Thread router is set up and switched on, and nobody works on it just now: its network has to stand."""
+        with self._lock:
+            router = ((self._info or {}).get("thread") or {}).get("router") or {}
+            return router.get("present") is True and router.get("enabled") is True and self._doing not in ROUTER_WORK
 
     # ------------------------------------------------------------------ what the page shows
     def view(self) -> dict:
@@ -256,7 +300,7 @@ class Zigbee:
             result = {"supported": True, "programs": dict(self._info) if self._info else None, "at": self._at,
                       "job": dict(self._job) if self._job else None, "busy": self._doing, "error": self._error,
                       "restarted": dict(self._restarted) if self._restarted else None}
-        result["net"] = self.net.view()
+        result["net"], result["router"] = self.net.view(), self.router.view()
         return result
 
     # ------------------------------------------------------------------ the actions
@@ -540,6 +584,26 @@ class Zigbee:
             raise ActionError("Bitte den Stick wählen, der der Thread-Stick werden soll.", 400)
         return self._start("thread", {"port": port})
 
+    def set_up_router(self) -> dict:
+        """„Thread-Router einrichten“ (at the Thread stick, from 0.5.19): the root service starts the router that comes
+        with HoLiTherm, with a radio network of its own on a free channel. Zigbee goes on meanwhile. Answers at once, the
+        page follows the job."""
+        return self._start("router")
+
+    def router_service(self, on) -> dict:
+        """„Starten“ and „Anhalten“ of the Thread router."""
+        if not isinstance(on, bool):
+            raise ActionError("Ungültige Anfrage.", 400)
+        result = self._quick("router-start" if on else "router-stop")
+        self.router.wake()
+        return result
+
+    def remove_router(self) -> dict:
+        """„Entfernen“ of the Thread router; the root service keeps its network."""
+        result = self._quick("router-remove")
+        self.router.forget()
+        return {**result, "zigbee": self.view()}
+
     def _start(self, action: str, params: dict | None = None) -> dict:
         self._require()
         with self._lock:
@@ -730,4 +794,5 @@ class Zigbee:
                         log.warning("Zigbee: %s fehlgeschlagen – %s%s", what, job["message"] or "ohne Meldung",
                                     f"\n{job['details']}" if job["details"] else "")
                     self.net.wake()   # a new login (or none any more): no need to wait for the next try
+                    self.router.wake()
                 self._release(job["id"])   # in the same step, so the page never sees "done" but busy
