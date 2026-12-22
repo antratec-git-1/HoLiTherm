@@ -93,7 +93,8 @@ FAULTS = {"temperature_sensor_issue_detected": "Temperaturfühler gestört",
           "unknown": "unbekannte Störung"}
 BATTERY_FAULTS = ("battery_too_low_please_replace_the_batteries", "battery_status_abnormal")
 NOT_ANSWERED = ("Das Thermostat hat nicht rechtzeitig geantwortet – vielleicht ist es zu weit vom Pi weg. Am Thermostat "
-                "einmal die mittlere Taste drücken und noch einmal versuchen.")
+                "einmal die mittlere Taste drücken und noch einmal versuchen. Blinkt dann das Verbindungszeichen, muss es "
+                "neu angelernt werden.")
 # what a field of the AeroFlow is called at the thermostat when the app writes it, and its range and step (0.1 °C)
 WRITABLE = {"setpoint": ("occupied_heating_setpoint", 50, 300, 5), "manual_sp": ("occupied_heating_setpoint", 50, 300, 5),
             "temp_corr": ("local_temperature_calibration", -CORR_MAX, CORR_MAX, CORR_STEP),
@@ -261,7 +262,8 @@ class Thermostat:
             self.net.send(self.ieee, {"local_temperature": ""}, "get")   # its answer brings it back, if it hears us
         if silent >= LOST_AFTER:
             raise NoAnswer(f"Das Thermostat hat sich seit {int(silent // 3600)} Stunden nicht gemeldet – am Thermostat "
-                           "einmal die mittlere Taste drücken.")
+                           "einmal die mittlere Taste drücken. Blinkt dann das Verbindungszeichen, muss es neu angelernt "
+                           "werden.")
         return st
 
     def _boost_left(self, st: dict) -> int | None:

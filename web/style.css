@@ -808,3 +808,10 @@ button.danger-solid { background: var(--danger-fill); border-color: var(--danger
 .zigbee-list .zigbee-facts, .zigbee-list .zigbee-ieee { display: block; margin: 2px 0 0; }
 .zigbee-list .zigbee-ieee { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
 .zigbee-list .dot { align-self: flex-start; margin-top: 6px; }   /* next to the name, not the middle of the lines */
+.add-via { margin: 10px 0; }   /* „Anlernen über“ */
+.add-via p { margin: 0; }
+.silent-help { display: block; margin-top: 4px; font-size: 14px; }
+.net-list .radio-devices { list-style: none; margin: 6px 0 0; padding: 0; }   /* „Funknetz“: what hangs on a station */
+.net-list .radio-devices li { display: block; padding: 3px 0; border: 0; }
+.radio-tips { margin: 0; padding-left: 20px; }
+.radio-tips li { margin: 0 0 8px; }

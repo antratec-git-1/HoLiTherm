@@ -122,7 +122,9 @@ class AftercareTest(Base):
         self.assertEqual([(n["id"], n["device"]) for n in notices], [("neustart-" + TRV, TRV)])
         self.assertRegex(notices[0]["text"], r"^Das Thermostat „Thermostat 0E01“ meldet sich seit dem Zigbee-Neustart "
                                              + AT + r" nicht mehr – bitte einmal die mittlere Taste am Thermostat "
-                                             r"drücken\.$")
+                                             r"drücken\. Blinkt dann das Verbindungszeichen, muss es neu angelernt "
+                                             r"werden\. Sonst kurz nachsehen, ob „Automatik“ noch an ist: Die Taste kann "
+                                             r"das umschalten\.$")
         self.service._aftercare_check()   # said once
         self.report(TRV)   # its button was pressed
         with self.assertLogs("heizapp", "INFO") as said:

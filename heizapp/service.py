@@ -45,6 +45,7 @@ ZIGBEE_START_GRACE = 5 * 60   # seconds after the app's start in which a thermos
 ROOM_FRESH = 10 * 60     # seconds: a room sensor's reading the app gives a W600 is at most this old (read every minute)
 SUMMARY_EVERY = 15 * 60   # seconds between two lines „Stand: …“ in the log
 RESTORE_SETTLE = 60       # seconds after a firmware update until the app writes the thermostat's settings back …
+RESTORE_PAIRED = 20       # … after it was paired again: Zigbee2MQTT sets it up first, that takes a few seconds
 RESTORE_RETRY = 5 * 60    # … and between attempts while it does not confirm them
 RESTORE_TRIES = 3
 RESTORE_KEEP = 24 * 3600  # seconds the page says what came back
@@ -87,7 +88,10 @@ CLIMATE_SILENT = 2 * 3600   # seconds without a word after which a Zigbee room s
 AFTERCARE = 70 * 60       # seconds: a thermostat, room sensor or motion sensor that spoke within this time before
                           # Zigbee2MQTT started anew has to speak again within this time after – else it lost the
                           # network (29.11.2026: the thermostat after the restart, until its button was pressed)
-CARE_HINT = {"thermostat": ("Das Thermostat", "bitte einmal die mittlere Taste am Thermostat drücken"),
+# what to do then – a blinking sign: the thermostat lost the network and looks for one (21.12.2026, the real one)
+CARE_HINT = {"thermostat": ("Das Thermostat", "bitte einmal die mittlere Taste am Thermostat drücken. Blinkt dann das "
+                            "Verbindungszeichen, muss es neu angelernt werden. Sonst kurz nachsehen, ob „Automatik“ noch "
+                            "an ist: Die Taste kann das umschalten"),
              "climate": ("Der Raumfühler", "bitte kurz die Taste am Fühler drücken"),
              "detector": ("Der Bewegungsmelder", "bitte kurz die Taste am Bewegungsmelder drücken")}
 CLOCK = re.compile(r"([01]\d|2[0-3]):[0-5]\d")   # a time of day, 22:00
@@ -316,7 +320,11 @@ class Service:
         self._climate_said: dict[str, str] = {}    # Zigbee room sensor -> what the log said of it last (ok, silent …)
         self._sensors_polled = self._sensors_saved = self._sensors_searched = 0.0
         self._last_heal = 0.0
-        self._restore: dict[str, dict] = {}   # thermostat -> its settings coming back after a firmware update
+        self._restore: dict[str, dict] = {}   # thermostat -> its settings coming back after a firmware update – or
+                                              # after it was paired again ("paired")
+        self._pairing: dict[str, tuple[float, object]] = {}   # thermostat -> (since when the app keeps its settings, for
+                                                              # a search it may be paired again in: time.time(), its
+                                                              # driver, which keeps them)
         self._steady: dict[str, valve.Steady] = {}   # thermostat -> „Gleichmäßig“ (heizapp.valve), as data.json says
         self._started = time.monotonic()               # the app's start (ZIGBEE_START_GRACE)
         self._steady_lock = threading.Lock()
@@ -468,6 +476,8 @@ class Service:
         net.on_motion = self._on_motion   # someone moves at a motion sensor – or no longer
         net.on_daylight = self._on_daylight   # one without lux said whether it is bright
         net.on_online = self._zigbee_back   # Zigbee2MQTT started (anew)
+        net.on_search = self._search_begins   # a thermostat may be paired again in it
+        net.name_of = self._zigbee_name   # for „Funknetz prüfen“ and „Anlernen über“
         self._sync_thermostats()
 
     def _zigbee_back(self) -> None:
@@ -491,6 +501,17 @@ class Service:
         if watched:
             log.info("Zigbee: Zigbee2MQTT ist neu gestartet – die App achtet %d Min. lang darauf, dass sich %d "
                      "Batteriegerät(e) wieder melden", AFTERCARE // 60, watched)
+
+    def _zigbee_name(self, ieee: str, kind: str | None) -> str | None:
+        """What the app calls a device of the Zigbee network (kind: heizapp.funknetz.KINDS) – None: it has no name here."""
+        data = self.store.data
+        if kind == "thermostat":
+            return (data["heaters"].get(ieee) or {}).get("name")
+        if kind == "climate":
+            return self._sensor_name(ieee, data) if ieee in data["sensors"] else None
+        name = {"plug": self._plug_name, "light": self._light_name, "button": self._button_name,
+                "detector": self._detector_name}.get(kind or "")
+        return name(ieee, data) if name else None
 
     def _battery_devices(self) -> dict[str, str]:
         """ieee -> thermostat | climate | detector: the paired devices that sleep and speak by themselves."""
@@ -636,6 +657,7 @@ class Service:
             log.info("%s (%s) gehört zu keiner Heizung mehr", plug_name, ieee)
         with self._restore_lock:
             self._restore.pop(ieee, None)
+            self._pairing.pop(ieee, None)
         with self._steady_lock:
             self._steady.pop(ieee, None)
         self._sync_thermostats()
@@ -962,11 +984,54 @@ class Service:
         return {"message": "Das Einspielen hat begonnen. Es dauert 10 bis 100 Minuten – das Thermostat heizt dabei "
                            "weiter und startet am Ende kurz neu."}
 
+    def _search_begins(self) -> None:
+        """A search for Zigbee devices: a thermostat may be paired again in it. For that its wheel is turned until it is
+        off, and reset it may have forgotten everything – so the app remembers its settings now, with what it sets from
+        now on. A search that starts anew over another station changes nothing of that: it may be off by now."""
+        for e in [x for x in self.entries if x.zigbee]:
+            updating = (e.device.info()["ota"] or {}).get("state") == "running"
+            with self._restore_lock:
+                job = self._restore.get(e.id)
+                if updating or e.id in self._pairing or (job and job["state"] in ("waiting", "busy")):
+                    continue
+                if e.device.keep_settings():
+                    self._pairing[e.id] = (time.time(), e.device)
+                else:   # it has not reported any setting yet
+                    e.device.forget_settings()
+
+    def _paired_again(self) -> None:
+        """Every look of the poller: a thermostat that was paired again in the search gets its settings back; once the
+        search is over, those of the others are forgotten."""
+        if not self._pairing:
+            return
+        searching, entries = self.zigbee.searching(), {e.id: e for e in self.entries}
+        for ieee, (since, device) in list(self._pairing.items()):
+            e, joined = entries.get(ieee), self.zigbee.joined(ieee)
+            paired = joined is not None and joined > since
+            known = e is not None and e.device is device   # else it left, and the app knew neither name nor room of it
+            if known and searching and not paired:
+                continue
+            with self._restore_lock:
+                if self._pairing.pop(ieee, None) is None or not known:
+                    continue
+                job = self._restore.get(ieee)
+                if job and job["state"] in ("waiting", "busy"):   # a firmware update began meanwhile: it needs them
+                    continue
+                if paired:
+                    self._restore[ieee] = {"state": "waiting", "done": joined, "next": 0.0, "tries": 0, "text": None,
+                                           "at": None, "paired": True}
+                else:
+                    e.device.forget_settings()
+            if paired:
+                self._step(e, "app", "Neu angelernt – die Einstellungen von vorher kommen gleich zurück")
+
     def _after_updates(self) -> None:
         """After a firmware update a thermostat may have forgotten its settings: the real TRV-ZBT came back from
         1.1.0 → 1.1.3 (25.11.2026) „ab Werk“ instead of „sanft“, and switched off. So once an update is done and the
         thermostat has had a minute to settle, the app writes back what it had (Thermostat.keep_settings – with what
-        was set during the update). After a failed update the thermostat keeps its settings: nothing to do."""
+        was set during the update). After a failed update the thermostat keeps its settings: nothing to do. The same after
+        a thermostat was paired again (_paired_again)."""
+        self._paired_again()
         if not self._restore:
             return
         now = time.time()
@@ -979,7 +1044,7 @@ class Service:
                     if now - job["at"] > RESTORE_KEEP:
                         self._restore.pop(e.id, None)
                     continue
-            ota = (e.device.info()["ota"] or {}).get("state")
+            ota = "done" if job.get("paired") else (e.device.info()["ota"] or {}).get("state")
             if ota == "running":
                 continue
             if ota != "done":   # failed – or its result is a day old and the thermostat never came back
@@ -992,13 +1057,15 @@ class Service:
                 continue
             with self._restore_lock:
                 job["done"] = job["done"] or now
-                if now - job["done"] < RESTORE_SETTLE or now < job["next"] or not e.online:
+                settle = RESTORE_PAIRED if job.get("paired") else RESTORE_SETTLE
+                if now - job["done"] < settle or now < job["next"] or not e.online:
                     continue
                 job["state"] = "busy"
             self._pool.submit(self._restore_settings, e, job)
 
     def _restore_settings(self, e: HeaterState, job: dict) -> None:
-        """Write back the settings from before the firmware update – in the pool: it may take a minute."""
+        """Write back the settings from before the firmware update or the pairing – in the pool: it may take a minute."""
+        what = "Anlernen" if job.get("paired") else "Update"
         try:
             differed, written = e.device.restore_settings()
         except Exception as exc:   # not confirmed (or something unexpected): again in 5 minutes, 3 times in all
@@ -1012,21 +1079,21 @@ class Service:
                     job.update(state="waiting", next=time.time() + RESTORE_RETRY)
             if last:
                 e.device.forget_settings()
-                log.warning("Thermostat %s: Einstellungen nach dem Update nicht zurückgestellt (%s) – bitte Regelung, "
-                            "Aus/Automatik/Ein und Heizplan prüfen", self._who(e), reason)
-                self._step(e, "fehler", f"Einstellungen nach dem Update nicht zurückgestellt ({reason}) – bitte "
+                log.warning("Thermostat %s: Einstellungen nach dem %s nicht zurückgestellt (%s) – bitte Regelung, "
+                            "Aus/Automatik/Ein und Heizplan prüfen", self._who(e), what, reason)
+                self._step(e, "fehler", f"Einstellungen nach dem {what} nicht zurückgestellt ({reason}) – bitte "
                                         "Regelung, Aus/Automatik/Ein und Heizplan prüfen")
             else:
-                log.info("Thermostat %s: Zurückstellen nach dem Update hat nicht geklappt (%s) – nächster Versuch in "
-                         "%d Minuten", self._who(e), reason, RESTORE_RETRY // 60)
+                log.info("Thermostat %s: Zurückstellen nach dem %s hat nicht geklappt (%s) – nächster Versuch in "
+                         "%d Minuten", self._who(e), what, reason, RESTORE_RETRY // 60)
             return
         text = self._describe(e, written)
         with self._restore_lock:
             job.update(state="done", at=time.time(), text=text)
-        log.info("Thermostat %s nach dem Update zurückgestellt: %s – %s", self._who(e), text,
+        log.info("Thermostat %s nach dem %s zurückgestellt: %s – %s", self._who(e), what, text,
                  f"es meldete vorher: {self._describe(e, differed, 'einen anderen Heizplan')}" if differed
                  else "es meldete nichts Abweichendes")
-        self._step(e, "app", f"Nach dem Update zurückgestellt: {text}")
+        self._step(e, "app", f"Nach dem {what} zurückgestellt: {text}")
         self.refresh(e, full=True)
 
     @staticmethod
@@ -1035,11 +1102,12 @@ class Service:
         return (w600 if e.w600 else trv).describe(values, plan)
 
     def _restore_view(self, ieee: str) -> dict | None:
-        """For the page: the settings coming back after a firmware update – {state: waiting | done | failed, text}."""
+        """For the page: the settings coming back after a firmware update – or, with "paired", after it was paired again –
+        {state: waiting | done | failed, text}."""
         with self._restore_lock:
             job = self._restore.get(ieee)
             return None if job is None else {"state": "waiting" if job["state"] == "busy" else job["state"],
-                                             "text": job["text"]}
+                                             "text": job["text"], **({"paired": True} if job.get("paired") else {})}
 
     def refresh(self, e: HeaterState, full: bool = False) -> None:
         with e.refresh_lock:

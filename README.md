@@ -170,8 +170,9 @@ App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener 
   über Zigbee oder bei einem Raumfühler und einer Steckdose in beidem) · *Gefunden* (**Übernehmen**; ein Zigbee-Gerät meldet sich von
   selbst) · *Wohin?* (der Raum, bei einer Steckdose ab 0.4.19 erst, was an ihr hängt, dann ihre Heizung oder – ohne
   Heizung – ihr Raum). Kommen in einer Suche mehrere Zigbee-Geräte dazu, fragt die App ab 0.5.15 bei jedem nach Name und
-  Raum („1 von 2“) – bis 0.5.14 nur beim ersten, die anderen musste man danach einzeln suchen. Eine AeroFlow lässt
-  sich weiter von Hand mit
+  Raum („1 von 2“) – bis 0.5.14 nur beim ersten, die anderen musste man danach einzeln suchen. Ab 0.5.17 lässt sich bei
+  einem Zigbee-Gerät mit Batterie wählen, über welche Steckdose oder Lampe es funken soll (**Anlernen über**, siehe
+  [Funknetz](#zigbee-funknetz-prüfen-und-gezielt-anlernen)). Eine AeroFlow lässt sich weiter von Hand mit
   Adresse und Token eintragen. Jedes Gerät trägt das Schild „WLAN“ oder „Zigbee“; Raum, Heizung, Firmware und
   **Entfernen …** stehen direkt beim Gerät.
 - **Geräte-Liste filtern:** Im Tab „Geräte“ nach Raum filtern (Alle / je Raum / Nicht zugeordnet,
@@ -193,7 +194,9 @@ App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener 
   installieren, aktualisieren und entfernen und Zigbee mit einem Funkkanal einrichten; Thermostate unter „Geräte“
   anlernen und wieder entfernen. Angelernte Thermostate sind Heizungen der App wie die AeroFlow: Raum, Temperatur,
   Ein/Aus, Boost, Heizplan, Kalibrierung, dazu vier Arten zu regeln (Ab Werk, Sanft, Stufen, Gleichmäßig) und neue
-  Firmware per Knopf – siehe [Zigbee-Thermostate](#zigbee-thermostate-in-arbeit).
+  Firmware per Knopf – siehe [Zigbee-Thermostate](#zigbee-thermostate-in-arbeit). Ab 0.5.17 zeigt **Funknetz prüfen**
+  dort, welches Gerät über welche Steckdose oder Lampe funkt und wo der Funk schwach ist – siehe
+  [Funknetz](#zigbee-funknetz-prüfen-und-gezielt-anlernen).
 - **Protokoll** (Tab „Über“): die E-Mail-Adresse des Helfers eintragen, das ausführliche Protokoll für 24 Stunden
   einschalten, selbst ein Protokoll speichern – siehe [Protokoll](#protokoll-wenn-etwas-schiefgeht).
 - **IP-Adressen** (ab 0.4.17): Jede angezeigte IP-Adresse ist ein Link und öffnet die Seite des Geräts (Shelly, Pill,
@@ -690,7 +693,10 @@ einem Thermostat auslesen und ein Raumfühler für die SONOFF-Thermostate (beim 
   Stromausfall) 70 Minuten lang darauf, dass sich jedes Thermostat, jeder Zigbee-Raumfühler und jeder Bewegungsmelder
   wieder meldet, der sich in den 70 Minuten davor gemeldet hatte. Fehlt eins, steht auf der Startseite zum Beispiel:
   „Das Thermostat „Bad“ meldet sich seit dem Zigbee-Neustart um 08:15 nicht mehr – bitte einmal die mittlere Taste
-  am Thermostat drücken.“ (beim Raumfühler und Bewegungsmelder: „bitte kurz die Taste … drücken“). Der Hinweis geht,
+  am Thermostat drücken.“ (beim Raumfühler und Bewegungsmelder: „bitte kurz die Taste … drücken“). Ab 0.5.17 steht beim
+  Thermostat dabei: Blinkt danach das Verbindungszeichen, muss es
+  [neu angelernt](#zigbee-funknetz-prüfen-und-gezielt-anlernen) werden – sonst kurz nachsehen, ob „Automatik“ noch an ist,
+  denn die Taste schaltet auch zwischen Automatik und Handbetrieb um. Der Hinweis geht,
   sobald sich das Gerät meldet, oder mit „OK“. Lampen und Steckdosen hängen am Strom und finden von selbst zurück,
   Schalter melden sich nur, wenn man sie drückt – auf sie achtet die App dabei nicht. 70 Minuten, weil sich Fühler und
   Bewegungsmelder höchstens stündlich von selbst melden. Nach einem Neustart der App (etwa einem Update) gibt es den
@@ -752,7 +758,9 @@ einem Thermostat auslesen und ein Raumfühler für die SONOFF-Thermostate (beim 
   Nach etwa einer Minute steht das Gerät da („✓ angelernt“), und **Weiter** fragt nach Name und Raum (bei einer
   Steckdose: nach ihrer Heizung); ließ es sich nicht anlernen, steht dort **Entfernen …**. Mehrere Geräte gehen in
   derselben Suche: Nach **Fertig** oder **Später** kommt das nächste dran (ab 0.5.15); wird eins noch angelernt, wartet
-  die App darauf. Klappt es nicht, das Gerät zum Anlernen näher an den Pi bringen. **Abbrechen** oder das letzte
+  die App darauf. Klappt es nicht, das Gerät zum Anlernen näher an den Pi bringen – oder ab 0.5.17 unter **Anlernen
+  über** eine Zigbee-Steckdose in seiner Nähe wählen
+  ([Funknetz](#zigbee-funknetz-prüfen-und-gezielt-anlernen)). **Abbrechen** oder das letzte
   **Fertig** schließt das Zigbee-Netz wieder. Ist Zigbee noch nicht eingerichtet, führt der Ablauf zu „Verbindungen“ ›
   „Zigbee-Funk“.
 - **Entfernen …** (unter „Geräte“, bei einem Thermostat oder einer Steckdose) meldet es im Zigbee-Netz ab. Antwortet es nicht (es
@@ -785,7 +793,10 @@ einem Thermostat auslesen und ein Raumfühler für die SONOFF-Thermostate (beim 
 - **Batterie:** Bei 20 % oder weniger – oder wenn das Thermostat selbst warnt – steht auf der Startseite „Batterie im
   Thermostat bald wechseln“.
 - **Erreichbar** ist ein Thermostat, solange es sich in den letzten 2 Stunden gemeldet hat. Nach 30 Minuten Stille
-  fragt die App einmal nach seiner Temperatur. Schweigt es länger, hilft meist ein Druck auf die mittlere Taste.
+  fragt die App einmal nach seiner Temperatur. Schweigt es länger, einmal die mittlere Taste drücken. Blinkt dann das
+  Verbindungszeichen, hat es sein Netz verloren und muss neu angelernt werden – ab 0.5.17 steht dafür **Neu anlernen …**
+  bei ihm (*Geräte*); Name, Raum und Einstellungen bleiben. Die Taste schaltet auch zwischen Automatik und Handbetrieb um:
+  danach in der App nachsehen (gelernt am 21.12.2026 an einem echten SONOFF).
 - Die Uhr der Thermostate stellt Zigbee2MQTT.
 - **Regelung** (*Einrichtung › Geräte*, Zeile „Regelung“ mit den Knöpfen „Ab Werk“, „Sanft“, „Stufen“ und
   „Gleichmäßig“). Hat das
@@ -869,6 +880,46 @@ mit diesen Unterschieden:
   und die Temperatur wieder ein – wie bei den SONOFF.
 - **Nur simuliert geprüft** (`tests/test_w600.py`): Der echte W600 ist noch nicht da. Ob das Umstellen auf Zigbee so
   klappt, wie schnell er antwortet und wie oft Befehle verloren gehen, zeigt erst das echte Gerät.
+
+## Zigbee-Funknetz prüfen und gezielt anlernen
+
+Ab 0.5.17. Ein Zigbee-Gerät mit Batterie (Thermostat, Fühler, Schalter, Bewegungsmelder) funkt entweder direkt zum Pi
+oder über eine **Station** in seiner Nähe: eine Zigbee-Steckdose oder eine Zigbee-Lampe – die haben Strom und reichen
+Nachrichten weiter. Beim Anlernen sucht es sich eine davon aus und bleibt bei ihr, bis es sie verliert. Hängt ein
+Thermostat an einer Lampe, die jemand an der Wand ausschaltet, hat es so lange keine Verbindung.
+
+- **Funknetz prüfen** (*Einrichtung › Verbindungen › Zigbee-Funk*, Karte „Funknetz“): Zigbee2MQTT fragt den Stick und
+  jede Steckdose und Lampe nacheinander, welche Geräte sie hören. Das dauert bis zu zwei Minuten, mit einer Lampe ohne
+  Strom auch länger, und so lange reagieren die Zigbee-Geräte träge oder gar nicht. Darum prüft die App nur auf den Knopf,
+  nie von selbst – und nicht, während Geräte gesucht werden oder eine Firmware eingespielt wird. Die Seite darf dabei zu.
+- **Was dann da steht:** zuerst, was direkt am Pi hängt, dann jede Station mit den Geräten, die über sie funken, und wie
+  gut der Funk ist (gut, mittel oder schwach: ab 100, ab 40 und darunter, von höchstens 255). Bei jeder Station steht
+  auch ihr Funk zum Pi oder über welche andere sie vermutlich geht – Steckdosen und Lampen suchen sich ihren Weg selbst
+  und wechseln ihn. Wer nicht antwortet, steht unter „Keine Antwort“ (meist eine Lampe ohne Strom), ein Gerät, das keine
+  Station nennt, unter „Weg unbekannt“ und eins, das sich seither neu verbunden hat, unter „Seit der Prüfung neu
+  verbunden“. Manche Stationen sagen nicht, wie gut sie ein schlafendes Gerät hören; dann steht es auch nicht da.
+- **Tipps:** Ist der Funk schwach oder hängt ein Gerät mit Batterie an einer Lampe, sagt die Seite, was hilft – eine
+  Steckdose näher an die Geräte oder an den Pi stecken oder ein Gerät über eine andere Station anlernen – mit dem Knopf
+  **„…“ neu anlernen …** gleich dabei.
+- **Anlernen über** (bei **+ Gerät hinzufügen** für Thermostat, Raumfühler, Schalter und Bewegungsmelder): ab Werk
+  „automatisch“. Mit **Ändern** wählt man den Pi selbst, eine Steckdose oder eine Lampe; dann lässt nur diese Station
+  neue Geräte herein. Antwortet sie nicht, sagt es die Seite. Am besten ist eine Zigbee-Steckdose in der Nähe des Geräts.
+  Lampen und Steckdosen haben diese Wahl nicht: Sie wechseln ihren Weg ohnehin.
+- **Neu anlernen …** (an einem Tipp und bei einem Thermostat, das sich nicht mehr meldet): Name, Raum und Einstellungen
+  bleiben. Ein SONOFF dreht man zum Anlernen auf „aus“. Darum merkt sich die App bei jeder Suche, wie die Thermostate
+  eingestellt sind (Regelung, Modus und Temperatur, Heizplan, Korrektur, Frostschutz), und stellt es an einem neu
+  angelernten etwa 20 Sekunden später wieder ein – wie nach einem Firmware-Update, mit bis zu drei Versuchen. Das steht
+  beim Thermostat unter *Geräte* und in seinem Verlauf. Einen Schalter koppelt die App beim nächsten Druck neu, und ein
+  Raumfühler, der auf 0,2 °C gestellt war, wird es wieder.
+- **Nur simuliert geprüft:** mit erfundenen Netzkarten und nachgebauten Geräten (`tests/test_funknetz.py`) und in der
+  Demo. Offen ist, wie lange eine echte Prüfung dauert, was echte Steckdosen und Lampen über schlafende Geräte sagen und
+  ob sich die echten Geräte immer über die gewählte Station anmelden.
+- **Schnittstelle** (mit PIN): `POST /api/zigbee/check` startet die Prüfung und antwortet sofort (409, wenn gerade etwas
+  anderes läuft); `POST /api/zigbee/search` nimmt neben `on` auch `via`: `"pi"` oder die IEEE-Adresse einer Steckdose oder
+  Lampe. In `GET /api/zigbee` steht unter `net.check`: `running`, `seconds`, `error`, `at` und `result` – mit `stations`
+  (je Station `id`, `name`, `kind`, `lqi`, `strength`, `over` und ihre `devices`), `silent`, `unknown`, `changed`,
+  `stick_silent` und `tips`; unter `net.search.via` die gewählte Station. Im [Protokoll](#protokoll-wenn-etwas-schiefgeht)
+  steht jede Prüfung in einer Zeile mit den gemessenen Zahlen.
 
 ## Zigbee-Steckdosen mit Strommessung
 
@@ -1147,7 +1198,7 @@ einer Wechselschaltung.
   antwortet, kommt später dazu (ab 0.4.30 versucht es die App nach einer Minute wieder, dann alle 5 Minuten, und
   gleich nach einem Neustart von Zigbee; bis dahin steht am Schalter, welche Lampe er noch nicht direkt schaltet –
   mit „Zigbee neu starten“). Wird ein Schalter zurückgesetzt und neu angelernt, koppelt ihn die App beim nächsten
-  Druck neu.
+  Druck neu (ab 0.5.17 auch einen, den Zigbee2MQTT noch kennt).
 - **Abwechselnd an und aus:** Hue Smart Button und Hue Dimmschalter (2. Generation) senden beim Drücken abwechselnd
   „an“ und „aus“ – sie wissen nicht, ob das Licht gerade brennt. Hat inzwischen die App oder ein anderer Schalter
   geschaltet, geht ein Druck ins Leere. Läuft der Pi, merkt die App das und schaltet um, etwa eine Sekunde später
@@ -1234,7 +1285,8 @@ wieder aus, wenn eine Weile nichts mehr los ist – auch mehrere Melder im selbe
   ist nur simuliert geprüft; offen ist auch, wie lange der echte Melder nach der letzten Bewegung „Bewegung“ meldet.
   Mit einem echten SONOFF SNZB-03P (Firmware 2.2.1) am 21.12.2026, noch mit 0.5.14: Er wird erkannt, seine Bewegung
   schaltet das Licht ein, und sein „dunkel“ kam 0,48 Sekunden nach der Bewegung – so spricht auch der nachgebaute. „Nur,
-  wenn es dunkel ist“ mit ihm ist nur simuliert geprüft, ebenso, dass ab 0.5.16 kein Raum mehr auf einen anderen wartet.
+  wenn es dunkel ist“ mit ihm ist nur simuliert geprüft. Dass ab 0.5.16 kein Raum mehr auf einen anderen wartet, hat der
+  echte Pi am 21. und 22.12.2026 bei Bewegung gezeigt; bei Schaltern ist es nur simuliert geprüft.
 - **Schnittstelle:** mit PIN `PUT /api/detectors/<IEEE-Adresse>/name` (`{"name": "…"}`, leer für keinen), `…/room`
   (`{"room": "<Raum>"}`, `null` für keinen), `…/settings` (`{"sensitivity": "high"}` – einer der Werte in
   `sensitivities` – oder `{"led": true}`) und `PUT /api/rooms/<Raum>/motion` mit einem oder mehreren von `on`,
@@ -1444,7 +1496,12 @@ nach einem Neustart von Zigbee2MQTT passiert (ab 0.5.2), prüfen `tests/test_zig
 deren Antworten der nachgebaute Stick bis zum Neustart verwirft – auch eine, die danach noch schweigt) und
 `tests/test_aftercare.py` (ein Thermostat, das nach dem Neustart schweigt, bis seine Taste gedrückt wird; dazu ein
 Raumfühler, ein Bewegungsmelder, ein zweiter Neustart, „OK“ und ein entferntes Gerät); ob echte Geräte sich so
-verhalten, prüfen die Tests nicht. Das Aufspielen der Stick-Firmware (ab 0.5.3) prüft `tests/test_stick.py` mit
+verhalten, prüfen die Tests nicht. „Funknetz prüfen“ und das gezielte Anlernen (ab 0.5.17) prüft
+`tests/test_funknetz.py`: mit erfundenen Netzkarten, was die Seite daraus liest und rät – ein Gerät, das zwei Stationen
+nennen, Werte, die nichts sagen, eine Karte, die keine ist –, und mit dem nachgebauten Zigbee2MQTT eine Lampe ohne Strom,
+ein Neustart mitten in der Prüfung, die Suche nur über eine Station, eine Station, die nicht antwortet, und ein Schalter,
+ein Fühler und ein Thermostat, die es beim neuen Anlernen schon kennt: Was am Thermostat eingestellt war, kommt danach
+zurück, auch wenn es zum Anlernen ausgeschaltet wurde. Wie ein echtes Netz antwortet, prüfen die Tests nicht. Das Aufspielen der Stick-Firmware (ab 0.5.3) prüft `tests/test_stick.py` mit
 einem Stick, den `tests/fake_stick.py` auf einer Pseudo-Konsole nachbaut – EmberZNet mit ASH und EZSP, danach der
 Gecko-Bootloader mit seinem Menü und XMODEM –, auch einen Stick mit neuerem EZSP, einen, der schon im Flash-Modus
 wartet, verlorene Blöcke, ein Aufspielen, das einmal oder zweimal abbricht, eine Datei, die er nicht annimmt, einen

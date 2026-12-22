@@ -28,6 +28,14 @@ nur, solange er wach ist (ab 0.5.1).
 Nach dem Anlernen sagt die App heizapp.zigbee Bescheid (on_paired); dort fragt sie eine neue Lampe oder Steckdose
 einmal nach ihrem Zustand (answers) – ab 0.5.2.
 
+„Funknetz prüfen“ (ab 0.5.17) bittet Zigbee2MQTT um seine Netzkarte (bridge/request/networkmap): Es fragt den Stick und
+jede Steckdose und Lampe nacheinander nach ihren Nachbarn und antwortet erst am Ende, nach bis zu zwei Minuten. Was die
+Karte sagt – welches Gerät über welche Station funkt –, liest heizapp.funknetz. Beim Suchen lässt sich seitdem auch
+sagen, über welche Station sich ein neues Gerät anmelden soll (permit_join mit device): Ein Gerät mit Batterie bleibt bei
+der Station, über die es sich angemeldet hat. Ein Gerät, das Zigbee2MQTT schon kennt, meldet sich beim neuen Anlernen nur
+zurück (device_announce); eingerichtet wird es dabei nicht noch einmal, darum bittet die App darum
+(bridge/request/device/configure).
+
 „Firmware einspielen“ bittet Zigbee2MQTT darum (bridge/request/device/ota_update/update). Zigbee2MQTT antwortet erst,
 wenn das Update vorbei ist – nach 10 bis 100 Minuten. Bis dahin meldet das Gerät alle 30 Sekunden, wie weit es ist
 (update.progress, update.remaining). Es gibt immer nur ein Update zur Zeit, wie Zigbee2MQTT es empfiehlt.
@@ -44,7 +52,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import logs
+from . import funknetz, logs
 from .mqtt import Client, MqttError
 from .service import ActionError
 
@@ -54,6 +62,11 @@ BASE = "zigbee2mqtt"
 SEARCH = 180               # seconds the network stays open for new thermostats (Zigbee2MQTT allows up to 254)
 ANSWER = 10.0              # seconds Zigbee2MQTT has to answer a request …
 REMOVE = 45.0              # … to remove a device: it waits for the device's answer first
+VIA = 30.0                 # … to open one station for new devices: it waits for that station's answer
+CHECK_LEAST = 180.0        # … and for „Funknetz prüfen“: at least this long, …
+CHECK_EACH = 30.0          # … and this much for the stick and every plug and lamp (it asks a silent one twice, 5 s apart)
+CONFIGURE = 60.0           # … to set up a device again: it must be awake, and Zigbee2MQTT asks it many things
+LATE = 15.0                # seconds after the search ended in which a known device still counts as paired in it
 RETRY = (2.0, 5.0, 10.0, 30.0, 60.0)   # pauses between attempts to reach Mosquitto
 NEW = 15 * 60              # seconds a device that has just joined is marked as new
 MAX_LOGIN = 4096
@@ -308,6 +321,11 @@ def _definition(item: dict, device: dict) -> None:
         device["supported"] = item["supported"]
 
 
+def _kind(device: dict) -> str | None:
+    """What a device is for the app: thermostat, plug, light … – None: nothing it knows."""
+    return next((kind for kind in funknetz.KINDS if device.get(kind)), None)
+
+
 class ZigbeeNet:
     """The connection to Zigbee2MQTT, in a thread of its own that comes back after every break."""
 
@@ -315,6 +333,7 @@ class ZigbeeNet:
         self.folder = Path(folder) if folder else None
         self.retry = retry
         self.answer, self.remove_wait, self.search_time = ANSWER, REMOVE, SEARCH
+        self.via_wait, self.check_least, self.check_each = VIA, CHECK_LEAST, CHECK_EACH
         self._lock = threading.Lock()                # guards the fields below
         self._news = threading.Condition(self._lock)  # signalled when Zigbee2MQTT answers a request
         self._stop, self._wake = threading.Event(), threading.Event()
@@ -329,7 +348,13 @@ class ZigbeeNet:
         self._states: dict[str, dict] = {}    # ieee -> {values, heard, seq, boost_since}: what a thermostat said last
         self._seq = 0                         # number of the latest message from any device
         self._joined: dict[str, float] = {}   # ieee -> when it joined
+        self._announced: dict[str, float] = {}   # ieee -> when it last connected anew: a lamp or a plug got power, a
+                                                 # battery device was paired again or changed its station
+        self._again: dict[str, float] = {}    # ieee -> when a known battery device was paired again (in a search)
         self._permit_end: float | None = None   # time.time() at which the network closes again
+        self._closed_at = 0.0                 # … when it last did
+        self._via: str | None = None          # the only station that lets new devices in: „pi“ (the stick) or its ieee
+        self._gone = 0                        # how often Zigbee2MQTT stopped: no answer comes to what it was asked before
         self._waiting: dict[str, dict | None] = {}   # transaction -> Zigbee2MQTT's answer, None until it comes
         self._groups: dict[str, dict] = {}    # friendly name -> {id, members: [ieee]} – the groups in Zigbee2MQTT
         self._groups_known = False            # … once Zigbee2MQTT said them (bridge/groups)
@@ -348,6 +373,12 @@ class ZigbeeNet:
         self._online_at = 0.0                 # when Zigbee2MQTT last said „online“ while the app listened (time.time())
         self.on_online = None                 # on_online(): Zigbee2MQTT is back – it started (anew) (MQTT thread)
         self.on_paired = None                 # on_paired(ieee): its interview just succeeded (MQTT thread – no waiting)
+        self.on_again = None                  # on_again(ieee): a known battery device was paired again (the same)
+        self.on_search = None                 # on_search(): a search for devices begins (in the thread that asked for it)
+        self.name_of = None                   # name_of(ieee, kind) -> what the app calls a device (heizapp.service)
+        self._checking: float | None = None   # „Funknetz prüfen“ runs since (time.time())
+        self._check_error: str | None = None  # … why the last one failed – None: it did not
+        self._map: dict | None = None         # … the last map: {began, at (time.time()), found (funknetz.read)}
         # ieee -> firmware update: {transaction, started, firmware (before), seen (last progress report), progress,
         # result: None until it is over, then {ok, message, at}}
         self._ota: dict[str, dict] = {}
@@ -458,10 +489,12 @@ class ZigbeeNet:
             self._take_values(name, _json(payload), retained)
 
     def _take_state(self, state: str | None, retained: bool = False) -> None:
-        with self._lock:
+        with self._news:
             before, self._bridge = self._bridge, state
             if state != "online":
-                self._permit_end = None
+                self._close()
+                self._gone += 1
+                self._news.notify_all()   # whoever waits for an answer: none comes any more
             elif not retained:   # said just now – not how it was when the app subscribed
                 self._online_at = time.time()
         if state != before and state:
@@ -498,12 +531,19 @@ class ZigbeeNet:
     def busy(self) -> str | None:
         """Why Zigbee2MQTT should not start anew just now, in words – None: nothing against it."""
         with self._lock:
-            now = time.time()
-            if self._permit_end and self._permit_end > now and self._bridge == "online":
-                return "Gerade werden Geräte gesucht."
-            if self._updating(now):
-                return "Gerade wird eine Firmware eingespielt."
-        return None
+            return self._busy(time.time())
+
+    def _busy(self, now: float) -> str | None:   # with self._lock held
+        if self._permit_end and self._permit_end > now and self._bridge == "online":
+            return "Gerade werden Geräte gesucht."
+        if self._updating(now):
+            return "Gerade wird eine Firmware eingespielt."
+        return "Gerade wird das Funknetz geprüft." if self._checking is not None else None
+
+    def _close(self) -> None:   # with self._lock held: the network lets no new devices in any more
+        if self._permit_end:
+            self._closed_at = min(time.time(), self._permit_end)
+        self._permit_end = self._via = None
 
     def _take_info(self, data) -> None:
         if not isinstance(data, dict):
@@ -525,7 +565,7 @@ class ZigbeeNet:
             if data.get("permit_join") is True:
                 self._permit_end = end / 1000 if end else self._permit_end or time.time() + self.search_time
             else:
-                self._permit_end = None
+                self._close()
 
     def _take_devices(self, data) -> None:
         if not isinstance(data, list):
@@ -587,7 +627,7 @@ class ZigbeeNet:
         ieee = info.get("ieee_address")
         if not (isinstance(ieee, str) and IEEE.fullmatch(ieee)):
             return
-        said, paired = None, False
+        said, paired, again, now = None, False, False, time.time()
         with self._lock:
             device = self._devices.get(ieee)
             if kind in ("device_joined", "device_interview") and device is None and len(self._devices) < MAX_DEVICES:
@@ -598,8 +638,17 @@ class ZigbeeNet:
                     "detector_caps": None, "climate": False, "climate_caps": None, "climate_endpoint": None,
                     "climate_step": None, "interview": "pending", "power": None, "firmware": None}
             if kind == "device_joined":
-                self._joined[ieee] = time.time()
+                self._joined[ieee] = now
                 said = f"neues Gerät {ieee} meldet sich an"
+            elif kind == "device_announce" and device is not None:
+                self._announced[ieee] = now
+                if device["type"] == "EndDevice" and device["interview"] == "done" \
+                        and now - self._joined.get(ieee, 0.0) > 60:   # a new one says it too, while it is paired
+                    again = max(self._permit_end or 0.0, self._closed_at + LATE) > now
+                    if again:
+                        self._again[ieee] = now
+                    said = f"Gerät {ieee} " + ("ist neu angelernt – es war schon bekannt" if again
+                                               else "hat sich neu verbunden")
             elif kind == "device_interview" and device is not None:
                 status = {"started": "running", "successful": "done", "failed": "failed"}.get(info.get("status"))
                 if status:
@@ -621,6 +670,8 @@ class ZigbeeNet:
             log.info("Zigbee: %s", said)
         if paired and self.on_paired:
             self.on_paired(ieee)
+        if again and self.on_again:
+            self.on_again(ieee)
 
     def _take_answer(self, data) -> None:
         if not isinstance(data, dict):
@@ -731,12 +782,111 @@ class ZigbeeNet:
         return True if began else False if ended else None, told and occupied
 
     # ------------------------------------------------------------------ the actions
-    def search(self, on: bool) -> None:
-        """Open the network for new devices for 3 minutes – or close it again."""
-        self._request("permit_join", {"time": self.search_time if on else 0}, self.answer)
+    def search(self, on: bool, via: str | None = None) -> None:
+        """Open the network for new devices for 3 minutes – or close it again. via: only over this station – funknetz.PI
+        (the stick itself) or the address of a plug or a lamp. A battery device stays with the station it joined over."""
+        body, name = {"time": self.search_time if on else 0}, None
+        if on:
+            with self._lock:
+                checking, station = self._checking is not None, self._devices.get(via or "")
+            if checking:
+                raise ActionError("Gerade wird das Funknetz geprüft. Bitte erst danach Geräte suchen.", 409)
+            if via == funknetz.PI:
+                body["device"] = "coordinator"
+            elif via:
+                if station is None or station["type"] != "Router":
+                    raise ActionError("Diese Station ist nicht (mehr) im Zigbee-Netz.", 404)
+                body["device"], name = via, self._name(via, _kind(station))
+            if self.on_search:
+                self.on_search()
+        if "device" in body:   # Zigbee2MQTT opens it besides those that are still open: close them all first
+            self._request("permit_join", {"time": 0}, self.answer)
+        try:
+            self._request("permit_join", body, self.via_wait if name else self.answer)
+        except ActionError as exc:
+            if name and exc.status in (502, 504):
+                raise ActionError(f"„{name}“ hat nicht geantwortet – hat das Gerät Strom? Bitte noch einmal versuchen oder "
+                                  "eine andere Station wählen.", exc.status) from exc
+            raise
         with self._lock:
-            self._permit_end = time.time() + self.search_time if on else None
-        log.info("Zigbee: Suche nach neuen Geräten %s", f"für {self.search_time} s gestartet" if on else "beendet")
+            if on:
+                self._permit_end, self._via = time.time() + self.search_time, via
+            else:
+                self._close()
+        log.info("Zigbee: Suche nach neuen Geräten %s", f"für {self.search_time} s gestartet" + (
+            f", nur über „{name}“" if name else ", nur direkt über den Pi" if via else "") if on else "beendet")
+
+    def searching(self) -> bool:
+        """Devices are searched – or were until a moment ago: one that joined at the last second counts, too."""
+        with self._lock:
+            return max(self._permit_end or 0.0, self._closed_at + LATE) > time.time()
+
+    def configure(self, ieee: str) -> None:
+        """Have Zigbee2MQTT set up a device again: what it reports and when, whom a switch tells its presses. It does so by
+        itself only for a device that is new to it – and only one that is awake takes it."""
+        self._request("device/configure", {"id": ieee}, CONFIGURE)
+
+    # ------------------------------------------------------------------ „Funknetz prüfen“ (heizapp.funknetz)
+    def check(self) -> None:
+        """Ask Zigbee2MQTT for the map of the network, in the background. It asks the stick and every plug and lamp, one
+        after the other – up to two minutes, longer with many or silent ones –, and until then the devices react late:
+        so only when someone asks for it, and not while devices are searched or a firmware goes in."""
+        problem = self.problem()
+        if problem:
+            raise ActionError(problem, 409)
+        with self._lock:
+            busy = self._busy(time.time())
+            if busy:
+                raise ActionError(f"{busy} Bitte einen Moment warten." if self._checking is not None
+                                  else f"{busy} Das Funknetz bitte erst danach prüfen.", 409)
+            self._checking = time.time()
+            stations = 1 + sum(1 for d in self._devices.values() if d["type"] == "Router")
+        log.info("Zigbee: Das Funknetz wird geprüft (Pi und %d Steckdosen und Lampen)", stations - 1)
+        threading.Thread(target=self._run_check, args=(max(self.check_least, self.check_each * (stations + 1)),),
+                         name="zigbee-funknetz", daemon=True).start()
+
+    def _run_check(self, wait: float) -> None:
+        with self._lock:
+            began = self._checking or time.time()
+        found, problem = None, "Zigbee2MQTT hat eine Karte geschickt, mit der die App nichts anfangen kann."
+        try:
+            answer = self._request("networkmap", {"type": "raw", "routes": False}, wait)
+            found = funknetz.read(answer.get("value"))
+        except ActionError as exc:
+            problem = str(exc)
+        except Exception as exc:   # a background check must never take the app down, nor stay at „wird geprüft“
+            log.exception("Zigbee: Fehler beim Prüfen des Funknetzes")
+            problem = f"interner Fehler: {exc}"
+        now = time.time()
+        with self._lock:
+            self._checking, self._check_error = None, None if found else problem
+            if found:
+                self._map = {"began": began, "at": now, "found": found}
+        if found is None:
+            log.warning("Zigbee: Das Funknetz ließ sich nicht prüfen – %s", problem)
+            return
+        log.info("Zigbee: Funknetz geprüft (%d s) – %s", round(now - began),
+                 funknetz.summary(self._check_view()["result"]))
+
+    def _check_view(self) -> dict:
+        """The last check for the page: {running, seconds (since when it runs), error (why the last one failed), at (when
+        the shown one ended), result (funknetz.view – None: none yet)}. What was paired, connected anew, renamed or
+        removed since then counts, too."""
+        with self._lock:
+            now, checking, error, last = time.time(), self._checking, self._check_error, self._map
+            devices = {ieee: (_kind(d), self._values.get(ieee, {}).get("signal")) for ieee, d in self._devices.items()}
+            began = last["began"] if last else 0.0
+            moved = {ieee for ieee, d in self._devices.items() if self._joined.get(ieee, 0.0) > began
+                     or (d["type"] == "EndDevice" and self._announced.get(ieee, 0.0) > began)}
+        named = {ieee: {"name": self._name(ieee, kind), "kind": kind, "signal": signal}
+                 for ieee, (kind, signal) in devices.items()} if last else {}
+        return {"running": checking is not None, "seconds": round(now - checking) if checking is not None else None,
+                "error": error,
+                "at": datetime.fromtimestamp(last["at"]).astimezone().isoformat(timespec="seconds") if last else None,
+                "result": funknetz.view(last["found"], named, moved) if last else None}
+
+    def _name(self, ieee: str, kind: str | None) -> str:   # without self._lock: the app's names come from the service
+        return (self.name_of(ieee, kind) if self.name_of else None) or funknetz.default_name(ieee, kind)
 
     def remove(self, ieee: str, force: bool = False) -> dict:
         """Unpair a device. force: forget it without its answer (it is broken, gone or does not wake up)."""
@@ -748,7 +898,8 @@ class ZigbeeNet:
         with self._lock:
             self._devices.pop(ieee, None)
             self._values.pop(ieee, None)
-            self._joined.pop(ieee, None)
+            for times in (self._joined, self._announced, self._again):
+                times.pop(ieee, None)
             self._states.pop(ieee, None)
             self._ota.pop(ieee, None)
             self._motion.pop(ieee, None)
@@ -1054,9 +1205,13 @@ class ZigbeeNet:
                 self._news.wait(min(left, 1.0))
 
     def joined(self, ieee: str) -> float | None:
-        """When the device joined the network (time.time()) – since the app runs; a switch that was reset joins anew."""
+        """When the device joined the network (time.time()) – since the app runs. One that was paired again counts anew, also
+        when Zigbee2MQTT knew it already: a switch that was reset lost its coupling."""
         with self._lock:
-            return self._joined.get(ieee)
+            return self._latest_join(ieee)
+
+    def _latest_join(self, ieee: str) -> float | None:   # with self._lock held
+        return max(self._joined.get(ieee, 0.0), self._again.get(ieee, 0.0)) or None
 
     def groups(self) -> dict[str, dict] | None:
         """The groups in Zigbee2MQTT: friendly name -> {id, members: [ieee]} – None until Zigbee2MQTT said them."""
@@ -1131,7 +1286,7 @@ class ZigbeeNet:
         """Ask Zigbee2MQTT (bridge/request/<what>) and wait for its answer to exactly this request."""
         transaction = secrets.token_hex(6)
         with self._lock:
-            client = self._client
+            client, gone = self._client, self._gone
             if client is None:
                 raise ActionError("Keine Verbindung zu Zigbee2MQTT – bitte gleich noch einmal versuchen.", 503)
             if self._bridge != "online":
@@ -1143,6 +1298,9 @@ class ZigbeeNet:
             with self._news:
                 while self._waiting.get(transaction) is None:
                     left = deadline - time.monotonic()
+                    if self._gone != gone:
+                        raise ActionError("Zigbee2MQTT hat inzwischen angehalten oder ist neu gestartet – bitte noch "
+                                          "einmal versuchen.", 504)
                     if left <= 0 or self._client is not client:
                         raise ActionError("Zigbee2MQTT hat nicht rechtzeitig geantwortet – bitte noch einmal "
                                           "versuchen.", 504)
@@ -1161,6 +1319,7 @@ class ZigbeeNet:
 
     # ------------------------------------------------------------------ what the page shows
     def view(self) -> dict:
+        check = self._check_view()
         with self._lock:
             now = time.time()
             left = max(0, round(self._permit_end - now)) if self._permit_end and self._bridge == "online" else 0
@@ -1171,9 +1330,11 @@ class ZigbeeNet:
                                 "temperature": values.get("temperature"), "last_seen": values.get("last_seen"),
                                 "switch": values.get("switch"), "brightness": values.get("brightness"),
                                 "power_w": values.get("power"),
-                                "energy_today": values.get("energy_today"), "new": bool(joined and now - joined < NEW)})
+                                "energy_today": values.get("energy_today"), "new": bool(joined and now - joined < NEW),
+                                "paired_at": self._latest_join(ieee)})   # changes when it is paired again
             return {"broker": self._broker, "problem": self._problem, "bridge": self._bridge, **self._info,
-                    "search": {"active": left > 0, "left": left, "seconds": self.search_time}, "devices": devices}
+                    "search": {"active": left > 0, "left": left, "seconds": self.search_time,
+                               "via": self._via if left > 0 else None}, "check": check, "devices": devices}
 
     def summary(self) -> str:
         """One line for the protocol overview."""

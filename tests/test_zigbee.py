@@ -957,7 +957,8 @@ class ZigbeeApiTest(AppBase):
         self.cookie = None                                                  # the residents have no PIN
         self.assertTrue(self.call("GET", "/api/zigbee", expect=403)["pin_required"])
         for path in ("/api/zigbee/refresh", "/api/zigbee/install", "/api/zigbee/remove", "/api/zigbee/setup",
-                     "/api/zigbee/service", "/api/zigbee/search", "/api/zigbee/devices/0x8c65a3fffe1d0001/remove",
+                     "/api/zigbee/service", "/api/zigbee/search", "/api/zigbee/check",
+                     "/api/zigbee/devices/0x8c65a3fffe1d0001/remove",
                      "/api/zigbee/firmware"):
             self.call("POST", path, expect=403)
         self.assertFalse((self.data / install.ZIGBEE_REQUEST).exists())    # nothing reached the Pi

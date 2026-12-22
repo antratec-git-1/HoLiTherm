@@ -31,6 +31,16 @@ the new state. A sensor in `asleep` answers nothing. The SONOFF SNZB-03P measure
 Its room sensors (temperature and humidity – SONOFF SNZB-02P, Aqara) sleep and report by themselves: report() is a
 new reading, as if the room had warmed up.
 
+The network map (bridge/request/networkmap, type raw) is built as Zigbee2MQTT 2.14.3 builds it (networkMap.ts, read on
+22.12.2026): it asks the stick and every router one after the other (scan_each seconds each, scan_silent for one that is
+asleep) and answers at the end; one that did not answer has „lqi“ in its failed. over says on which station a battery
+device hangs, radio how well a station hears a device – made up here.
+
+permit_join with a device opens only that station – besides those that are open already: Zigbee2MQTT does not close them.
+pair_again() is someone pairing a device Zigbee2MQTT knows: it only announces itself (device_announce), as the real
+TRV-ZBT did (21.12.2026), and has forgotten what it was set up to report until device/configure – a switch then tells
+nobody its presses. With leaves it says goodbye first: then Zigbee2MQTT treats it like a new one.
+
 A firmware update (bridge/request/device/ota_update/update) goes as the Zigbee2MQTT guide describes it (read on
 25.11.2026): the device reports its progress `ota_steps` times, `ota_every` seconds apart; only at the end comes the
 answer, with the firmware before and after – or with `ota_error`. When it restarts with the new firmware, the
@@ -581,6 +591,7 @@ class FakeZ2M:
     BASE = "zigbee2mqtt"
     COORDINATOR = {"ieee_address": "0x00124b0000000001", "type": "Coordinator", "friendly_name": "Coordinator",
                    "network_address": 0, "supported": True, "interview_state": "SUCCESSFUL", "definition": None}
+    STICK = COORDINATOR["ieee_address"]
 
     def __init__(self, broker: FakeBroker, channel: int = 25, join_after: float | None = 2.0, interview: float = 1.0):
         self.broker, self.channel, self.join_after, self.interview = broker, channel, join_after, interview
@@ -630,6 +641,15 @@ class FakeZ2M:
         self.bind_wait = 0.2                # seconds Zigbee2MQTT waits for a sleeping switch before it gives up
         self.turns: dict[str, str] = {}     # switch -> what it sent last by turns (Hue Smart Button, Dimmschalter)
         self.hears_on_off = True            # False: coupled, the Smart Button no longer tells the stick on / off
+        self.over: dict[str, str] = {}      # battery device -> the station it hangs on (not set: STICK)
+        self.radio: dict[tuple[str, str], int | None] = {}   # (station, whom it hears) -> lqi: not set 180 for a battery
+                                            # device on it, 150 between stations; None: it does not hear it. A battery
+                                            # device that hangs elsewhere: the station still has it in its list, too
+        self.scan_each = 0.01               # seconds the network map takes for a station (real: one and more) …
+        self.scan_silent = 0.03             # … and for one that does not answer (real: about 16)
+        self.open_at: set[str] = set()      # the stations that let new devices in ("*": all)
+        self.via_silent = 0.1               # seconds until a silent station fails permit_join (real: 10 and more)
+        self.unset: set[str] = set()        # paired again and not yet set up: a switch among them tells no presses
         self.lock = threading.RLock()
         broker.hooks.append(self._request)
         broker.hooks.append(self._command)
@@ -653,6 +673,7 @@ class FakeZ2M:
     def stop(self) -> None:
         with self.lock:
             self.online, self.permit_end = False, None
+            self.open_at.clear()
         self.broker.publish(f"{self.BASE}/bridge/state", {"state": "offline"}, retain=True)
 
     def _info(self) -> None:
@@ -777,7 +798,7 @@ class FakeZ2M:
     def _tell(self, ieee: str, action: str | None, command: dict | None) -> None:
         """One message of a press: the action to the stick, the command to the lamps of the switch's groups – their
         reports of the new state come after."""
-        if action:
+        if action and ieee not in self.unset:
             with self.lock:
                 state = self.states.setdefault(ieee, button_state())
                 state["last_seen"] = datetime.now().astimezone().isoformat(timespec="seconds")
@@ -1108,15 +1129,33 @@ class FakeZ2M:
             return self._bind(what, body)
         if what == "device/reporting/configure":
             return self._reporting(body)
+        if what == "networkmap":
+            return self._networkmap(body)
+        if what == "device/configure":
+            return self._configure(body)
         answer: dict = {"data": {}, "status": "ok"}
         if what == "permit_join":
-            seconds = body.get("time")
+            seconds, device = body.get("time"), body.get("device")
+            station = self._station(device) if device else None
             if not isinstance(seconds, int) or not 0 <= seconds <= 254:
                 answer = {"data": {}, "status": "error", "error": "Invalid payload"}
+            elif device and station is None:
+                answer = {"data": {}, "status": "error", "error": f"Device '{device}' does not exist"}
+            elif station in self.asleep:   # the others stay as they were
+                with self.lock:
+                    self.permit_end = None
+                failed = {"data": {}, "status": "error", **({"transaction": body["transaction"]} if "transaction" in body
+                                                            else {}),
+                          "error": f"ZDO PERMIT_JOINING_RESPONSE {station} timed out after 10000ms"}
+                return later(self.via_silent, lambda: self.broker.publish(f"{self.BASE}/bridge/response/{what}", failed))
             else:
                 with self.lock:
                     self.permit_end = time.time() + seconds if seconds else None
-                answer["data"] = {"time": seconds}
+                    if not seconds:
+                        self.open_at.clear()
+                    else:
+                        self.open_at.add(station or "*")
+                answer["data"] = {"time": seconds, **({"device": device} if device else {})}
                 self._info()
                 if seconds and self.join_after is not None:
                     later(self.join_after, self._join)
@@ -1143,6 +1182,128 @@ class FakeZ2M:
         if "transaction" in body:
             answer["transaction"] = body["transaction"]
         self.broker.publish(f"{self.BASE}/bridge/response/{what}", answer)
+
+    def _station(self, name) -> str | None:
+        """The address of the stick („coordinator“) or of a router, as Zigbee2MQTT finds it."""
+        if isinstance(name, str) and name in ("coordinator", self.STICK):
+            return self.STICK
+        with self.lock:
+            return next((d["ieee_address"] for d in self.devices if d["ieee_address"] == name), None)
+
+    def _networkmap(self, body: dict) -> None:
+        topic = f"{self.BASE}/bridge/response/networkmap"
+        extra = {"transaction": body["transaction"]} if "transaction" in body else {}
+        if body.get("type") != "raw":
+            return self.broker.publish(topic, {"data": {}, "status": "error", **extra, "error":
+                                               f"Type '{body.get('type')}' not supported, allowed are: raw,graphviz,plantuml"})
+        with self.lock:
+            stations = [self.STICK] + [d["ieee_address"] for d in self.devices if d["type"] == "Router"]
+            wait = sum(self.scan_silent if s in self.asleep else self.scan_each for s in stations)
+
+        def finish() -> None:
+            if self.online:
+                self.broker.publish(topic, {"data": {"type": "raw", "routes": False, "value": self.networkmap()},
+                                            "status": "ok", **extra})
+        later(wait, finish)
+
+    def networkmap(self) -> dict:
+        """Zigbee2MQTT's raw map: every device a node; for each station that answers whom it hears."""
+        with self.lock:
+            devices = [self.COORDINATOR, *self.devices]
+            number = {d["ieee_address"]: d.get("network_address") or 0x1000 + i for i, d in enumerate(devices)}
+            number[self.STICK] = 0
+            stations = [d["ieee_address"] for d in devices if d["type"] != "EndDevice"]
+            nodes, links = [], []
+            for d in devices:
+                ieee = d["ieee_address"]
+                nodes.append({"ieeeAddr": ieee, "friendlyName": d["friendly_name"], "type": d["type"],
+                              "networkAddress": number[ieee], "modelID": d.get("model_id"), "lastSeen": 1766400000000,
+                              **({"failed": ["lqi"] if ieee in self.asleep else []} if ieee in stations else {})})
+            for by in stations:
+                if by in self.asleep:
+                    continue
+                for d in devices:
+                    ieee = d["ieee_address"]
+                    child = d["type"] == "EndDevice"
+                    if child:
+                        lqi = self.radio.get((by, ieee), 180 if self.over.get(ieee, self.STICK) == by else None)
+                    else:
+                        lqi = self.radio.get((by, ieee), 150)
+                    if ieee == by or lqi is None:
+                        continue
+                    links.append({"source": {"ieeeAddr": ieee, "networkAddress": number[ieee]},
+                                  "target": {"ieeeAddr": by, "networkAddress": number[by]},
+                                  "deviceType": 2 if child else 0 if ieee == self.STICK else 1,
+                                  "rxOnWhenIdle": 0 if child else 1, "relationship": 1 if child else 2,
+                                  "permitJoining": 2, "depth": 1, "lqi": lqi, "routes": [], "sourceIeeeAddr": ieee,
+                                  "targetIeeeAddr": by, "sourceNwkAddr": number[ieee], "linkquality": lqi})
+        return {"nodes": nodes, "links": links}
+
+    def _configure(self, body: dict) -> None:
+        """device/configure: Zigbee2MQTT sets the device up again – what it reports (a room sensor: from 1 °C or its
+        maker's step on), whom a switch tells its presses. It takes that only while it is awake."""
+        topic, ieee = f"{self.BASE}/bridge/response/device/configure", body.get("id")
+        extra = {"transaction": body["transaction"]} if "transaction" in body else {}
+        with self.lock:
+            found = next((d for d in self.devices if d["ieee_address"] == ieee), None)
+        if found is None:
+            return self.broker.publish(topic, {"data": {}, "status": "error", "error": f"Device '{ieee}' does not exist",
+                                               **extra})
+
+        def finish() -> None:
+            with self.lock:
+                awake = self.awake.get(ieee, 0) > time.monotonic()
+                if awake:
+                    self.unset.discard(ieee)
+                    if found["model_id"] in CLIMATE_MODELS:   # the maker's step again
+                        kind = next(k for k, c in CLIMATES.items() if c[0] == found["model_id"])
+                        found["endpoints"] = climate(ieee, kind)["endpoints"]
+            if not awake:
+                return self.broker.publish(topic, {"data": {}, "status": "error", **extra, "error":
+                                                   f"Failed to configure (Delivery failed for '{ieee}')"})
+            self._devices()
+            self.broker.publish(topic, {"data": {"id": ieee}, "status": "ok", **extra})
+        later(0.01 if self.awake.get(ieee, 0) > time.monotonic() else self.bind_wait, finish)
+
+    # a person with a device Zigbee2MQTT knows
+    def pair_again(self, ieee: str, leaves: bool = False) -> bool:
+        """Someone pairs it again: it joins over a station that lets devices in and forgets what it was set up to do. It
+        only announces itself – leaves: it says goodbye first and joins like a new one. False: no station is open."""
+        with self.lock:
+            if not (self.online and self.permit_end and self.permit_end > time.time() and self.open_at):
+                return False
+            device = next(d for d in self.devices if d["ieee_address"] == ieee)
+            self.over[ieee] = next(iter(self.open_at - {"*"}), self.STICK)
+            self.awake[ieee] = time.monotonic() + self.awake_for
+            self.binds.pop(ieee, None)
+            self.unset.add(ieee)
+            if leaves:
+                self.devices.remove(device)
+        if not leaves:
+            self._event("device_announce", {"friendly_name": ieee, "ieee_address": ieee})
+            later(self.delay, lambda: self._values(ieee))
+            return True
+        self._event("device_leave", {"friendly_name": ieee, "ieee_address": ieee})
+        self._devices()
+        with self.lock:
+            self.devices.append(device)
+            self.unset.discard(ieee)   # its interview sets it up
+        self._event("device_joined", {"friendly_name": ieee, "ieee_address": ieee})
+        self._event("device_interview", {"friendly_name": ieee, "status": "started", "ieee_address": ieee})
+        later(self.interview, lambda: (self._event("device_interview", {
+            "friendly_name": ieee, "status": "successful", "ieee_address": ieee, "supported": True,
+            "definition": device["definition"]}), self._devices(), self._values(ieee)))
+        return True
+
+    def reconnect(self, ieee: str, station: str | None = None) -> None:
+        """A device connects anew by itself: a lamp that got power again – or a battery device that lost its station and
+        found another."""
+        with self.lock:
+            self.asleep.discard(ieee)
+            if station:
+                self.over[ieee] = station
+        self._event("device_announce", {"friendly_name": ieee, "ieee_address": ieee})
+        self._values(ieee)
 
     def _group_request(self, what: str, body: dict) -> dict:
         """group/add, group/remove, group/members/add, group/members/remove – a lamp that is asleep (no power) cannot
@@ -1330,6 +1491,8 @@ class FakeZ2M:
             self.next_ieee += 1
             device = make(ieee, "IN_PROGRESS")
             self.devices.append(device)
+            if device["type"] == "EndDevice":
+                self.over[ieee] = next(iter(self.open_at - {"*"}), self.STICK)
         self._event("device_joined", {"friendly_name": ieee, "ieee_address": ieee})
         self._event("device_interview", {"friendly_name": ieee, "status": "started", "ieee_address": ieee})
         self._devices()

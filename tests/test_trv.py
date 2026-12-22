@@ -400,7 +400,8 @@ class ThermostatTest(Base):
         h = self.heater()
         self.assertFalse(h["online"])
         self.assertEqual(h["error"], "Das Thermostat hat sich seit 2 Stunden nicht gemeldet – am Thermostat einmal die "
-                                     "mittlere Taste drücken.")
+                                     "mittlere Taste drücken. Blinkt dann das Verbindungszeichen, muss es neu angelernt "
+                                     "werden.")
         self.assertIn("Thermostat 00AA (0x8c65a3fffe1d00aa) antwortet nicht", said.output[0])
         self.z2m.asleep.clear()
         self.service._entry(IEEE).device._asked = 0.0   # half an hour later: it asks again – and gets an answer

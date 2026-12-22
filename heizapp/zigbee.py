@@ -8,7 +8,10 @@ der Stick –, und holitherm-zigbee.path startet daraufhin als root „install.p
 steht fest in install.py; jede Datei wird nach dem Laden geprüft. Fortschritt und Ergebnis schreibt es nach
 zigbee-status.json, am Ende immer mit dem Stand der Programme und des Dienstes von Zigbee2MQTT.
 
-Läuft Zigbee2MQTT, redet die App über Mosquitto direkt mit ihm (heizapp.zigbee_net): Geräte suchen und entfernen.
+Läuft Zigbee2MQTT, redet die App über Mosquitto direkt mit ihm (heizapp.zigbee_net): Geräte suchen und entfernen, ab
+0.5.17 auch das Funknetz prüfen. Ein Gerät mit Batterie, das Zigbee2MQTT schon kennt und das neu angelernt wird, lässt
+die App gleich danach neu einrichten: Es hat dabei vergessen, was es melden soll – ein Schalter auch, wem er seine
+Tastendrücke sagt –, und Zigbee2MQTT richtet von selbst nur neue Geräte ein.
 
 „Zigbee neu starten“ (Aktion restart) startet Zigbee2MQTT in einem Zug neu – das setzt auch den Stick zurück. Die App
 tut das auch von selbst, wenn der Stick in einer Stunde viele Nachrichten als veraltet verworfen hat: So war es am
@@ -41,8 +44,9 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from .funknetz import PI
 from .service import ActionError
-from .zigbee_net import IEEE, ZigbeeNet
+from .zigbee_net import FINE_STEP, IEEE, ZigbeeNet
 
 log = logging.getLogger(__name__)
 REQUEST, STATUS = "zigbee-request.json", "zigbee-status.json"
@@ -61,6 +65,8 @@ FRAME_FAILURES = 50        # … this many in one hour (else 0 to a few): the ap
 PAIRED_SETTLE = 10.0       # seconds after the search (and the last interview) before the app asks a new lamp or plug …
 PAIRED_ANSWER = 15.0       # … and how long it has to answer, each of two times
 PAIRED_WAIT = 2 * 3600.0   # seconds the app waits at most for a search or a firmware update to end before it asks
+AGAIN_SETTLE = 3.0         # seconds after a known device was paired again before the app has it set up …
+AGAIN_WAIT = 15 * 60.0     # … and how long it waits, if that failed, for the device to speak again – it is awake then
 COUNTED = "Der Zigbee-Stick hatte viele Nachrichten verworfen."   # why it started anew by itself, for the page …
 UNANSWERED = "Ein neues Gerät hat nicht geantwortet."            # … in the other case
 MAX_STATUS = 1 << 20
@@ -206,11 +212,13 @@ class Zigbee:
         self._auto_restart: float | None = None    # … and the last one the app did by itself
         self._restarted: dict | None = None        # how the last restart went: {at, auto, why, ok, message}
         self.paired_settle, self.paired_answer = PAIRED_SETTLE, PAIRED_ANSWER
+        self.again_settle, self.again_wait = AGAIN_SETTLE, AGAIN_WAIT
         self._fresh: dict[str, float] = {}         # ieee -> when it was paired (monotonic): to be asked once
         self._asking = False                       # a thread asks them
         self.net = ZigbeeNet(self.folder)   # Zigbee2MQTT itself, over Mosquitto
         self.net.on_counters = self._counters
         self.net.on_paired = self._paired
+        self.net.on_again = self._again
         if self.folder:
             status = self._read_status()
             if status:
@@ -427,12 +435,53 @@ class Zigbee:
                 log.warning("Zigbee: %s antwortet auch nach dem Neustart nicht – einmal Strom aus und wieder an, "
                             "sonst neu anlernen.", what)
 
-    def search(self, on) -> dict:
-        """„Geräte suchen“: the network is open for new devices for 3 minutes (on=False closes it again)."""
+    def _again(self, ieee: str) -> None:
+        """A known battery device was paired again (MQTT thread – nothing here may wait)."""
+        threading.Thread(target=self._set_up, args=(ieee,), name="zigbee-wieder", daemon=True).start()
+
+    def _set_up(self, ieee: str) -> None:
+        """Background thread: have Zigbee2MQTT set up a device that was paired again, and give a room sensor its fine step
+        back („Auf 0,2 °C stellen“). It takes that only while it is awake: right after the pairing it is – if that
+        failed, once more as soon as it speaks again."""
+        fine = (self.net.device(ieee) or {}).get("climate_step") == FINE_STEP / 100
+        try:
+            time.sleep(self.again_settle)
+            for last in (False, True):
+                asked = time.time()
+                try:
+                    self.net.configure(ieee)
+                    if fine:
+                        self.net.fine_climate(ieee)
+                    log.info("Zigbee: Gerät %s ist nach dem Anlernen neu eingerichtet", ieee)
+                    return
+                except ActionError as exc:
+                    log.info("Zigbee: Gerät %s ließ sich nach dem Anlernen nicht neu einrichten%s – %s", ieee,
+                             "" if last else " (noch ein Versuch, wenn es sich wieder meldet)", exc)
+                while not last and self.net.heard().get(ieee, 0.0) <= asked:
+                    if time.time() - asked > self.again_wait:
+                        return
+                    time.sleep(self.poll)
+        except Exception:  # a background job must never take the app down
+            log.exception("Zigbee: Fehler beim Einrichten nach dem Anlernen")
+
+    def search(self, on, via=None) -> dict:
+        """„Geräte suchen“: the network is open for new devices for 3 minutes (on=False closes it again). via: only over
+        this station – „pi“ or the address of a plug or a lamp; without it over any."""
         self._require()
-        if not isinstance(on, bool):
+        if not isinstance(on, bool) or not (via in (None, "", PI) or isinstance(via, str) and IEEE.fullmatch(via)):
             raise ActionError("Ungültige Anfrage.", 400)
-        self.net.search(on)
+        self.net.search(on, via or None)
+        return {"zigbee": self.view()}
+
+    def check(self) -> dict:
+        """„Funknetz prüfen“ (Einrichtung › Verbindungen › Zigbee-Funk): which device talks over which station. Answers at
+        once, the page follows it (GET /api/zigbee: net.check) – it takes up to two minutes."""
+        self._require()
+        with self._lock:
+            doing = self._doing if self._doing != "status" else None
+        if doing:   # an installation, a restart, the stick's firmware: Zigbee2MQTT stops or has just started
+            raise ActionError(BUSY[doing], 409)
+        self.net.check()
         return {"zigbee": self.view()}
 
     def remove_device(self, ieee, force=None) -> dict:

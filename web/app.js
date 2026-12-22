@@ -44,10 +44,13 @@ let scanNet = "";        // network typed for "Anderes Netz"
 let sensorSearch = null; // „Fühler suchen“ in "Geräte": {running, waiting, data: {networks, seconds, pills}, error}
 let plugSearch = null;   // „Steckdosen suchen“ in "Geräte": {running, data: {networks, seconds, plugs}, error}
 let sensorForm = null;   // sensor form in "Geräte": {mode: "new"|"edit", id, pill, channel, name, room, placeholder}
-let addFlow = null;      // „+ Gerät hinzufügen“ in "Geräte" or in a room: {step: "what"|"find"|"where", kind, before: Set
-                         // of Zigbee addresses before the search, asked: Set of the devices from it that had their
-                         // „Wohin?“, where: {type: "heater"|"plug"|"light" …, id}, room, name, heater, home: the room it
-                         // was opened in (chosen at „Wohin?“; „Fertig“ leads back there)}
+let addFlow = null;      // „+ Gerät hinzufügen“ in "Geräte" or in a room: {step: "what"|"find"|"where", kind, before: Map
+                         // of the Zigbee addresses before the search -> when each was paired, asked: Set of the devices
+                         // from it that had their „Wohin?“, where: {type: "heater"|"plug"|"light" …, id}, room, name,
+                         // heater, home: the room it was opened in (chosen at „Wohin?“; „Fertig“ leads back there), via:
+                         // „Anlernen über“ – "" (any station), "pi" or the address of a plug or a lamp –, choosing: its
+                         // list is open, problem: why the search did not open, again: {ieee, name, vendor} of a device
+                         // the app knows, to be paired anew, back: true – then back to „Funknetz“}
 let pillForm = null;     // „Einrichten“ of a Pill: {pill, at: "search"|sensor id, mode}
 const calibHours = {};   // Kalibrierlauf: sensor id -> duration (hours) chosen before „starten“
 let deviceTab = ["sensors", "plugs", "lights", "buttons"].includes(localStorage.getItem("heizung.deviceTab"))   // sub-tab of "Geräte"
@@ -1058,7 +1061,8 @@ function homeTile(g, open = true) {
     <div class="tile-now"><span class="now-temp">${degBig(felt)}</span>${felt == null ? "" : '<span class="now-label">im Raum</span>'}</div>
     ${setter}
     <p class="say ${say.tone}">${esc(say.text)}${online.length ? "" : ` <span class="more">${silent
-      ? "Am Thermostat einmal die mittlere Taste drücken." : plugText ? esc(plugText) : "Die App versucht es immer wieder."}</span>`}</p>
+      ? "Am Thermostat einmal die mittlere Taste drücken. Blinkt dann das Verbindungszeichen, muss es neu angelernt werden."
+      : plugText ? esc(plugText) : "Die App versucht es immer wieder."}</span>`}</p>
     ${online.length && plugText ? `<p class="tile-note">${esc(plugText)}</p>` : ""}
     ${battery}
     ${boost == null ? "" : `<div class="boost-bar" aria-hidden="true"><span style="width:${Math.round(boost * 100)}%"></span></div>`}
@@ -4194,6 +4198,13 @@ function deviceHistoryRow(h) {   // the own Verlauf of a heater or thermostat (o
     <span class="muted">· ${h.kind === "zigbee" ? "Temperatur, Ventil und jeder Schritt" : "Temperatur und jeder Schritt"}</span></dd>` : "";
 }
 
+function silentHelpHTML(h) {   // silent for hours: what the press on its button may change, and the way back into the network
+  if (h.online || !/mittlere Taste/.test(h.error || "")) return "";
+  return ` <button class="small" data-action="add-again">Neu anlernen …</button>
+    <span class="muted silent-help">Die Taste kann auch zwischen Automatik und Handbetrieb umschalten: danach bitte hier
+      nachsehen. Beim neuen Anlernen bleiben Name, Raum und Einstellungen.</span>`;
+}
+
 function thermostatFactsHTML(h, roomOptions) {  // a thermostat over Zigbee: no address, token or clock
   const signal = zigbeeSignal(h.signal);
   const battery = h.battery == null ? "" : ` · Batterie ${h.battery} %${h.battery_low ? ' <span class="error-text">– bald wechseln</span>' : ""}`;
@@ -4201,7 +4212,8 @@ function thermostatFactsHTML(h, roomOptions) {  // a thermostat over Zigbee: no 
   return `<dl>
     <dt>Raum</dt><dd><select data-action="heater-room" aria-label="Raum">${roomOptions(h.room)}</select></dd>
     <dt>Verbindung</dt><dd>Zigbee${battery}${signal ? " · " + esc(signal) : ""}</dd>
-    <dt>Status</dt><dd>${h.online ? "online" : "offline"}${h.error ? ` <span class="error-text">${esc(h.error)}</span>` : ""}</dd>
+    <dt>Status</dt><dd>${h.online ? "online" : "offline"}${h.error ? ` <span class="error-text">${esc(h.error)}</span>` : ""}${
+      silentHelpHTML(h)}</dd>
     ${others.length ? `<dt>Störung</dt><dd class="error-text">${esc(others.join(", "))}</dd>` : ""}
     ${deviceHistoryRow(h)}
     <dt>Kalibrierung</dt><dd>${h.temp_corr == null ? "–" : `Korrektur ${fmtDelta(h.temp_corr)}`}
@@ -4322,7 +4334,7 @@ function firmwareHTML(h) {  // the firmware and its update: start, progress (rep
       o.remaining ? `, noch etwa ${Math.max(1, Math.round(o.remaining / 60))} min` : ""}
       <span class="muted">(das Thermostat heizt dabei weiter)</span>`;
   } else if (o && o.state === "done") {
-    const r = h.restore;   // what the thermostat forgot with the update comes back a minute later
+    const r = h.restore && !h.restore.paired ? h.restore : null;   // what it forgot with the update comes back a minute later
     more = " · ✓ neue Firmware eingespielt" + (!r ? ""
       : r.state === "waiting" ? ' <span class="muted">· die Einstellungen von vorher kommen gleich wieder …</span>'
       : r.state === "done" ? ` <span class="muted">· Einstellungen von vorher wieder eingestellt${r.text ? ` (${esc(r.text)})` : ""}</span>`
@@ -4338,7 +4350,11 @@ function firmwareHTML(h) {  // the firmware and its update: start, progress (rep
     more += ` · Update verfügbar ${why ? `<span class="muted">(${esc(why)})</span>` : `<button class="small"
       data-action="trv-firmware">${o && o.state === "failed" ? "Noch einmal versuchen" : "Firmware einspielen …"}</button>`}`;
   }
-  return `<dt>Firmware</dt><dd>${esc(h.firmware ?? "–")}${more}</dd>`;
+  const p = h.restore && h.restore.paired ? h.restore : null;   // it was paired again: off at its wheel for that
+  return `<dt>Firmware</dt><dd>${esc(h.firmware ?? "–")}${more}</dd>${!p ? "" : `<dt>Neu angelernt</dt><dd>${
+    p.state === "waiting" ? '<span class="muted">die Einstellungen von vorher kommen gleich zurück …</span>'
+    : p.state === "done" ? `✓ Einstellungen von vorher wieder eingestellt${p.text ? ` <span class="muted">(${esc(p.text)})</span>` : ""}`
+    : `<span class="error-text">${esc(p.text)}</span>`}</dd>`}`;
 }
 
 async function setRegulation(heaterId, data) {
@@ -4482,61 +4498,103 @@ function renderDevices(el) {   // every device by its kind – new ones come wit
 // 1 Was? – 2 So geht's: a short guide, and the app searches by itself (in the WLAN, over Zigbee or both) – 3 Gefunden:
 // „Übernehmen“ (a Zigbee device joins by itself) – 4 Wohin?: the room, for a plug its heater
 const ADD_STEPS = ["Was?", "So geht’s", "Gefunden", "Wohin?"];
-const THERMOSTAT_STEPS = ["Batterien ins Thermostat legen, falls sie noch nicht drin sind.",
-  "Das Thermostat in den Anlern-Modus bringen:<ul class=\"maker-steps\">" +
-  "<li><b>SONOFF:</b> das Drehrad unter 5 °C drehen, bis es aus ist. Dann die mittlere Taste 2 Sekunden drücken, " +
-  "bis das Verbindungszeichen blinkt.</li>" +
-  "<li><b>Aqara W600:</b> Ab Werk funkt er über Matter, nicht über Zigbee. Ihn deshalb zuerst einmal in der " +
-  "Aqara-App auf Zigbee umstellen – dafür braucht es ein Handy mit Bluetooth und ein Aqara-Konto. Danach sucht er das " +
-  "Zigbee-Netz von selbst. Sonst die mittlere Taste 10 Sekunden halten.</li></ul>",
-  "Warten: Nach etwa einer Minute erscheint es hier."];
+// The guide of a Zigbee device that brings its own battery, and of a lamp: first – {wo}: near which station it is paired –,
+// start: how it begins to look for a network, by maker (modes: [maker as Zigbee2MQTT names it, what to do, what to do with
+// one that was paired before, if that differs]), wait: then it appears here
+const ZIGBEE_GUIDES = {
+  thermostat: { first: "Batterien ins Thermostat legen, falls sie noch nicht drin sind.",
+    start: "Das Thermostat in den Anlern-Modus bringen:",
+    modes: [["SONOFF", "<b>SONOFF:</b> das Drehrad unter 5 °C drehen, bis es aus ist. Dann die mittlere Taste 2 Sekunden " +
+        "drücken, bis das Verbindungszeichen blinkt."],
+      ["Aqara", "<b>Aqara W600:</b> Ab Werk funkt er über Matter, nicht über Zigbee. Ihn deshalb zuerst einmal in der " +
+        "Aqara-App auf Zigbee umstellen – dafür braucht es ein Handy mit Bluetooth und ein Aqara-Konto. Danach sucht er " +
+        "das Zigbee-Netz von selbst. Sonst die mittlere Taste 10 Sekunden halten.",
+        "<b>Aqara W600:</b> die mittlere Taste 10 Sekunden halten."]],
+    wait: "Warten: Nach etwa einer Minute erscheint es hier." },
+  light: { first: "Die Lampe einschalten – der Lichtschalter an der Wand bleibt an. Beim Anlernen sollte sie nicht weit " +
+      "vom Pi weg sein.",
+    start: "Die Lampe zurücksetzen, dann sucht sie ein neues Netz:",
+    modes: [["Philips", "<b>Hue:</b> in der Hue-App löschen. Ohne Hue-App: 5-mal hintereinander 2 Sekunden aus und " +
+        "8 Sekunden an."],
+      ["IKEA", "<b>IKEA FLOALT:</b> 6-mal kurz hintereinander aus- und wieder einschalten."],
+      ["IKEA", "<b>IKEA JETSTRÖM:</b> die Reset-Taste am Netzteil unter der Abdeckung drücken."],
+      ["Innr", "<b>Innr:</b> so, wie es in der Anleitung von Innr steht."]],
+    wait: "Warten: Nach etwa einer Minute erscheint sie hier." },
+  button: { first: "Den Schalter zum Anlernen {wo} bringen.",
+    start: "Den Schalter in den Anlern-Modus bringen:",
+    modes: [["IKEA", "<b>IKEA RODRET:</b> die hintere Abdeckung abnehmen und die kleine Taste neben der Batterie 4-mal " +
+        "drücken – das rote Licht blinkt. Klappt es nicht: zuerst 6-mal „an“ drücken, dann wieder 4-mal die kleine Taste."],
+      ["Philips", "<b>Hue Smart Button:</b> die hintere Abdeckung abnehmen und die Taste darunter kurz drücken – das Licht " +
+        "blinkt langsam orange. War er schon angelernt: die Taste 10 Sekunden halten.",
+        "<b>Hue Smart Button:</b> die hintere Abdeckung abnehmen und die Taste darunter 10 Sekunden halten."],
+      ["Philips", "<b>Hue Dimmschalter:</b> die Batterieklappe hinten öffnen und die Setup-Taste 10 Sekunden halten, bis " +
+        "das Licht rot blinkt."]],
+    wait: "Warten: Nach etwa einer Minute erscheint er hier." },
+  detector: { first: "Batterien in den Bewegungsmelder legen und ihn zum Anlernen {wo} bringen. Bei einem neuen Melder " +
+      "steckt oft ein Schutzstreifen an der Batterie: erst herausziehen, vorher hat er keinen Strom.",
+    start: "Den Melder in den Anlern-Modus bringen:",
+    modes: [["Philips", "<b>Hue Bewegungsmelder:</b> die Setup-Taste hinten 3 bis 5 Sekunden halten, bis das Licht rot " +
+        "blinkt. Ein älterer (SML001 – steht hinten drauf): danach die Taste noch einmal halten, bis es orange blinkt."],
+      ["IKEA", "<b>IKEA VALLHORN:</b> die Kopplungstaste 4-mal kurz drücken – das rote Licht vorn blinkt."],
+      ["SONOFF", "<b>SONOFF SNZB-03P:</b> die Taste 5 Sekunden halten, bis das rote Licht langsam blinkt. Blinkt nichts, " +
+        "hat die Batterie noch keinen Kontakt: den Deckel mit einer Münze aufdrehen und den Schutzstreifen herausziehen.",
+        "<b>SONOFF SNZB-03P:</b> die Taste 5 Sekunden halten, bis das rote Licht langsam blinkt."]],
+    wait: "Warten: Nach etwa einer Minute erscheint er hier. Ein Hue-Melder blinkt dann grün." },
+  sensor: { first: "Die Batterie in den Fühler legen (oder den Schutzstreifen herausziehen) und ihn zum Anlernen {wo} " +
+      "bringen.",
+    start: "Den Fühler in den Anlern-Modus bringen: meist die Taste am Fühler etwa 5 Sekunden halten, bis sein Licht " +
+      "blinkt – wie genau, steht in seiner Anleitung.",
+    modes: [],
+    wait: "Warten: Nach etwa einer Minute erscheint er hier. Seinen ersten Messwert schickt er meist kurz danach." },
+};
 const SHELLY_STEPS = ["Die Steckdose in die Wanddose stecken, an der die Heizung hängt, und den Stecker der Heizung in die Steckdose.",
   "Eine neue Steckdose öffnet ein eigenes WLAN, dessen Name mit „Shelly“ beginnt. Sonst in der ersten Minute nach dem " +
   "Einstecken die Taste 5 Sekunden halten, bis sie blau blinkt.",
   "Mit dem Handy in dieses WLAN gehen, im Browser 192.168.33.1 öffnen und dort das Heim-WLAN mit seinem Passwort eintragen.",
   "Das Handy wieder ins Heim-WLAN bringen und hierher zurückkommen – die App sucht dann von selbst. Bei der Steckdose " +
   "„Übernehmen“ drücken; ist sie noch nicht dabei, „Erneut suchen“."];
-const LIGHT_STEPS = ["Die Lampe einschalten – der Lichtschalter an der Wand bleibt an. Beim Anlernen sollte sie nicht " +
-  "weit vom Pi weg sein.",
-  "Die Lampe zurücksetzen, dann sucht sie ein neues Netz:<ul class=\"maker-steps\">" +
-  "<li><b>Hue:</b> in der Hue-App löschen. Ohne Hue-App: 5-mal hintereinander 2 Sekunden aus und 8 Sekunden an.</li>" +
-  "<li><b>IKEA FLOALT:</b> 6-mal kurz hintereinander aus- und wieder einschalten.</li>" +
-  "<li><b>IKEA JETSTRÖM:</b> die Reset-Taste am Netzteil unter der Abdeckung drücken.</li>" +
-  "<li><b>Innr:</b> so, wie es in der Anleitung von Innr steht.</li></ul>",
-  "Warten: Nach etwa einer Minute erscheint sie hier."];
-const BUTTON_STEPS = ["Den Schalter zum Anlernen nah an den Pi bringen.",
-  "Den Schalter in den Anlern-Modus bringen:<ul class=\"maker-steps\">" +
-  "<li><b>IKEA RODRET:</b> die hintere Abdeckung abnehmen und die kleine Taste neben der Batterie 4-mal drücken – " +
-  "das rote Licht blinkt. Klappt es nicht: zuerst 6-mal „an“ drücken, dann wieder 4-mal die kleine Taste.</li>" +
-  "<li><b>Hue Smart Button:</b> die hintere Abdeckung abnehmen und die Taste darunter kurz drücken – das Licht blinkt " +
-  "langsam orange. War er schon angelernt: die Taste 10 Sekunden halten.</li>" +
-  "<li><b>Hue Dimmschalter:</b> die Batterieklappe hinten öffnen und die Setup-Taste 10 Sekunden halten, bis das Licht " +
-  "rot blinkt.</li></ul>",
-  "Warten: Nach etwa einer Minute erscheint er hier."];
-const DETECTOR_STEPS = ["Batterien in den Bewegungsmelder legen und ihn zum Anlernen nah an den Pi bringen. Bei einem neuen " +
-  "Melder steckt oft ein Schutzstreifen an der Batterie: erst herausziehen, vorher hat er keinen Strom.",
-  "Den Melder in den Anlern-Modus bringen:<ul class=\"maker-steps\">" +
-  "<li><b>Hue Bewegungsmelder:</b> die Setup-Taste hinten 3 bis 5 Sekunden halten, bis das Licht rot blinkt. Ein " +
-  "älterer (SML001 – steht hinten drauf): danach die Taste noch einmal halten, bis es orange blinkt.</li>" +
-  "<li><b>IKEA VALLHORN:</b> die Kopplungstaste 4-mal kurz drücken – das rote Licht vorn blinkt.</li>" +
-  "<li><b>SONOFF SNZB-03P:</b> die Taste 5 Sekunden halten, bis das rote Licht langsam blinkt. Blinkt nichts, hat die " +
-  "Batterie noch keinen Kontakt: den Deckel mit einer Münze aufdrehen und den Schutzstreifen herausziehen.</li></ul>",
-  "Warten: Nach etwa einer Minute erscheint er hier. Ein Hue-Melder blinkt dann grün."];
-const CLIMATE_STEPS = ["Die Batterie in den Fühler legen (oder den Schutzstreifen herausziehen) und ihn zum Anlernen nah " +
-  "an den Pi bringen.",
-  "Den Fühler in den Anlern-Modus bringen: meist die Taste am Fühler etwa 5 Sekunden halten, bis sein Licht blinkt – wie " +
-  "genau, steht in seiner Anleitung.",
-  "Warten: Nach etwa einer Minute erscheint er hier. Seinen ersten Messwert schickt er meist kurz danach."];
 const SONOFF_STEPS = ["Die Steckdose in die Wanddose stecken, an der die Heizung hängt, und den Stecker der Heizung in die Steckdose.",
   "Die Taste an der Steckdose 5 Sekunden halten, bis das blaue Licht langsam blinkt.",
   "Warten: Nach etwa einer Minute erscheint sie hier."];
 
 function zigbeeReady() { return !!(zigbee && zigbee.supported && zigbee.net && zigbee.net.bridge === "online"); }
 function zigbeeSearching() { return !!(zigbee && zigbee.net && zigbee.net.search && zigbee.net.search.active); }
-function zigbeeAddresses() { return new Set(((zigbee && zigbee.net && zigbee.net.devices) || []).map(d => d.ieee)); }
+function zigbeeDevices() { return (zigbee && zigbee.net && zigbee.net.devices) || []; }
+function zigbeeAddresses() { return new Map(zigbeeDevices().map(d => [d.ieee, d.paired_at || null])); }
 function addNewZigbee() {   // the Zigbee devices that came since the guide opened
   const f = addFlow;
-  return ((zigbee && zigbee.net && zigbee.net.devices) || []).filter(d => f && f.before && !f.before.has(d.ieee));
+  return zigbeeDevices().filter(d => f && f.before && !f.before.has(d.ieee));
+}
+function addAgainZigbee() {   // … and those the app knew already that were paired again since: name, room and settings stay
+  const f = addFlow;
+  return zigbeeDevices().filter(d => f && f.before && f.before.has(d.ieee) && d.paired_at
+    && d.paired_at !== f.before.get(d.ieee));
+}
+
+// „Anlernen über“: a battery device talks over the station it joined at – the Pi, a plug or a lamp. A plug and a lamp find
+// their own way, so there is no choice for them.
+const VIA_KINDS = ["thermostat", "sensor", "button", "detector"];
+function addVia() { return addFlow && VIA_KINDS.includes(addFlow.kind) ? addFlow.via || "" : ""; }
+function stationName(ieee) { const thing = addThing(ieee); return thing ? thing.name : "Gerät " + ieee.slice(-4).toUpperCase(); }
+function zigbeeStations() {   // plugs first, lamps last (one light switch, and they are gone) – not a lamp without power
+  const lost = new Set((state.lights || []).filter(l => l.lost).map(l => l.id)), rank = d => d.plug ? 0 : d.light ? 2 : 1;
+  return zigbeeDevices().filter(d => d.type === "Router" && d.interview === "done" && !lost.has(d.ieee))
+    .sort((a, b) => rank(a) - rank(b) || (b.signal || 0) - (a.signal || 0));
+}
+
+function addViaHTML() {
+  const f = addFlow, via = addVia(), stations = zigbeeStations(), dis = zigbeeNetPending || zigbeeBusy() ? "disabled" : "";
+  if (!VIA_KINDS.includes(f.kind) || !(stations.length || via)) return "";
+  if (!f.choosing) return `<p class="add-via">Anlernen über: <b>${esc(!via ? "automatisch" : via === "pi" ? "direkt über den Pi"
+    : stationName(via))}</b> <button class="small" data-action="via-open" ${dis}>Ändern</button></p>`;
+  const choice = (id, title, text) => `<button class="choice${via === id ? " active" : ""}" data-action="via-pick" data-via="${
+    esc(id)}" ${dis}><b>${esc(title)}</b><span>${esc(text)}</span></button>`;
+  return `<div class="add-via"><p><b>Über welche Station anlernen?</b> Das Gerät funkt danach über sie. Am besten ist eine
+      Zigbee-Steckdose in seiner Nähe.</p>
+    <div class="choices">${choice("", "automatisch", "Das Gerät sucht sich selbst eine Station")}${
+      choice("pi", "direkt über den Pi", "für Geräte in der Nähe des Pi")}${stations.map(d => choice(d.ieee, stationName(d.ieee),
+        [d.plug ? "Steckdose" : d.light ? "Lampe – nur gut, wenn sie am Lichtschalter immer an bleibt" : "gibt den Funk weiter",
+         zigbeeSignal(d.signal)].filter(Boolean).join(" · "))).join("")}</div></div>`;
 }
 
 function addWaiting() {   // … of them those that come after the one asked for now: name and room are still open – not one
@@ -4572,6 +4630,7 @@ function addStep() {   // 0 … 3 for the steps above the guide
   if (f.step === "what") return 0;
   if (f.step === "where" || (sensorForm && sensorForm.mode === "new")) return 3;
   const found = f.kind === "heater" ? !!(deviceForm && deviceForm.mode === "new") || !!(scan && scan.data && scan.data.heaters.length)
+    : addAgainZigbee().length > 0 ? true
     : f.kind === "sensor" ? !!(sensorSearch && sensorSearch.data && sensorSearch.data.pills.length) || addNewZigbee().length > 0
     : addNewZigbee().length > 0 || (f.kind === "plug" && !!(plugSearch && plugSearch.data && plugSearch.data.plugs.length));
   return found ? 2 : 1;
@@ -4579,6 +4638,16 @@ function addStep() {   // 0 … 3 for the steps above the guide
 
 function addHowHTML(steps, title = "So geht’s") {
   return `<div class="add-how"><h3>${title}</h3><ol class="zigbee-steps">${steps.map(s => `<li>${s}</li>`).join("")}</ol></div>`;
+}
+
+function addGuide(kind) {   // the steps for a Zigbee device – for one the app knows only what pairs it anew
+  const g = ZIGBEE_GUIDES[kind], known = addFlow.again, via = addVia();
+  const own = known ? g.modes.filter(m => m[0] === known.vendor) : [];
+  const modes = (own.length ? own : g.modes).map(m => `<li>${known && m[2] ? m[2] : m[1]}</li>`).join("");
+  const start = g.start + (modes ? `<ul class="maker-steps">${modes}</ul>` : "");
+  if (known) return [start, "Warten: Nach etwa einer Minute steht hier „wieder angelernt“."];
+  const near = via && via !== "pi" ? `in die Nähe von „${esc(stationName(via))}“` : "nah an den Pi";
+  return [g.first.replace("{wo}", () => near), start, g.wait];
 }
 
 function zigbeeMissingHTML() {
@@ -4590,21 +4659,27 @@ function zigbeeMissingHTML() {
 }
 
 function zigbeeSearchStateHTML() {   // the Zigbee network open for new devices: time left – or search again
-  const s = (zigbee.net && zigbee.net.search) || {}, f = addFlow;
-  if (s.active) {
+  const s = (zigbee.net && zigbee.net.search) || {}, f = addFlow, opening = zigbeeNetPending === "search";
+  const via = addVia(), name = via && via !== "pi" ? stationName(via) : "";
+  if (s.active && !opening) {
     const left = `${Math.floor(s.left / 60)}:${String(s.left % 60).padStart(2, "0")}`;
+    const nearer = name ? `das Gerät näher an „${esc(name)}“ bringen oder eine andere Station wählen`
+      : "das Gerät zum Anlernen näher an den Pi bringen";
     return `<div class="scan"><div class="scan-head"><strong class="searching">Zigbee-Suche läuft – noch ${left}</strong>
         <button class="small" data-action="zigbee-unsearch" ${zigbeeNetPending ? "disabled" : ""}>${
           zigbeeNetPending === "unsearch" ? "beende …" : "Suche beenden"}</button></div>
-      <p class="hint">Mehrere Geräte gehen in derselben Suche: Danach fragt die App bei jedem nach Name und Raum. Klappt es
-        nicht, das Gerät zum Anlernen näher an den Pi bringen. Eine Steckdose gibt das Funksignal auch weiter –
-        Thermostate weiter weg erreichen den Pi dann
-        besser.</p></div>`;
+      ${addViaHTML()}
+      <p class="hint">${f.again ? `Das Gerät kann an seinem Platz bleiben. Klappt es nicht, ${via === "pi" || name
+        ? "eine andere Station wählen" : nearer}.`
+      : `Mehrere Geräte gehen in derselben Suche: Danach fragt die App bei jedem nach Name und Raum. Klappt es nicht, ${nearer}.
+        Eine Steckdose gibt das Funksignal auch weiter – Thermostate weiter weg erreichen den Pi dann besser.`}</p></div>`;
   }
-  const text = zigbeeNetPending === "search" ? "Öffne das Zigbee-Netz …" : f.opened ? "Die Zigbee-Suche ist beendet." : "";
+  const text = opening ? `Öffne das Zigbee-Netz${via === "pi" ? " direkt am Pi" : name ? ` über „${esc(name)}“` : ""} …`
+    : f.opened ? "Die Zigbee-Suche ist beendet." : "";
   return `<div class="scan"><div class="scan-head">${text ? `<strong>${text}</strong>` : ""}
     <button class="small ${f.opened ? "" : "primary"}" data-action="add-zigbee-again" ${zigbeeNetPending || zigbeeBusy()
-      ? "disabled" : ""}>${f.opened ? "Noch einmal suchen" : "Suche starten"}</button></div></div>`;
+      ? "disabled" : ""}>${f.opened ? "Noch einmal suchen" : "Suche starten"}</button></div>
+    ${f.problem && !opening ? `<p class="error-text">${esc(f.problem)}</p>` : ""}${addViaHTML()}</div>`;
 }
 
 function addZigbeeItemHTML(d) {   // a device that joined: being paired, ready („Weiter“), failed or unknown („Entfernen …“)
@@ -4620,14 +4695,29 @@ function addZigbeeItemHTML(d) {   // a device that joined: being paired, ready (
         zigbeeNetPending === d.ieee ? "entferne …" : "Entfernen …"}</button>` : ""}</li>`;
 }
 
-function addZigbeeHTML(steps, title) {   // guide, the open network and what joined
-  const found = addNewZigbee();
-  return addHowHTML(steps, title) + zigbeeSearchStateHTML()
-    + (found.length ? `<ul class="net-list zigbee-list">${found.map(addZigbeeItemHTML).join("")}</ul>` : "");
+function addAgainItemHTML(d) {   // one the app knew already, paired again – a thermostat's settings come back by themselves
+  const [dot, words] = zigbeeDeviceState(d), ready = d.interview === "done" && d.supported;
+  const h = state.heaters.find(x => x.id === d.ieee), r = h && h.restore && h.restore.paired ? h.restore : null;
+  const b = (state.buttons || []).find(x => x.id === d.ieee);
+  const more = !ready ? "" : r ? r.state === "waiting" ? "Die Einstellungen von vorher kommen gleich zurück …"
+      : r.state === "done" ? "Die Einstellungen von vorher sind wieder eingestellt." : r.text
+    : b && b.direct ? "Jetzt einmal eine Taste drücken – dann koppelt ihn die App wieder mit den Lampen." : "";
+  return `<li data-ieee="${esc(d.ieee)}"><span class="dot ${dot}"></span><span class="hname"><b>${esc(stationName(d.ieee))}</b>
+      <span class="muted zigbee-facts">${esc(ready ? "✓ wieder angelernt – Name und Raum bleiben" : words)}</span>${
+      more ? `<span class="${r && r.state === "failed" ? "error-text" : "muted"} zigbee-facts">${esc(more)}</span>` : ""}</span>
+    ${ready ? '<button class="small primary" data-action="add-close">Fertig</button>' : ""}</li>`;
+}
+
+function addZigbeeHTML(steps, title) {   // guide, the open network, what was paired again and what joined
+  const again = addAgainZigbee(), found = addNewZigbee();
+  return addHowHTML(steps, title) + zigbeeSearchStateHTML() + (again.length || found.length
+    ? `<ul class="net-list zigbee-list">${again.map(addAgainItemHTML).join("")}${found.map(addZigbeeItemHTML).join("")}</ul>` : "");
 }
 
 function addFindHTML() {   // steps 2 and 3: the guide and what the search found
   const f = addFlow;
+  if (f.again) return !zigbeeReady() ? zigbeeMissingHTML() : `<p>Name, Raum und Einstellungen bleiben – die App kennt das
+    Gerät schon.</p>${addZigbeeHTML(addGuide(f.kind))}`;
   if (f.kind === "heater") {
     if (deviceForm && deviceForm.mode === "new") return `<div class="device">${deviceFormHTML(deviceForm)}</div>`;
     return addHowHTML(["Die Heizung einschalten. Sie muss im selben WLAN sein wie die App – wie sie ins WLAN kommt, steht in ihrer Anleitung.",
@@ -4645,13 +4735,12 @@ function addFindHTML() {   // steps 2 and 3: the guide and what the search found
         zig ? "Shelly Pill im WLAN" : "So geht’s")
       + (sensorSearch ? sensorPanelHTML() : "")
       + (!zig ? "" : !zigbee ? '<p class="searching">Frage den Pi nach Zigbee …</p>'
-        : zigbeeReady() ? addZigbeeHTML(CLIMATE_STEPS, "Zigbee-Fühler <span class=\"muted\">(Temperatur und Luftfeuchte)</span>")
+        : zigbeeReady() ? addZigbeeHTML(addGuide("sensor"), "Zigbee-Fühler <span class=\"muted\">(Temperatur und Luftfeuchte)</span>")
         : '<p class="hint">Ein Zigbee-Fühler geht, sobald der Zigbee-Funk eingerichtet ist – unter „Verbindungen“ › „Zigbee-Funk“.</p>');
   }
   if (["thermostat", "light", "button", "detector"].includes(f.kind)) {
     if (!zigbee) return `<p class="${zigbeeError ? "error-text" : "searching"}">${esc(zigbeeError || "Frage den Pi …")}</p>`;
-    return zigbeeReady() ? addZigbeeHTML(f.kind === "light" ? LIGHT_STEPS : f.kind === "button" ? BUTTON_STEPS
-      : f.kind === "detector" ? DETECTOR_STEPS : THERMOSTAT_STEPS) : zigbeeMissingHTML();
+    return zigbeeReady() ? addZigbeeHTML(addGuide(f.kind)) : zigbeeMissingHTML();
   }
   // a plug: Shelly in the WLAN – and with Zigbee a SONOFF too; both searches run at once
   const zig = state.app && state.app.zigbee;
@@ -4748,8 +4837,9 @@ function addFlowHTML(roomOptions) {
     ? "thermostat" : w.type;   // in the same search something else may have joined
   const kind = what && addKinds().find(k => k[0] === what);
   const all = w ? f.asked.size + 1 + addWaiting().length : 0;
-  const steps = ADD_STEPS.map((label, i) => `<li class="${i < now ? "done" : i === now ? "now" : ""}"${
-    i === now ? ' aria-current="step"' : ""}>${label}</li>`).join("");
+  const known = w ? null : f.again, at = known ? now - 1 : now;   // one the app knows needs no „Was?“ and no „Wohin?“
+  const steps = (known ? ["So geht’s", "Wieder da"] : ADD_STEPS).map((label, i) => `<li class="${i < at ? "done" : i === at
+    ? "now" : ""}"${i === at ? ' aria-current="step"' : ""}>${label}</li>`).join("");
   const body = f.step === "what"
     ? `<p>Was kommt dazu?</p><div class="choices">${addKinds().map(([id, label, text]) => `<button class="choice"
         data-action="add-kind" data-kind="${id}"><b>${label}</b><span>${esc(text)}</span></button>`).join("")}</div>`
@@ -4757,11 +4847,11 @@ function addFlowHTML(roomOptions) {
   const form = (deviceForm && deviceForm.mode === "new") || (sensorForm && sensorForm.mode === "new");   // has its own „Abbrechen“
   const home = state.rooms.find(r => r.id === f.home);   // opened in a room
   return `<article class="card add-flow">
-    <div class="card-head"><h2>${kind ? `${kind[1]} hinzufügen` : "Gerät hinzufügen"}${home
+    <div class="card-head"><h2>${known ? `„${esc(known.name)}“ neu anlernen` : kind ? `${kind[1]} hinzufügen` : "Gerät hinzufügen"}${home
       ? ` <span class="muted">· ${esc(home.name)}</span>` : ""}${all > 1
       ? ` <span class="muted">· ${f.asked.size + 1}&nbsp;von&nbsp;${all}</span>` : ""}</h2>
-      ${f.step === "find" && !form && !f.asked.size ? '<button class="small" data-action="add-back">Zurück</button>' : ""}
-      <button class="small" data-action="add-close">${w ? "Später" : f.asked.size ? "Schließen" : "Abbrechen"}</button></div>
+      ${f.step === "find" && !form && !f.asked.size && !known ? '<button class="small" data-action="add-back">Zurück</button>' : ""}
+      <button class="small" data-action="add-close">${w ? "Später" : f.asked.size || addAgainZigbee().length ? "Schließen" : "Abbrechen"}</button></div>
     <ol class="add-steps" aria-label="Schritte">${steps}</ol>
     ${body}
   </article>`;
@@ -4786,7 +4876,37 @@ function addReset() {   // leave the guide or go back to „Was?“: searches an
   if (opened && zigbeeSearching()) zigbeeSearch(false);
 }
 
-function closeAdd() { addReset(); addFlow = null; invalidate(); render(); }
+function closeAdd() {
+  const back = addFlow && addFlow.back;   // opened from „Funknetz“: back there
+  addReset();
+  addFlow = null;
+  if (back) { tab = "connections"; connTab = "zigbee"; }
+  invalidate();
+  render();
+}
+
+// Pair a device anew that the app knows: at a silent thermostat – or (back) at a tip of „Funknetz prüfen“, over another
+// station than now: the plug the Pi hears best, else directly.
+async function openAgain(ieee, back = false) {
+  if (!zigbee) await loadZigbee();
+  const d = zigbeeDevices().find(x => x.ieee === ieee), kind = d && (d.thermostat ? "thermostat" : d.button ? "button"
+    : d.detector ? "detector" : d.climate ? "sensor" : null);
+  if (!kind) return toast("Dieses Gerät ist nicht (mehr) im Zigbee-Netz – bitte über „+ Gerät hinzufügen“ anlernen.", true);
+  const check = back && zigbee.net.check && zigbee.net.check.result;
+  const now = check && check.stations.find(s => s.devices.some(x => x.id === ieee)), has = now ? now.id : "";
+  const plug = zigbeeStations().find(s => s.plug && s.ieee !== has && !(s.signal < 40));
+  addFlow = { step: "find", kind, home: null, before: zigbeeAddresses(), asked: new Set(), back,
+    via: !back ? "" : plug ? plug.ieee : has !== "pi" ? "pi" : "",
+    again: { ieee, name: stationName(ieee), vendor: d.vendor } };
+  deviceForm = calibForm = sensorForm = pillForm = null;
+  scan = sensorSearch = plugSearch = null;
+  closeRoom();
+  tab = "devices";
+  invalidate();
+  render();
+  window.scrollTo(0, 0);
+  addZigbeeSearch();
+}
 
 function addBack() {
   const home = addFlow && addFlow.home;
@@ -4802,7 +4922,7 @@ function addHome() {   // opened in a room: that room is chosen at „Wohin?“
 }
 
 async function addKind(kind) {   // step 2: the guide – and the search starts by itself
-  addFlow = { step: "find", kind, before: zigbeeAddresses(), home: addFlow && addFlow.home, asked: new Set() };
+  addFlow = { step: "find", kind, before: zigbeeAddresses(), home: addFlow && addFlow.home, asked: new Set(), via: "" };
   invalidate();
   render();
   if (kind === "heater") return runScan(null);
@@ -4816,11 +4936,25 @@ async function addKind(kind) {   // step 2: the guide – and the search starts 
   addZigbeeSearch();
 }
 
-async function addZigbeeSearch() {   // open the Zigbee network – „Abbrechen“ closes it again
+async function addZigbeeSearch(anew = false) {   // open the Zigbee network – „Abbrechen“ closes it again; anew: over
+                                                // another station, also while it is open
   const f = addFlow;
-  if (!f || zigbeeSearching()) return;
+  if (!f || zigbeeNetPending || (zigbeeSearching() && !anew)) return;
   f.opened = true;
-  await zigbeeSearch(true);
+  f.problem = null;
+  f.problem = await zigbeeSearch(true, addVia());
+  if (addFlow === f && f.problem) { invalidate(); render(); }
+}
+
+function pickVia(via) {   // „Anlernen über“: the search starts anew over this station
+  const f = addFlow;
+  if (!f) return;
+  const same = (f.via || "") === via;
+  f.via = via;
+  f.choosing = false;
+  invalidate();
+  render();
+  if (!same || !zigbeeSearching()) addZigbeeSearch(true);
 }
 
 function addWhere(type, id) {   // step 4
@@ -5707,7 +5841,7 @@ function zigbeeStarting() { // Zigbee2MQTT should run, Mosquitto is there, but Z
 function zigbeeLive() {
   if (zigbeeRunning() || zigbeeStarting()) return true;
   const net = zigbee && zigbee.net;
-  return !!(net && ((net.search && net.search.active) ||
+  return !!(net && ((net.search && net.search.active) || (net.check && net.check.running) ||
     (net.devices || []).some(d => d.interview === "pending" || d.interview === "running")));
 }
 
@@ -5816,15 +5950,21 @@ async function zigbeeStop() {
   if (yes) zigbeeDo("stop", { path: "service", body: { on: false } });
 }
 
-async function zigbeeSearch(on) {
+async function zigbeeSearch(on, via = "") {   // via: only over this station („Anlernen über“). null – or why it failed
+  let problem = null;
   zigbeeNetPending = on ? "search" : "unsearch";
   render();
-  try { zigbee = (await api("POST", "api/zigbee/search", { on })).zigbee; }
-  catch (e) { toast(e.message, true); }
+  try { zigbee = (await api("POST", "api/zigbee/search", on && via ? { on, via } : { on })).zigbee; }
+  catch (e) {
+    problem = e.message;
+    if (!(on && addFlow)) toast(problem, true);   // „+ Gerät hinzufügen“ shows it at the search
+    try { zigbee = await api("GET", "api/zigbee"); } catch (_) { /* shown with the next look */ }   // is one still open?
+  }
   zigbeeNetPending = null;
   followZigbee();
   invalidate();
   render();
+  return problem;
 }
 
 async function zigbeeRemoveDevice(ieee, force) {   // null when done, else the error
@@ -6133,7 +6273,74 @@ function zigbeeHTML() {   // „Verbindungen“ › „Zigbee-Funk“: programs,
   if (!z) return `<div class="card"><p class="${zigbeeError ? "error-text" : "searching"}">${esc(zigbeeError || "Frage den Pi …")}</p></div>`;
   if (!z.supported) return `<div class="card"><p>Zigbee gibt es nur, wenn HoLiTherm mit dem
     Installationsbefehl auf dem Raspberry Pi läuft.</p></div>`;
-  return zigbeeStatusHTML(z) + zigbeeNetHTML(z) + threadHTML(z) + zigbeeAboutHTML();
+  return zigbeeStatusHTML(z) + zigbeeNetHTML(z) + radioNetHTML(z) + threadHTML(z) + zigbeeAboutHTML();
+}
+
+// „Funknetz“ (from 0.5.17): which device talks over which station, where the radio is weak and what helps against it
+// (heizapp.funknetz). Only „Funknetz prüfen“ asks the network – meanwhile its devices react late.
+function radioNetHTML(z) {
+  const c = z.net && z.net.check;
+  if (!zigbeeReady() || !c || !zigbeeDevices().length) return "";
+  const s = c.seconds || 0, button = c.result ? "Noch einmal prüfen" : "Funknetz prüfen";
+  return `<div class="card radio-net"><div class="card-head"><h2>Funknetz</h2></div>
+    <p>Geräte mit Batterie funken direkt zum Pi oder über eine Zigbee-Steckdose oder Lampe in ihrer Nähe. Hier siehst du, wer
+      über wen funkt und wo der Funk schwach ist.</p>
+    ${c.running ? `<p class="searching"><b>Das Funknetz wird geprüft …</b> <span class="muted">seit ${Math.floor(s / 60)}:${
+        String(s % 60).padStart(2, "0")}</span></p>
+      <p class="muted">Das dauert bis zu zwei Minuten, mit einer Lampe ohne Strom auch länger. So lange reagieren die
+        Zigbee-Geräte träge oder gar nicht. Du kannst diese Seite verlassen.</p>`
+    : `${c.error ? `<p class="error-text">Das Prüfen hat nicht geklappt: ${esc(c.error)}</p>` : ""}
+      ${c.result ? radioResultHTML(c) : ""}
+      <div class="row"><button class="${c.result ? "" : "primary"}" data-action="radio-check" ${zigbeeBusy() ? "disabled" : ""}>${
+        button}</button></div>`}</div>`;
+}
+
+function radioResultHTML(c) {
+  const r = c.result, names = list => list.map(d => `„${d.name}“`).join(", ");
+  const kind = d => {   // what it is, unless its name says so already: „Flur“ is a lamp
+    const word = { thermostat: "Thermostat", plug: "Steckdose", light: "Lampe", button: "Schalter", detector: "Melder",
+      climate: "Fühler" }[d.kind];
+    return word && !d.name.toLowerCase().includes(word.toLowerCase()) ? word : "";
+  };
+  const way = s => s.over ? `zum Pi vermutlich über „${s.over}“` : s.strength ? `Funk zum Pi ${s.strength}` : "Funk zum Pi unbekannt";
+  const device = d => `<li>${esc(d.name)}${kind(d) ? ` <span class="muted">${kind(d)}</span>` : ""}${
+    d.strength === "schwach" ? ' <span class="tag warn">Funk schwach</span>'
+    : d.strength ? ` <span class="muted">· Funk ${esc(d.strength)}</span>` : ""}${
+    d.also.length ? ` <span class="muted">· vielleicht auch über ${esc(d.also.map(x => x === "Pi" ? "den Pi" : `„${x}“`).join(", "))}</span>` : ""}</li>`;
+  const row = (dot, title, text, more = "", what = "") => `<li><span class="dot ${dot}"></span><span class="hname"><b>${
+    esc(title)}</b>${what ? ` <span class="muted">${what}</span>` : ""}${text ? `<span class="muted zigbee-facts">${esc(text)}</span>` : ""}${more}</span></li>`;
+  const used = r.stations.filter(s => s.id === "pi" || s.devices.length), free = r.stations.filter(s => !used.includes(s));
+  const all = r.stations.flatMap(s => s.devices);
+  const again = t => t.again.map(id => all.find(d => d.id === id)).filter(d => d && d.kind);   // a device the app has a guide for
+  const tips = r.tips.map(t => `<li>${esc(t.text)}${again(t).length ? `<div class="row">${again(t).map(d => `<button class="small"
+      data-action="radio-again" data-ieee="${esc(d.id)}">„${esc(d.name)}“ neu anlernen …</button>`).join("")}</div>` : ""}</li>`);
+  const fine = !tips.length && !r.silent.length && !r.unknown.length && !r.changed.length;
+  return `<p class="muted">Geprüft am ${esc(fmtTime(c.at))}</p>
+    ${tips.length ? `<div class="wifi-note"><p><b>${tips.length === 1 ? "Tipp" : "Tipps"}</b></p><ul class="radio-tips">${tips.join("")}</ul></div>`
+      : fine ? '<div class="wifi-note ok"><p>✓ Alles ist gut verbunden.</p></div>' : ""}
+    <ul class="net-list zigbee-list">${used.map(s => row(s.strength === "schwach" ? "on" : "ok", s.id === "pi" ? "Direkt am Pi" : s.name,
+        s.id === "pi" ? s.devices.length ? "" : "kein Gerät mit Batterie" : way(s),
+        s.devices.length ? `<ul class="radio-devices">${s.devices.map(device).join("")}</ul>` : "", kind(s))).join("")}
+      ${free.length ? row("ok", "Ohne Gerät mit Batterie", free.map(s => `„${s.name}“ (${way(s)})`).join(", ")) : ""}
+      ${r.silent.length ? row("offline", "Keine Antwort", `${names(r.silent)} – ohne Strom?`) : ""}
+      ${r.unknown.length ? row("", "Weg unbekannt", `${names(r.unknown)} – ${r.silent.length || r.stick_silent
+        ? "vielleicht über eine Station, die nicht geantwortet hat" : "das Gerät einmal benutzen, dann noch einmal prüfen"}`) : ""}
+      ${r.changed.length ? row("on", "Seit der Prüfung neu verbunden", `${names(r.changed)} – noch einmal prüfen zeigt den neuen Weg`) : ""}</ul>
+    ${all.some(d => !d.strength && !d.also.length) ? '<p class="hint">Steht bei einem Gerät nicht, wie gut sein Funk ist, hat seine Station es nicht gesagt.</p>' : ""}`;
+}
+
+async function radioCheck() {
+  const yes = await ask({ title: "Funknetz prüfen?",
+    text: "Der Pi fragt jede Zigbee-Steckdose und jede Lampe, welche Geräte sie hört. Das dauert bis zu zwei Minuten, mit " +
+      "einer Lampe ohne Strom auch länger. So lange reagieren Lampen, Schalter und Steckdosen träge oder gar nicht. Die " +
+      "Thermostate heizen normal weiter.",
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Prüfen", value: "yes", cls: "primary" }] });
+  if (!yes) return;
+  try { zigbee = (await api("POST", "api/zigbee/check")).zigbee; }
+  catch (e) { toast(e.message, true); }
+  followZigbee();
+  invalidate();
+  render();
 }
 
 // „Thread-Stick (für Matter)“ (from 0.5.8): a second stick next to the Zigbee stick gets the Thread firmware – the radio
@@ -6331,6 +6538,11 @@ document.addEventListener("click", e => {
     case "add-blink": return addBlink();
     case "add-to-zigbee": return addToZigbee();
     case "add-zigbee-again": return addZigbeeSearch();
+    case "add-again": return openAgain(t.closest(".device").dataset.heater);
+    case "via-open": if (addFlow) addFlow.choosing = true; invalidate(); return render();
+    case "via-pick": return pickVia(t.dataset.via);
+    case "radio-check": return radioCheck();
+    case "radio-again": return openAgain(t.dataset.ieee, true);
     case "scan-run": return scan && scan.running ? undefined : runScan(null);
     case "scan-other": return runScan(scanNet.trim() || null);
     case "scan-add": return openDeviceForm(null, { address: t.dataset.address, hostname: t.dataset.hostname });

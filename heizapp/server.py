@@ -141,7 +141,8 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support):
         ("POST", r"/api/zigbee/thread", lambda m, b, r: z.thread(b.get("port")), SETUP),   # „Als Thread-Stick einrichten“
         ("POST", r"/api/zigbee/setup", lambda m, b, r: z.setup(b.get("channel"), b.get("port")), SETUP),
         ("POST", r"/api/zigbee/service", lambda m, b, r: z.service(b.get("on")), SETUP),
-        ("POST", r"/api/zigbee/search", lambda m, b, r: z.search(b.get("on")), SETUP),
+        ("POST", r"/api/zigbee/search", lambda m, b, r: z.search(b.get("on"), b.get("via")), SETUP),
+        ("POST", r"/api/zigbee/check", lambda m, b, r: z.check(), SETUP),   # „Funknetz prüfen“
         # „Zigbee neu starten“ – also at the start page, after a lamp did not answer: without PIN, every few minutes
         ("POST", r"/api/zigbee/restart", lambda m, b, r: z.restart(), PUBLIC),
         ("POST", r"/api/zigbee/devices/(0x[0-9a-f]{16})/remove",   # a thermostat leaves the app, a plug its heater
