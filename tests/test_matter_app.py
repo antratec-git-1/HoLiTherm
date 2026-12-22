@@ -161,6 +161,8 @@ class PlugTest(WithMatter, test_wifi_plug.Base):
         until(lambda: self.heater()["plug"]["state"] == "OFF")
         self.service.plug_on(AERO)
         self.assertEqual(self.heater()["plug"]["state"], "ON")
+        self.program.all_told()
+        self.assertTrue(self.matter.answers("matter-3-1", 1))   # later than the plug's last word: the app has heard that, too
         self.program.power(2, False)
         samples = self.heater()["plug"]["samples"]
         self.matter.answers("matter-2-1", 1)

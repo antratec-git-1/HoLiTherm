@@ -129,6 +129,7 @@ MATTER_DATA = f"/var/lib/{NAME}-matter"  # its own data (the Matter network's ke
 MATTER_USER = f"{NAME}-matter"           # runs it
 MATTER_RUN = f"/run/{NAME}-matter"       # while it runs: its socket – only it, the app and root reach it
 MATTER_BIN = "node_modules/matter-server/dist/esm/bin.js"   # the program in its folder
+MATTER_SYSCTL = f"/etc/sysctl.d/60-{NAME}-matter.conf"   # the Pi takes the way to another Thread router's devices
 MATTER_FREE_MB = 700                     # Node.js (205 MB), the program (211 MB) and what is only there while it is loaded
 MATTER_STEPS = ("matter-check", "matter-bluetooth", "matter-node", "matter-program", "matter-start")
 MOSQUITTO_CONF = f"/etc/mosquitto/conf.d/{NAME}.conf"
@@ -616,6 +617,17 @@ watch &
 wait "$main"
 """
 
+# An Apple TV or HomePod with Thread tells the home network the way to its own Thread devices („route information“, RFC
+# 4191). Linux does not listen to that unless it is told up to which length – a Thread network always has 64. (Where
+# NetworkManager or systemd-networkd look after these announcements instead of Linux itself, they take the way anyway.)
+# systemd sets it before a connection comes up: what is announced right after a start of the Pi counts already.
+MATTER_SYSCTL_TEMPLATE = """\
+# Geschrieben von install.py (Einrichtung › Verbindungen › Matter) – wird bei jedem Update neu geschrieben.
+# Ein Apple TV oder HomePod mit Thread sagt im Heimnetz an, auf welchem Weg man seine Thread-Geräte erreicht. Linux
+# überhört das von sich aus; so nimmt der Pi diesen Weg an, und das Matter-Programm erreicht auch diese Geräte.
+"""
+MATTER_SYSCTL_LINE = "-net/ipv6/conf/{link}/accept_ra_rt_info_max_plen = 64\n"   # „-“: no error if the connection is not there
+
 # Written once, at „Zigbee einrichten“. Zigbee2MQTT rewrites the file at every start (without these comments) and puts
 # a random network key and network numbers in place of GENERATE – its own defaults are the same for everybody.
 ZIGBEE2MQTT_CONFIG_TEMPLATE = """\
@@ -717,6 +729,16 @@ class System:
     def sleep(self, seconds: float) -> None:
         time.sleep(seconds)
 
+    def ask_routers(self, link: str) -> None:
+        """Whoever is a router on this network connection, please announce yourself now (router solicitation, RFC 4861)."""
+        try:
+            with socket.socket(socket.AF_INET6, socket.SOCK_RAW, socket.IPPROTO_ICMPV6) as sock:
+                index = socket.if_nametoindex(link)
+                sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_HOPS, 255)   # nobody answers to anything less
+                sock.sendto(bytes([133, 0, 0, 0, 0, 0, 0, 0]), ("ff02::2", 0, 0, index))   # Linux adds the checksum
+        except OSError:
+            pass   # then we hear it with their next regular announcement
+
     def user_exists(self, user: str = NAME) -> bool:
         import pwd
         try:
@@ -783,6 +805,9 @@ class DryRun(System):
 
     def sleep(self, seconds: float) -> None:
         pass
+
+    def ask_routers(self, link: str) -> None:
+        self.commands.append(("ask-routers", link))
 
     def user_exists(self, user: str = NAME) -> bool:
         return False
@@ -1611,7 +1636,7 @@ def install(args: argparse.Namespace, system: System) -> None:
         write_units(root, port, app_user(system))
         zigbee_changed = refresh_zigbee2mqtt_unit(root)   # Zigbee2MQTT's service, if it is set up …
         router_changed = refresh_router(system, root, release)   # … the Thread router, program and service …
-        matter_changed = refresh_matter(root)             # … and the Matter program's service
+        matter_changed = refresh_matter(system, root)     # … and the Matter program's service
         system.run("systemctl", "daemon-reload")
         system.run("systemctl", "enable", NAME)
         system.run("systemctl", "enable", "--now", f"{NAME}-update.path")
@@ -4553,6 +4578,54 @@ def write_matter_unit(root: Path) -> bool:
     return changed
 
 
+def matter_way(root: Path, link: str) -> Path:
+    """Linux's setting for a network connection: up to which length it takes an announced way to another network."""
+    return root / "proc/sys/net/ipv6/conf" / link / "accept_ra_rt_info_max_plen"
+
+
+def matter_way_open(root: Path, link: str) -> bool:
+    try:
+        return int(matter_way(root, link).read_text(encoding="ascii")) >= 64
+    except (OSError, ValueError):
+        return False
+
+
+def matter_ways(system: System, root: Path) -> None:
+    """From now on and after every start, the Pi takes the way to the devices of another Thread router at home – an Apple
+    TV, a HomePod (MATTER_SYSCTL_TEMPLATE). No service restarts for it. Whatever is wrong with it stops nothing: all the
+    other Matter devices work without."""
+    links, path = router_links(root), root / MATTER_SYSCTL.lstrip("/")
+    text = (MATTER_SYSCTL_TEMPLATE + "".join(MATTER_SYSCTL_LINE.format(link=link) for link in links)).encode()
+    try:
+        if not path.exists() or path.read_bytes() != text:
+            write_system_file(path, text)
+    except OSError as exc:
+        say(f"  ! Thread-Geräte an einem Apple TV oder HomePod sind nicht erreichbar: {MATTER_SYSCTL} lässt sich nicht "
+            f"schreiben ({exc.strerror})")
+        return
+    for link in links:
+        if matter_way_open(root, link):
+            continue
+        try:
+            matter_way(root, link).write_text("64\n", encoding="ascii")
+        except OSError:   # this Linux does not know such ways, or the connection has just gone
+            continue
+        system.ask_routers(link)   # otherwise the way comes with the next announcement, up to ten minutes later
+
+
+def matter_ways_back(root: Path) -> None:
+    """Linux listens to such announcements no more, as before the Matter program came."""
+    path = root / MATTER_SYSCTL.lstrip("/")
+    if not path.exists():
+        return
+    path.unlink()
+    for link in router_links(root):
+        try:
+            matter_way(root, link).write_text("0\n", encoding="ascii")
+        except OSError:
+            pass
+
+
 def matter_answers(root: Path) -> bool:
     """The program greets at its socket (a WebSocket): its first message names its version."""
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
@@ -4619,6 +4692,7 @@ def matter_setup(system: System, root: Path, folder: int, status: dict, report) 
             switch_link(link, matter_fetch(system, base, files))
         phase("matter-start")
         write_matter_unit(root)
+        matter_ways(system, root)
         system.run("systemctl", "daemon-reload")
         system.run("systemctl", "enable", MATTER_SERVICE)
         try:
@@ -4668,6 +4742,7 @@ def matter_remove(system: System, root: Path, keep_data: bool = True) -> str:
     if unit.exists():
         unit.unlink()
         system.run("systemctl", "daemon-reload", check=False)
+    matter_ways_back(root)
     shutil.rmtree(base, ignore_errors=True)
     if ours and package_version(system, "bluez"):
         say("• Entferne BlueZ …")
@@ -4678,11 +4753,16 @@ def matter_remove(system: System, root: Path, keep_data: bool = True) -> str:
     return "Das Matter-Programm ist entfernt. Die angelernten Geräte sind gemerkt, falls du es wieder einrichtest."
 
 
-def refresh_matter(root: Path) -> bool:
+def refresh_matter(system: System, root: Path) -> bool:
     """At an update of HoLiTherm: the Matter program's service – if it is set up – from this version's templates. True if
-    something changed. A newer program is loaded only when the app asks for it. Whatever is wrong, the update goes on."""
+    something changed for which it has to restart. A newer program is loaded only when the app asks for it. Whatever is
+    wrong, the update goes on."""
     try:
-        return matter_set_up(root) and write_matter_unit(root)
+        if not matter_set_up(root):
+            return False
+        changed = write_matter_unit(root)
+        matter_ways(system, root)
+        return changed
     except (InstallError, OSError) as exc:
         say(f"⚠ Das Matter-Programm bleibt, wie es ist: {exc}")
         return False
@@ -4693,8 +4773,10 @@ def matter_text(system: System, root: Path) -> str:
     if not matter_set_up(root):
         return "nicht eingerichtet"
     active = system.run("systemctl", "is-active", MATTER_SERVICE, check=False) or "?"
+    ways = [link for link in router_links(root) if matter_way_open(root, link)]
     return (f"{zigbee_info(root / MATTER_DIR.lstrip('/')).get('matter') or '?'}, Dienst {active}, "
-            f"Bluetooth {'vorhanden' if matter_radio(root) else 'nicht vorhanden'}")
+            f"Bluetooth {'vorhanden' if matter_radio(root) else 'nicht vorhanden'}, "
+            f"Wege zu anderen Thread-Netzen: {'angenommen über ' + ', '.join(ways) if ways else 'nicht angenommen'}")
 
 
 def matter_view(system: System, root: Path, folder: int | None) -> dict:

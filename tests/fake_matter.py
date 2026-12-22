@@ -186,7 +186,8 @@ class _Session(socketserver.BaseRequestHandler):
                     self.write(frame(PONG, body))
                 elif kind == TEXT and not program.hangs:
                     message = json.loads(body)
-                    threading.Thread(target=self.answer, args=(message,), daemon=True).start()
+                    program.answering.append(threading.Thread(target=self.answer, args=(message,), daemon=True))
+                    program.answering[-1].start()
         except OSError:
             pass
         finally:
@@ -232,6 +233,7 @@ class FakeMatter:
         self.refuses = self.hangs = False   # it takes no connection · it takes it, but says nothing
         self.asked: list[tuple[str, dict]] = []
         self.after: dict[int, list] = {}    # what is said after an answer, by the thread that gives it
+        self.answering: list[threading.Thread] = []
         self.sessions: list[_Session] = []
         self._server: _Server | None = None
         self._next = 1
@@ -284,6 +286,11 @@ class FakeMatter:
         if on:
             self.tell("node_event", {"node_id": node, "endpoint_id": 0, "cluster_id": BASIC, "event_id": 0})
             self.returned[node] = self.returned.get(node, 0) + 1
+
+    def all_told(self) -> None:
+        """Wait until every answer so far has gone out – with the values that changed, which follow it."""
+        for thread in list(self.answering):
+            thread.join(5)
 
     def available(self, node: int, on: bool) -> None:
         self.nodes[node]["available"] = on

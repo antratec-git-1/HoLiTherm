@@ -132,6 +132,21 @@ class MatterSetup(RouterSetup):
         self.addCleanup(self.pi.matter.stop)
         self.radio = self.root / "sys/class/bluetooth/hci0"
         self.radio.mkdir(parents=True)
+        for link in ("eth0", "wlan0", "tailscale0", "default"):
+            install.matter_way(self.root, link).parent.mkdir(parents=True, exist_ok=True)
+            install.matter_way(self.root, link).write_text("0\n")   # as Linux starts: no way from an announcement
+
+    def ways(self):
+        """What the Pi takes from announcements: at every start, and right now."""
+        path = self.path(install.MATTER_SYSCTL)
+        lines = [line for line in path.read_text().splitlines() if not line.startswith("#")] if path.exists() else None
+        base = self.root / "proc/sys/net/ipv6/conf"
+        now = {p.parent.name: p.read_text().strip() for p in base.glob("*/accept_ra_rt_info_max_plen")}
+        return lines, {link for link, value in now.items() if value != "0"}
+
+    def asked(self):
+        """The connections on which the routers were asked for an announcement."""
+        return [c[1] for c in self.pi.commands if c[0] == "ask-routers"]
 
     def set_up_matter(self):
         status = self.ask("matter")
@@ -262,10 +277,47 @@ class MatterFromAppTest(MatterSetup, Base):
         self.assertEqual([(self.root / f"sys/class/rfkill/rfkill{n}/soft").read_text() for n in (0, 1)], ["1\n", "0\n"])
         self.assertIn("• Bluetooth eingeschaltet", self.said)
 
+    # ------------------------------------------------------------------ devices of another Thread router: an Apple TV
+    def test_the_way_to_another_thread_network(self):
+        self.assertEqual(self.ways(), (None, set()))
+        self.assertEqual(self.ask("matter")["state"], "done")
+        self.assertEqual(self.ways(), (["-net/ipv6/conf/eth0/accept_ra_rt_info_max_plen = 64",
+                                        "-net/ipv6/conf/wlan0/accept_ra_rt_info_max_plen = 64"], {"eth0", "wlan0"}))
+        self.assertEqual(self.asked(), ["eth0", "wlan0"])   # the way is there at once
+        self.assertEqual(self.path(install.MATTER_SYSCTL).stat().st_mode & 0o777, 0o644)
+        self.set_up_matter()
+        self.assertEqual(self.ways()[1], {"eth0", "wlan0"})
+        self.ask("matter")
+        self.assertEqual(self.asked(), [])   # it was open already
+        self.ask("matter-stop")
+        self.assertEqual(self.ways()[1], {"eth0", "wlan0"})
+        self.ask("matter-remove")
+        self.assertEqual(self.ways(), (None, set()))
+
+    def test_a_linux_that_does_not_know_such_ways(self):
+        shutil.rmtree(install.matter_way(self.root, "eth0").parent)
+        self.assertEqual(self.ask("matter")["state"], "done")
+        self.assertEqual((self.ways()[1], self.asked()), ({"wlan0"}, ["wlan0"]))
+        self.ask("matter-remove")
+        self.assertEqual(self.ways(), (None, set()))
+
+    def test_the_way_cannot_be_set(self):
+        """No reason to go without Matter: every other device works."""
+        folder = self.path(install.MATTER_SYSCTL).parent
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        folder.write_text("no folder")
+        self.assertEqual(self.ask("matter")["state"], "done")
+        self.assertIn("  ! Thread-Geräte an einem Apple TV oder HomePod sind nicht erreichbar: "
+                      "/etc/sysctl.d/60-holitherm-matter.conf lässt sich nicht schreiben (File exists)", self.said)
+        self.assertEqual((self.ways()[1], self.asked()), (set(), []))
+        self.ask("matter-remove")
+        self.assertEqual(folder.read_text(), "no folder")
+
     # ------------------------------------------------------------------ what can go wrong
     def nothing_left(self):
         self.assertFalse((self.root / UNIT).exists() or (self.root / FOLDER).exists())
         self.assertFalse(self.program()["present"])
+        self.assertEqual(self.ways(), (None, set()))
 
     def test_what_it_needs(self):
         self.pi.arch = "armhf"
@@ -378,7 +430,11 @@ class MatterFromAppTest(MatterSetup, Base):
     def test_the_line_in_the_protocol(self):
         self.assertEqual(install.matter_text(self.pi, self.root), "nicht eingerichtet")
         self.set_up_matter()
-        self.assertEqual(install.matter_text(self.pi, self.root), "1.6.2, Dienst active, Bluetooth vorhanden")
+        self.assertEqual(install.matter_text(self.pi, self.root), "1.6.2, Dienst active, Bluetooth vorhanden, Wege zu anderen "
+                                                                  "Thread-Netzen: angenommen über eth0, wlan0")
+        for link in ("eth0", "wlan0"):
+            install.matter_way(self.root, link).write_text("0\n")
+        self.assertTrue(install.matter_text(self.pi, self.root).endswith(", Wege zu anderen Thread-Netzen: nicht angenommen"))
 
 
 class MatterUpdateTest(MatterSetup, InstallBase):
@@ -428,7 +484,26 @@ class MatterUpdateTest(MatterSetup, InstallBase):
             self.update()
             self.assertEqual(self.restarts(), [install.MATTER_SERVICE, install.NAME])
             self.assertIn(("systemctl", "try-restart", "--no-block", install.MATTER_SERVICE), self.pi.commands)
-            self.assertFalse(install.refresh_matter(self.root))
+            self.assertFalse(install.refresh_matter(self.pi, self.root))
+
+    def test_from_0_5_20(self):
+        """The way to another Thread router's devices comes with the update – and nothing restarts for it."""
+        self.set_up_matter()
+        install.matter_ways_back(self.root)
+        self.assertEqual(self.ways(), (None, set()))
+        self.update()
+        self.assertEqual((len(self.ways()[0]), self.ways()[1], self.asked()), (2, {"eth0", "wlan0"}, ["eth0", "wlan0"]))
+        self.assertEqual(self.restarts(), [install.NAME])
+        self.update()
+        self.assertEqual((self.ways()[1], self.asked(), self.restarts()), ({"eth0", "wlan0"}, [], [install.NAME]))
+
+    def test_another_connection_later(self):
+        self.set_up_matter()
+        (self.root / "sys/class/net/eth1/device").mkdir(parents=True)
+        install.matter_way(self.root, "eth1").parent.mkdir()
+        install.matter_way(self.root, "eth1").write_text("0\n")
+        self.update()
+        self.assertEqual((len(self.ways()[0]), self.ways()[1], self.asked()), (3, {"eth0", "eth1", "wlan0"}, ["eth1"]))
 
     def test_an_update_never_fails_because_of_it(self):
         self.set_up_matter()
@@ -440,6 +515,7 @@ class MatterUpdateTest(MatterSetup, InstallBase):
     def test_without_it(self):
         self.update()
         self.assertFalse((self.root / UNIT).exists() or (self.root / FOLDER).exists())
+        self.assertEqual((self.ways(), self.asked()), ((None, set()), []))
         self.assertEqual(self.restarts(), [install.NAME])
         self.assertIn(f"Environment=HEIZAPP_MATTER_DIR={install.MATTER_RUN}", self.path(install.UNIT).read_text())
         self.assertTrue((self.path(install.APP_DIR) / "current/matter/package-lock.json").exists())   # what the button loads
@@ -449,6 +525,7 @@ class MatterUpdateTest(MatterSetup, InstallBase):
         self.update()
         install.main(["--root", str(self.root), "--uninstall"], self.pi)
         self.assertFalse((self.root / UNIT).exists() or (self.root / FOLDER).exists())
+        self.assertEqual(self.ways(), (None, set()))
         self.assertTrue(self.path(install.MATTER_DATA).exists())
         self.assertIn(install.MATTER_USER, self.pi.users)
         self.assertIn(f"✓ Matter-Programm entfernt ({install.MATTER_DIR}) – die angelernten Geräte bleiben in "

@@ -1031,8 +1031,9 @@ Zigbee braucht man dafür nicht.
     nicht weiter.
   - Ein neues Gerät mit **Thread** findet der Pi über sein Bluetooth. Er gibt ihm den Zugang zum Funknetz seines
     Thread-Routers ([unten](#thread-stick-und-router)).
-  - Ist es schon in **Apple Home, Google Home oder Alexa**, schaltet man dort beim Gerät den Kopplungsmodus ein und nimmt
-    den Code, den diese App zeigt. Danach gehört es zu beiden.
+  - Ist es schon in **Apple Home, Google Home oder Alexa**, schaltet man dort beim Gerät den Kopplungsmodus ein und
+    nimmt den Code, den diese App zeigt. Danach gehört es zu beiden – auch ein Thread-Gerät, das an einem Apple TV oder
+    HomePod hängt (ab 0.5.21, siehe unten).
 
   Zum Schluss bekommt es wie jedes andere Gerät einen Namen und einen Raum, eine Steckdose auch, was an ihr hängt.
 - **Im Alltag** steht es zwischen den anderen Geräten: Lampen auf der Kachel ihres Raums mit „Licht an“, „heller“ und
@@ -1042,6 +1043,13 @@ Zigbee braucht man dafür nicht.
 - **Dieselbe Steckdose auf zwei Wegen:** Manche Steckdosen – zum Beispiel von Shelly – sprechen WLAN und Matter
   gleichzeitig. Ist so eine schon als WLAN-Steckdose in der App, erkennt die App sie an ihrer Geräteadresse (MAC). Schalten
   lässt sie sich dann auf beiden Wegen; ihr Strom zählt nur einmal, bei der WLAN-Steckdose.
+- **Thread-Geräte an einem Apple TV oder HomePod** (ab 0.5.21): Sie bleiben in dessen Funknetz, einen eigenen
+  Thread-Stick braucht der Pi für sie nicht. Der Apple TV sagt im Heimnetz an, auf welchem Weg man sie erreicht. Linux
+  überhört das von sich aus: Bis 0.5.20 fand der Pi solche Geräte, erreichte sie aber nicht. `install.py` ändert das
+  beim Einrichten des Matter-Programms und beim Update (`accept_ra_rt_info_max_plen` in
+  `/etc/sysctl.d/60-holitherm-matter.conf`, nur für LAN und WLAN). Kümmern sich NetworkManager oder systemd-networkd um
+  IPv6, nehmen sie den Weg auch ohne das an. Geprüft ist es in einem Linux wie auf dem Pi, mit einem nachgebauten Apple
+  TV und einer nachgebauten Lampe dahinter – **noch nicht mit einem echten Apple TV oder HomePod.**
 - **Keine Verbindung:** Antwortet ein Gerät nicht auf einen Befehl, steht es auf „keine Verbindung“, bis es sich wieder
   meldet. Hat eines zehn Minuten nichts gesagt, fragt die App nach.
 - **Was das Matter-Programm darf:** Bedienen lässt es sich nur auf dem Pi, von der App (über einen Socket, den nur sie und
@@ -1049,22 +1057,26 @@ Zigbee braucht man dafür nicht.
   und sucht Geräte über mDNS (UDP 5353). Ins Internet geht es nicht: Die Zertifikate der Hersteller bringt es mit, neue
   Firmware für Geräte lädt es nicht. Die Codes der Geräte und der Schlüssel des Funknetzes stehen nie in „Protokoll
   speichern“.
-- **Anhalten und Entfernen:** beides unter *Verbindungen › Matter*. An ihren eigenen Tasten gehen die Geräte weiter. Auch
-  nach „Entfernen …“ bleiben die Schlüssel des Matter-Netzes und die angelernten Geräte in `/var/lib/holitherm-matter`
-  gespeichert: Neu eingerichtet sind sie wieder da. Ein einzelnes Gerät meldet **Entfernen …** unter *Geräte* oder in der
-  Liste „Matter-Geräte“ ab (`POST /api/matter/devices/<Nummer>/remove`); in anderen Apps bleibt es. War es dabei nicht zu
+- **Anhalten und Entfernen:** beides unter *Verbindungen › Matter*. An ihren eigenen Tasten gehen die Geräte weiter.
+  Auch nach „Entfernen …“ bleiben die Schlüssel des Matter-Netzes und die angelernten Geräte in
+  `/var/lib/holitherm-matter` gespeichert: Neu eingerichtet sind sie wieder da. Die Einstellung für den Weg zu einem
+  Apple TV nimmt „Entfernen …“ zurück. Ein einzelnes Gerät meldet **Entfernen …** unter *Geräte* oder in der Liste
+  „Matter-Geräte“ ab (`POST /api/matter/devices/<Nummer>/remove`); in anderen Apps bleibt es. War es dabei nicht zu
   erreichen, muss man es vor dem nächsten Anlernen zurücksetzen. Meldungen: `journalctl -u holitherm-matter`.
-- **Geprüft** am 22.12.2026 in einem Linux wie auf dem Pi (Debian 13, 64-Bit-ARM) mit dem echten Matter-Programm, aber mit
-  nachgebauten Geräten und nachgebautem Bluetooth: Einrichten, Anlernen im Heimnetz und über Bluetooth, Schalten, Geräte
-  ohne Strom, Absturz und Neustart, Wechsel zwischen LAN und WLAN, Update von 0.5.19, Entfernen und neu Einrichten. Das
-  nachgebaute Thread-Gerät nahm den Zugang zum Funknetz an, sprach danach aber über das Heimnetz. **Noch nicht geprüft: ein
-  echtes Matter-Gerät, das Bluetooth des Pi und Matter über den Thread-Funk.** Auch nicht ausprobiert: ein Gerät, das schon
-  im Thread-Netz eines Apple TV oder HomePod funkt. Nach dem Standard sollte der Pi es über das Heimnetz erreichen.
+- **Geprüft** am 22.12.2026 in einem Linux wie auf dem Pi (Debian 13, 64-Bit-ARM) mit dem echten Matter-Programm, aber
+  mit nachgebauten Geräten und nachgebautem Bluetooth: Einrichten, Anlernen im Heimnetz und über Bluetooth, Schalten,
+  Geräte ohne Strom, Absturz und Neustart, Wechsel zwischen LAN und WLAN, Update von 0.5.19, Entfernen und neu
+  Einrichten. Das nachgebaute Thread-Gerät nahm den Zugang zum Funknetz an, sprach danach aber über das Heimnetz. **Auf
+  einem echten Pi 4** läuft das Programm seit dem 22.12.2026 (eingerichtet in 53 Sekunden). Das erste echte Gerät, eine
+  Shelly Plug M Gen3 im WLAN, war dort in 8 Sekunden angelernt; sie meldet an oder aus und ihre Leistung, und die App
+  erkannte in ihr die WLAN-Steckdose, die sie schon kannte. **Noch nicht geprüft: ein echtes Gerät über Matter schalten,
+  ein neues über das Bluetooth des Pi anlernen und Matter über den Thread-Funk.**
 
 ### Thread: Stick und Router
 
 Matter-Geräte mit Thread funken nicht im WLAN, sondern in einem eigenen Funknetz. Der Pi spannt es mit einem zweiten Stick
-auf; für Matter-Geräte im WLAN oder LAN braucht man beides nicht.
+auf; für Matter-Geräte im WLAN oder LAN braucht man beides nicht, auch nicht für Geräte im Funknetz eines Apple TV oder
+HomePod.
 
 - **Thread-Stick** (ab 0.5.8): Steckt neben dem Zigbee-Stick ein zweiter SONOFF Dongle Plus MG24, erscheint unter
   *Verbindungen › Matter* (bis 0.5.19 unter „Zigbee-Funk“) der Abschnitt „Thread-Stick“ – erst, wenn Zigbee2MQTT mit
@@ -1636,7 +1648,8 @@ dorthin, auch mit zerteilten und unsinnigen Nachrichten; `tests/test_matter.py`,
 macht, jeden Befehl mit seiner Bestätigung, Geräte ohne Strom, das Anlernen mit allen Gründen, aus denen es misslingt, und
 das Entfernen; `tests/test_matter_app.py` Steckdosen und Lampen in der App neben denen mit Zigbee und WLAN, mit Schaltern
 und „Licht bei Bewegung“; `tests/test_matter_setup.py` das Einrichten, Aktualisieren und Entfernen auf einem nachgebauten Pi
-ohne Download. Ein echtes Matter-Gerät, Bluetooth und Funk prüfen die Tests nicht.
+ohne Download, ab 0.5.21 auch die Einstellung für den Weg zu den Thread-Geräten eines Apple TV. Ein echtes Matter-Gerät,
+Bluetooth und Funk prüfen die Tests nicht.
 „Gleichmäßig“ (ab 0.5.7) prüft `tests/test_valve.py`: die
 Regeln mit erfundenen Temperaturen, dazu ein gerechneter Raum (Heizkörper, Wände, Nacht und Morgen), in dem die
 Öffnung gleichmäßig bleibt statt zwischen 5 und 60 % zu springen, auch mit einem zu starken Heizkörper; in der App
