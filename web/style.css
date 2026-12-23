@@ -4,27 +4,8 @@
   font-family: "Atkinson Hyperlegible Next"; font-style: normal; font-weight: 200 800; font-display: swap;
   src: url("fonts/atkinson-hyperlegible-next.woff2") format("woff2");
 }
-/* Colours „Sonnig“ (concept in the handover): warm paper, ink, petrol for the main action, warm tones for heat.
-   Text pairs reach 7:1, secondary text at least 4.5:1, borders and symbols 3:1. */
-:root {
-  --bg: #fbf6ef; --card: #ffffff; --text: #2a2420; --muted: #625650; --line: #e8ded3;
-  --accent: #8a3412; --accent-soft: #fdebdd; --primary: #0d5960; --on-primary: #ffffff;
-  --danger: #8e2a1c; --danger-fill: #8e2a1c; --ok: #1f6b48; --off: #a3978e; --cold: #1f4f73; --warm: #8a3412;
-  --pill: #ffffff; --pill-line: #85756b; --badge: #f9d5bf; --on-badge: #6b260c;
-  --hint: #fcefc7; --on-hint: #6b4500; --bad: #fbe9e7; --on-bad: #8e2a1c;
-  --tile-off: #eceff1; --on-tile-off: #4e5b62; --sending: #0d5960; --wave: #f7c6a3;
-  --lamp: #8f6200;   /* a lamp that is on (4.7:1 on white) */
-  --radius: 14px;
-  color-scheme: light dark;
-}
-@media (prefers-color-scheme: dark) {   /* „Abendruhe“: dark petrol, warm numbers */
-  :root { --bg: #13232a; --card: #1c313a; --text: #eaf2f3; --muted: #a9bec4; --line: #2c4550;
-          --accent: #ffb37e; --accent-soft: #3d2b20; --primary: #ffb37e; --on-primary: #2a1608;
-          --danger: #ffb4a8; --ok: #86d3a8; --off: #56707a; --cold: #cfe3ea; --warm: #ffd2b0;
-          --pill: #24404b; --pill-line: #6f909c; --badge: #3d2b20; --on-badge: #ffb37e;
-          --hint: #3a3218; --on-hint: #ffd58a; --bad: #3a2222; --on-bad: #ffb4a8;
-          --tile-off: #1c313a; --on-tile-off: #a9bec4; --sending: #9fc3d6; --wave: #3d2b20; --lamp: #ffd76a; }
-}
+/* Colours have only names here: what they are, for each look and by day and night, is in looks.css. */
+:root { --radius: 14px; accent-color: var(--primary); }   /* accent-color: the browser's own ticks and choices */
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; font: 15px/1.45 "Atkinson Hyperlegible Next", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -35,6 +16,7 @@ h2 { font-size: 17px; margin: 0; }
 .muted, .hint { color: var(--muted); }
 .hint { font-size: 13px; margin: 8px 0 0; }
 .error-text { color: var(--danger); }
+a { color: var(--primary); }
 
 nav { display: flex; gap: 6px; padding: 6px 16px 10px; position: sticky; top: 0; background: var(--bg); z-index: 5;
       overflow-x: auto; scrollbar-width: none; }   /* more tabs than fit (phone): the bar scrolls sideways */
@@ -50,7 +32,8 @@ main { padding: 0 16px 24px; }
 .tab { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); align-items: start; }
 .tab.single { grid-template-columns: 1fr; max-width: 820px; }
 
-.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; }
+.card { background: var(--panel); border: var(--panel-line); border-radius: var(--radius); box-shadow: var(--panel-edge);
+        padding: 14px; }
 .card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .card-head h2 { flex: 1; }
 
@@ -74,14 +57,14 @@ input[type="number"] { width: 72px; }
 
 .modes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
 .modes button { padding: 8px 4px; font-size: 14px; }
-.modes button.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.modes button.active { background: var(--chosen-soft); border-color: var(--chosen); color: var(--chosen); font-weight: 600; }
 /* choices side by side, the chosen one marked like a mode button (thermostat: „Ab Werk“ / „Sanft“ / „Stufen“) */
 .segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .segmented button { border: 0; border-radius: 0; padding: 5px 16px; font-size: 14px; white-space: nowrap; }
 @media (max-width: 480px) { .segmented button { padding: 5px 10px; } }
 .segmented button + button { border-left: 1px solid var(--line); }
 .segmented button:hover:not(:disabled):not(.active) { background: var(--bg); }
-.segmented button.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.segmented button.active { background: var(--chosen-soft); color: var(--chosen); font-weight: 600; }
 .segmented button.active:disabled { opacity: 1; }
 .segmented-text { font-size: 13px; margin-top: 4px; }
 /* „Regelung“ has four buttons: on a narrow phone they wrap into two lines instead of reaching out of the card */
@@ -93,7 +76,7 @@ input[type="number"] { width: 72px; }
 .plan-row select { flex: 1; min-width: 140px; }
 
 .state { font-size: 13px; padding: 2px 9px; border-radius: 99px; background: var(--bg); color: var(--muted); }
-.state.heating { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.state.heating { background: var(--badge); color: var(--on-badge); font-weight: 600; }
 .tag { font-size: 12px; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
 .tag.warn { border-color: var(--accent); color: var(--accent); }
 .tag.bad { border-color: var(--danger); color: var(--danger); }
@@ -111,19 +94,19 @@ input[type="number"] { width: 72px; }
 .room-devices .dlink { padding: 0; border: 0; background: none; color: var(--primary); text-align: left; }   /* its Verlauf */
 .room-devices .dlink:hover:not(:disabled) { text-decoration: underline; }
 /* Symbol vor jedem Gerät: Heizkörper (warm, solange er heizt; rot ohne Verbindung) oder Thermometer für Fühler */
-.dico { display: inline-flex; color: var(--muted); }
+.dico { display: inline-flex; color: var(--sym-off); }
 .dico svg { width: 18px; height: 18px; }
-.dico.on { color: var(--accent); }
+.dico.on { color: var(--heat); }
 .dico.offline { color: var(--danger); }
 .dico.sensor { color: var(--cold); }
 /* wie weit eine Heizung vom Fühler des Raums abweicht (Heizung − Fühler); gelb über der Toleranz */
 .ddev { display: block; width: fit-content; margin-top: 3px; font-size: 12px; color: var(--muted);
         font-variant-numeric: tabular-nums; white-space: nowrap; }
-.ddev.warn { padding: 0 7px; border-radius: 99px; background: var(--hint); color: var(--on-hint); }
+.ddev.warn { padding: 0 7px; border-radius: 99px; background: var(--hint); color: var(--on-hint); box-shadow: var(--note-edge); }
 .dkind { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 6px; margin-top: 2px; font-size: 12px; color: var(--muted); }
 .dval { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--off); flex: none; }
-.dot.on { background: var(--accent); }
+.dot.on { background: var(--heat); }
 .dot.ok { background: var(--ok); }
 .dot.offline { background: var(--danger); }
 
@@ -134,8 +117,9 @@ input[type="number"] { width: 72px; }
 .week-row { display: grid; grid-template-columns: 26px 1fr; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .bar { position: relative; height: 16px; border-radius: 4px; overflow: hidden;
        background: repeating-linear-gradient(90deg, var(--bg) 0 calc(12.5% - 1px), var(--line) calc(12.5% - 1px) 12.5%); }
-.seg { position: absolute; top: 0; bottom: 0; border-radius: 3px; color: #fff; font-size: 10px; line-height: 16px; text-align: center;
-       overflow: hidden; white-space: nowrap; box-shadow: inset -1px 0 0 rgba(255, 255, 255, .35); }
+.seg { position: absolute; top: 0; bottom: 0; border-radius: 3px; color: var(--plan-ink); font-size: 10px; font-weight: 600;
+       line-height: 16px; text-align: center; overflow: hidden; white-space: nowrap;
+       box-shadow: inset -1px 0 0 rgba(255, 255, 255, .35); }
 .hours { position: relative; height: 13px; font-size: 10px; line-height: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .hours span { position: absolute; top: 0; transform: translateX(-50%); }
 .hours span:first-child { transform: none; }
@@ -168,10 +152,10 @@ input[type="number"] { width: 72px; }
 
 /* rooms tab: a short list – a tap opens the room with everything in it */
 .room-item { position: relative; overflow: hidden; display: grid; gap: 8px; width: 100%; margin: 0; padding: 14px 14px 14px 16px;
-             border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); text-align: left;
-             font: inherit; color: inherit; touch-action: manipulation; }
+             border: var(--panel-line); border-radius: var(--radius); background: var(--panel); box-shadow: var(--panel-edge);
+             text-align: left; font: inherit; color: inherit; touch-action: manipulation; }
 .room-item:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
-.room-item.none { background: transparent; border-style: dashed; }
+.room-item.none { background: transparent; border-style: dashed; box-shadow: none; }
 .room-item.colored { padding-left: 22px; }
 /* the colour of a room: a stripe at the left of its entry in the list and of its tile on the start page */
 .room-item.colored::before, .tile.colored::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 7px;
@@ -183,7 +167,7 @@ input[type="number"] { width: 72px; }
 .room-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .room-chips span { padding: 1px 9px; border-radius: 99px; font-size: 13px; color: var(--muted); background: var(--bg);
                    box-shadow: inset 0 0 0 1px var(--line); white-space: nowrap; }
-.room-chips .warn { background: var(--hint); color: var(--on-hint); box-shadow: none; font-weight: 600; }
+.room-chips .warn { background: var(--hint); color: var(--on-hint); box-shadow: var(--note-edge); font-weight: 600; }
 .room-chips .bad { background: var(--bad); color: var(--on-bad); box-shadow: none; font-weight: 600; }
 
 /* a room on its own page: „‹ Alle Räume“, its name, then Heizen · Raumfühler · Steckdosen · Licht */
@@ -276,12 +260,13 @@ dd { margin: 0; word-break: break-word; }
 .home-title h1 { font-size: 30px; font-weight: 500; }
 .clock { margin: 2px 0 0; font-size: 18px; color: var(--muted); }
 .setup-link { font-size: 15px; color: var(--muted); padding: 10px 14px; border-radius: 12px; }
-.banner { margin: 0 16px 14px; padding: 14px 16px; border-radius: 14px; background: var(--danger-fill); color: #fff; font-size: 18px; }
+.banner { margin: 0 16px 14px; padding: 14px 16px; border-radius: 14px; background: var(--danger-fill); color: var(--on-danger);
+          font-size: 18px; }
 .tiles { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); align-items: start; }
-/* a tile takes on the warmth of its room (--tint, set by app.js); switched off it is grey */
-.tile { position: relative; overflow: hidden; background: var(--tint, var(--card)); border-radius: 24px;
+/* a tile may take on the warmth of its room (--tint, set by app.js: „Kräftig“); switched off or not reached it is grey */
+.tile { position: relative; overflow: hidden; background: var(--tile); box-shadow: var(--tile-edge); border-radius: 24px;
         padding: 18px 18px 16px; display: grid; gap: 16px; }
-.tile.is-off { background: var(--tile-off); }
+.tile.is-off, .tile.offline { --inset: var(--inset-off); background: var(--tile-off); box-shadow: var(--tile-edge-off); }
 .tile.heating { padding-bottom: 32px; }   /* room for the heat wave */
 .tile.busy { opacity: 1; }                /* while sending the label says so – the tile stays readable */
 .tile-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; cursor: pointer; }
@@ -295,13 +280,15 @@ dd { margin: 0; word-break: break-word; }
 .chev { flex: none; width: 30px; height: 30px; color: var(--muted); transform: rotate(180deg); transition: transform .2s; }
 .tile.collapsed .chev { transform: none; }
 .mini-temp { font-size: 30px; font-weight: 500; line-height: 1; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tile.warm .now-temp, .tile.warm .mini-temp { color: var(--num-warm); }   /* 18 °C and more */
+.tile.cool .now-temp, .tile.cool .mini-temp { color: var(--num-cool); }
 .tile.is-off .mini-temp, .tile.offline .mini-temp { color: var(--on-tile-off); }
 .tile.collapsed { gap: 10px; padding-bottom: 16px; cursor: pointer; }   /* closed: no heat wave, so no room for it */
 /* closed: what the room does in one line of small labels – warnings stand out */
 .tile-sum { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 0; font-size: 16px; }
 .tile-sum span { padding: 3px 11px; border-radius: 99px; background: var(--pill); box-shadow: inset 0 0 0 1px var(--line);
                  white-space: nowrap; }
-.tile-sum .warn { background: var(--hint); color: var(--on-hint); font-weight: 500; }
+.tile-sum .warn { background: var(--hint); color: var(--on-hint); box-shadow: var(--note-edge); font-weight: 500; }
 .tile-sum .bad { background: var(--bad); color: var(--on-bad); font-weight: 500; }
 .tiles-tools { display: flex; justify-content: flex-end; margin: -6px 16px 6px; }
 .link-btn { min-height: 44px; padding: 6px 4px; border: 0; background: none; font-size: 17px; color: var(--muted);
@@ -311,12 +298,11 @@ dd { margin: 0; word-break: break-word; }
 .tile-motion { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px; align-items: center; margin: 0;
                font-size: 18px; }
 .tile-motion .dico svg { width: 24px; height: 24px; }
-.tile-motion .dico.on { color: var(--accent); }
 .tile-motion small { display: block; font-size: 15px; color: var(--danger); }
 .light-auto { margin: -4px 0 0; font-size: 16px; color: var(--muted); }
 .badge { font-size: 16px; font-weight: 500; padding: 4px 12px; border-radius: 99px; white-space: nowrap;
          background: var(--badge); color: var(--on-badge); }
-.badge.hint { background: var(--hint); color: var(--on-hint); }
+.badge.hint { background: var(--hint); color: var(--on-hint); box-shadow: var(--note-edge); }
 .badge.off { background: none; color: var(--on-tile-off); padding-right: 0; }
 .tile-now { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .now-temp { font-size: 60px; font-weight: 500; line-height: 1; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -324,7 +310,8 @@ dd { margin: 0; word-break: break-word; }
 .tile.is-off .now-temp, .tile.offline .now-temp { color: var(--on-tile-off); }
 /* every device of the room with „Ist“ and „Soll“, when it has more than one (heaters, thermostats, fresh sensors) */
 .tile-devices { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto auto; gap: 4px 10px; align-items: baseline;
-                padding: 10px 14px; border-radius: 14px; background: var(--pill); font-size: 17px; }
+                padding: 10px 14px; border-radius: 14px; background: var(--inset); box-shadow: var(--inset-edge);
+                font-size: 17px; }
 .tile-devices .th { font-size: 15px; color: var(--muted); text-align: right; }
 .tile-devices .th, .tile-devices .dval, .tile-devices .dnone { padding-left: 8px; }   /* name to „Ist“: 18px like before */
 .tile-devices .dico { align-self: start; margin-top: 1px; }
@@ -334,12 +321,12 @@ dd { margin: 0; word-break: break-word; }
 .tile-devices .ddev { grid-column: 2 / -1; justify-self: start; margin-top: -2px; font-size: 15px; }   /* own line */
 .tile-devices .dnone { grid-column: span 2; text-align: right; font-size: 15px; color: var(--muted); }
 /* the plugs of the room: on or off – with „Strom auf der Startseite“ also what they draw */
-.tile-plugs { list-style: none; margin: 0; padding: 10px 14px; border-radius: 14px; background: var(--pill); display: grid;
-              gap: 8px; font-size: 17px; }
+.tile-plugs { list-style: none; margin: 0; padding: 10px 14px; border-radius: 14px; background: var(--inset);
+              box-shadow: var(--inset-edge); display: grid; gap: 8px; font-size: 17px; }
 .tile-plugs li { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 2px 10px; align-items: baseline; }
 .tile-plugs .dico { align-self: start; margin-top: 1px; }
 .tile-plugs .dico svg { width: 22px; height: 22px; }
-.tile-plugs .dico.on { color: var(--chart-power); }
+.tile-plugs .dico.on { color: var(--plug-on); }
 .tile-plugs .dname { overflow-wrap: anywhere; hyphens: auto; }
 .tile-plugs .dname small { display: block; font-size: 15px; color: var(--muted); }
 .pstate { text-align: right; white-space: nowrap; }
@@ -353,9 +340,9 @@ dd { margin: 0; word-break: break-word; }
 .light-head .light-title { flex: 1; font-weight: 500; }
 .light-head .dico svg { width: 26px; height: 26px; }
 .tile-light .dico.on { color: var(--lamp); }
-.light-head .dico.on svg, .tile-lights .dico.on svg { fill: color-mix(in srgb, var(--lamp) 30%, transparent); }
-.tile-lights { list-style: none; margin: 0; padding: 10px 14px; border-radius: 14px; background: var(--pill); display: grid;
-               gap: 10px; font-size: 17px; }
+.light-head .dico.on svg, .tile-lights .dico.on svg, .lamp-panel .dico.on svg { fill: var(--lamp-fill); }
+.tile-lights { list-style: none; margin: 0; padding: 10px 14px; border-radius: 14px; background: var(--inset);
+               box-shadow: var(--inset-edge); display: grid; gap: 10px; font-size: 17px; }
 .tile-lights li { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; }
 .tile-lights .dico svg { width: 22px; height: 22px; }
 .tile-lights .dname { overflow-wrap: anywhere; hyphens: auto; }
@@ -374,7 +361,6 @@ dd { margin: 0; word-break: break-word; }
 .lamp-head .dname small { display: block; font-size: 15px; font-weight: 400; color: var(--muted); }
 .lamp-head .big-btn { flex: none; min-width: 150px; }
 .lamp-panel .dico.on { color: var(--lamp); }
-.lamp-panel .dico.on svg { fill: color-mix(in srgb, var(--lamp) 30%, transparent); }
 .lamp-row { display: grid; gap: 8px; }
 .lamp-label { font-size: 17px; color: var(--muted); }
 .lamp-control { display: grid; gap: 10px; }
@@ -386,7 +372,7 @@ dd { margin: 0; word-break: break-word; }
 .chip-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .lamp-chip { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 14px; border-radius: 99px;
              border: 1.5px solid var(--pill-line); background: var(--pill); font-size: 17px; touch-action: manipulation; }
-.lamp-chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.lamp-chip.active { background: var(--chosen-soft); border-color: var(--chosen); color: var(--chosen); font-weight: 600; }
 .swatch { flex: none; width: 18px; height: 18px; border-radius: 50%; background: hsl(var(--hue) 90% 50%);
           border: 1px solid rgba(0, 0, 0, .25); }
 .lamp-default { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
@@ -420,18 +406,18 @@ dd { margin: 0; word-break: break-word; }
 .set-val { text-align: center; min-width: 104px; }
 .set-temp { display: block; font-size: 30px; font-weight: 500; line-height: 1.15; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .set-label { font-size: 17px; color: var(--muted); }
-.set-label.sending { color: var(--sending); }
+.set-label.sending { color: var(--primary); }
 .set-temp.pop { animation: pop .25s ease-out; }
 @keyframes pop { 40% { transform: scale(1.12); } }
 .say { margin: 0; font-size: 18px; line-height: 1.45; }
 .say.warn, .say.bad { padding: 12px 14px; border-radius: 16px; font-weight: 500; }
-.say.warn { background: var(--hint); color: var(--on-hint); }
+.say.warn { background: var(--hint); color: var(--on-hint); box-shadow: var(--note-edge); }
 .say.bad { background: var(--bad); color: var(--on-bad); }
 .say .more { display: block; margin-top: 4px; font-weight: 400; }
 .tile-note { margin: 0; justify-self: start; padding: 8px 14px; border-radius: 14px; font-size: 18px;
-             background: var(--hint); color: var(--on-hint); }
-.boost-bar { height: 8px; margin-top: -6px; border-radius: 99px; background: var(--badge); overflow: hidden; }
-.boost-bar span { display: block; height: 100%; border-radius: 99px; background: var(--accent); }
+             background: var(--hint); color: var(--on-hint); box-shadow: var(--note-edge); }
+.boost-bar { height: 8px; margin-top: -6px; border-radius: 99px; background: var(--track, var(--line)); overflow: hidden; }
+.boost-bar span { display: block; height: 100%; border-radius: 99px; background: var(--heat); }
 .tile-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .big-btn { flex: 1 1 140px; min-height: 60px; font-size: 19px; border-radius: 999px; border: 1.5px solid var(--pill-line);
            background: var(--pill); padding: 8px 18px; touch-action: manipulation; }
@@ -440,29 +426,20 @@ dd { margin: 0; word-break: break-word; }
 .tile-actions .big-btn.quiet { flex: 0 1 auto; min-height: 56px; padding: 8px 4px; border-color: transparent; background: none;
                                 text-decoration: underline; text-underline-offset: 4px; }
 /* heat wave along the bottom while the room heats – the „Flow“ in the name; still with „Bewegung reduzieren“ */
-.wave { position: absolute; left: 0; bottom: 0; width: 200%; height: 16px; color: var(--wave); pointer-events: none;
+.wave { position: absolute; left: 0; bottom: 0; width: 200%; height: var(--wave-size); color: var(--wave); pointer-events: none;
         animation: wave 8s linear infinite; animation-delay: var(--wave-delay, 0s); }
 @keyframes wave { to { transform: translateX(-50%); } }
 @media (prefers-reduced-motion: reduce) { .wave, .set-temp.pop { animation: none; } .chev { transition: none; } }
-@media (prefers-color-scheme: dark) {   /* no tint at night: the number glows warm or cool */
-  .tile { background: var(--card); }
-  .tile.warm .now-temp, .tile.warm .mini-temp { color: #ffb37e; }
-  .tile.cool .now-temp, .tile.cool .mini-temp { color: #9fc3d6; }
-}
 .home-empty { font-size: 19px; color: var(--muted); grid-column: 1 / -1; }
 .view-home #toast { font-size: 18px; padding: 14px 20px; }
 
-/* „Verlauf“ of a room (opened from its tile or its card in the setup) and „Strom und Kosten“.
-   Chart colours checked for colour blindness and 3:1 against the card, light and dark: heating warm, window open blue;
-   no values hatched grey (texture, named in the legend and the tooltip). */
-:root { --chart-heat: #8a3412; --chart-win: #2f7fc0; --chart-power: #0d5960; --chart-valve: #5b4a9e; --chart-room: #2e7d32; }
-@media (prefers-color-scheme: dark) { :root { --chart-heat: #c8743e; --chart-win: #4a9ad6; --chart-power: #5fb8bf;
-  --chart-valve: #b3a1e6; --chart-room: #c5e478; } }
-/* --chart-room: the room sensor beside a heater's own temperature (0.5.13) – in OKLab ×100 at least 15 apart from the
-   temperature line and the setpoint for normal sight, 8 and more with colour blindness (the setpoint also dashed) */
+/* „Verlauf“ of a room (opened from its tile or its card in the setup) and „Strom und Kosten“. The colours of the charts
+   stay apart for colour-blind eyes too (looks.css, tests/test_looks.py): heating, window open, plugs, valve and the sensor of
+   the room beside a heater's own temperature (0.5.13); the measured line is ink, the setpoint dashed. No values: hatched
+   grey (texture, named in the legend and the tooltip). */
 .tile-history { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 52px;
-                padding: 8px 14px; border: 0; border-radius: 14px; background: var(--pill); font-size: 17px; text-align: left;
-                touch-action: manipulation; }
+                padding: 8px 14px; border: 0; border-radius: 14px; background: var(--inset); box-shadow: var(--inset-edge);
+                font-size: 17px; text-align: left; touch-action: manipulation; }
 .tile-history .go { color: var(--primary); font-weight: 600; white-space: nowrap; }
 /* „Strom“: one bar per device – one colour, the amount; the numbers stay in ink. The biggest first. */
 .power-nav { margin-bottom: 6px; }
@@ -493,7 +470,7 @@ button.power-row:hover:not(:disabled) { outline: 1px solid var(--muted); }
 .notices { display: grid; gap: 10px; margin: 0 16px 16px; }
 .notices[hidden] { display: none; }
 .notice { display: flex; align-items: center; gap: 12px 16px; flex-wrap: wrap; padding: 14px 16px; border-radius: 18px;
-          background: var(--hint); color: var(--on-hint); }
+          background: var(--hint); color: var(--on-hint); box-shadow: var(--note-edge); }
 .notice p { flex: 1 1 14em; margin: 0; font-size: 21px; font-weight: 500; line-height: 1.35; }
 .notice .big-btn { flex: 0 0 auto; min-width: 120px; }
 .run-now { margin: 0 0 6px; font-weight: 500; color: var(--chart-power); }
@@ -638,17 +615,20 @@ a.ip { color: inherit; text-decoration: underline; text-decoration-thickness: 1p
 .dialog .dialog-error { color: var(--danger); font-weight: 600; }
 .dialog-buttons { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; margin-top: 4px; }
 .dialog-buttons button { min-height: 50px; font-size: 17px; padding: 8px 18px; border-radius: 12px; }
-button.danger-solid { background: var(--danger-fill); border-color: var(--danger-fill); color: #fff; }
+button.danger-solid { background: var(--danger-fill); border-color: var(--danger-fill); color: var(--on-danger); }
 
 #toast { position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%);
          background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 12px; max-width: min(92vw, 560px);
          box-shadow: 0 6px 24px rgba(0,0,0,.25); z-index: 20; font-size: 14px; }
-#toast.error { background: var(--danger-fill); color: #fff; }
+#toast.error { background: var(--danger-fill); color: var(--on-danger); }
 #toast button { margin: 6px 0 0 6px; background: var(--card); border-color: var(--card); color: var(--text); font-weight: 600; }
 .view-home #toast button { font-size: 16px; padding: 6px 12px; }
 
 /* app name: small label above "Heizung" and footer of the setup */
-.brand { margin: 0 0 2px; font-size: 13px; font-weight: 600; letter-spacing: .06em; color: var(--accent); }
+.brand { margin: 0 0 2px; font-size: 16px; font-weight: 600; letter-spacing: .02em; }
+.brand .ho { color: var(--ho); }
+.brand .li { color: var(--li); }
+.brand .therm { color: var(--therm); }
 .app-info { padding: 4px 16px 28px; font-size: 13px; color: var(--muted); }
 .app-info a { color: inherit; }
 
@@ -666,6 +646,24 @@ button.danger-solid { background: var(--danger-fill); border-color: var(--danger
 .updates .update-new p { margin: 0 0 8px; overflow-wrap: anywhere; }
 .updates .update-new button { font-size: 16px; padding: 9px 16px; }
 .banner.info { background: var(--primary); color: var(--on-primary); }
+/* „Aussehen“: a small picture of every look, in its own colours (it carries data-look and data-shade itself) */
+.look-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 10px; margin: 10px 0 4px; }
+.look { display: grid; gap: 8px; align-content: start; padding: 8px 8px 10px; border-radius: 14px; text-align: left;
+        font-size: 15px; touch-action: manipulation; }
+.look b { display: block; font-size: 16px; }
+.look small { display: block; font-size: 13px; line-height: 1.35; color: var(--muted); }
+.look[aria-pressed="true"] { border-color: var(--primary); box-shadow: inset 0 0 0 2px var(--primary); }
+.look[aria-pressed="true"] b::before { content: "✓ "; color: var(--primary); }
+.look-card h3 { margin: 16px 0 6px; font-size: 16px; }
+.look-pic { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 9px;
+            background: var(--ground); }
+.look-pic g rect { fill: var(--tile); stroke: var(--line); }
+.look-pic .off rect { fill: var(--tile-off); }
+.look-pic text { fill: var(--num-warm); font-weight: 600; }
+.look-pic .cool text { fill: var(--num-cool); }
+.look-pic .button { fill: var(--primary); }
+.look-pic .word { fill: var(--on-tile-off); }
+.look-pic circle { fill: var(--lamp); }
 
 /* sensor search mode in "Geräte" */
 .steps { margin: 10px 0 4px; padding-left: 22px; }
@@ -688,7 +686,7 @@ button.danger-solid { background: var(--danger-fill); border-color: var(--danger
 .add-steps li::before { content: counter(step) " · "; }
 .add-steps li.done { color: var(--text); }
 .add-steps li.done::before { content: "✓ "; color: var(--ok); }
-.add-steps li.now { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.add-steps li.now { color: var(--chosen); border-color: var(--chosen); background: var(--chosen-soft); font-weight: 600; }
 .add-flow .choices { margin-top: 6px; }
 .add-how h3 { margin: 14px 0 0; font-size: 16px; }
 .add-how h3 .muted { font-weight: 400; font-size: 14px; }
@@ -696,7 +694,7 @@ button.danger-solid { background: var(--danger-fill); border-color: var(--danger
 .add-flow > .device { margin-top: 6px; }
 .subtabs button { border-radius: 99px; padding: 7px 16px; font-weight: 600; display: inline-flex; align-items: center; gap: 7px; }
 .subtabs .count { font-size: 12px; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
-.subtabs button[aria-selected="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.subtabs button[aria-selected="true"] { background: var(--chosen-soft); border-color: var(--chosen); color: var(--chosen); }
 .subtabs button[aria-selected="true"] .count { color: inherit; }
 .device-head button + button { margin-left: 6px; }
 /* „Fühler suchen“: one block per Shelly Pill, its probes below */
@@ -794,7 +792,7 @@ button.danger-solid { background: var(--danger-fill); border-color: var(--danger
 
 /* Einrichtung › Zigbee */
 .progress { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; margin: 10px 0 6px; }
-.progress span { display: block; height: 100%; background: var(--accent); transition: width .6s; }
+.progress span { display: block; height: 100%; background: var(--heat); transition: width .6s; }
 .zigbee-log { max-height: 220px; overflow: auto; margin: 6px 0 8px; padding: 8px; border-radius: 8px; font-size: 12px;
               white-space: pre-wrap; overflow-wrap: anywhere; background: var(--card); }
 .zigbee-parts { margin: 8px 0 0; padding-left: 20px; }

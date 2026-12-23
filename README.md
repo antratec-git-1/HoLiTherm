@@ -30,13 +30,14 @@ Zustand in Worten, z. B. „Nach Plan: 21 °C bis 22 Uhr, danach 17 °C“.
   vorher lief: Heizplan bzw. die vorherige Temperatur; ohne beides 20 °C bzw. der Plan des Raums.
 - **Wieder nach Plan** erscheint, wenn ein Raum fest eingestellt ist, aber einen Heizplan hat.
 - Hinweise wie „Fenster offen – die Heizung macht eine Pause“ oder „Keine Verbindung zur Heizung“.
-- **Aussehen:** Jede Kachel färbt sich nach der Raumtemperatur, von kühlem Blaugrau (12 °C) bis Aprikose (25 °C);
-  ausgeschaltete Räume sind grau. Oben rechts steht ein Schild: „heizt“, „volle Kraft“, „Fenster offen“, „aus“ oder
-  „Urlaub“. Solange die Heizung heizt, läuft unten auf der Kachel eine sanfte Wärmewelle (sie steht still, wenn das
-  Gerät „Bewegung reduzieren“ eingestellt hat). Nach **wärmer / kälter** steht unter der Zahl „wird gesendet …“, dann
-  kurz „✓ gesendet“. Steht das Gerät auf dunkel, wird auch die Seite dunkel, mit warm leuchtenden Zahlen. Die Schrift
-  ist [Atkinson Hyperlegible Next](https://github.com/googlefonts/atkinson-hyperlegible-next), gemacht für schwache
-  Augen; sie liegt in der App, nichts wird aus dem Internet geladen.
+- **Aussehen:** ruhige, weiße Kacheln; die Zahl der Raumtemperatur ist ab 18 °C warm gefärbt, darunter kühl, und
+  ausgeschaltete Räume sind grau. Ab 0.5.22 gibt es dafür sieben [Farbschemas](#aussehen-farbschemas) – auch eines, in
+  dem die ganze Kachel die Wärme des Raums zeigt. Oben rechts steht ein Schild: „heizt“, „volle Kraft“, „Fenster offen“,
+  „aus“ oder „Urlaub“. Solange die Heizung heizt, läuft unten auf der Kachel eine sanfte Wärmewelle (sie steht still,
+  wenn das Gerät „Bewegung reduzieren“ eingestellt hat). Nach **wärmer / kälter** steht unter der Zahl „wird gesendet
+  …“, dann kurz „✓ gesendet“. Steht das Gerät auf dunkel, wird auch die Seite dunkel. Die Schrift ist [Atkinson
+  Hyperlegible Next](https://github.com/googlefonts/atkinson-hyperlegible-next), gemacht für schwache Augen; sie liegt
+  in der App, nichts wird aus dem Internet geladen.
 - **Raumtemperatur und Geräte** (ab 0.4.11): Die große Zahl („im Raum“) kommt vom [Fühler](#raumfühler-shelly-pill)
   des Raums, wenn er in den letzten 15 Minuten gemessen hat (bei mehreren Fühlern ihr Mittel); sonst ist sie das
   Mittel der erreichbaren Heizungen. Hat der Raum mehr als ein Gerät, steht unten auf der Kachel eine kleine Liste mit
@@ -201,6 +202,8 @@ App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener 
 - **Matter** (ab 0.5.20, in Arbeit): unter „Verbindungen“ → „Matter“ das Matter-Programm einrichten, anhalten und
   entfernen, dazu der Thread-Stick und der Thread-Router; Steckdosen und Lampen mit Matter unter „Geräte“ anlernen – siehe
   [Matter-Geräte](#matter-geräte).
+- **Aussehen** (Tab „Über“, ab 0.5.22): eines von sieben Farbschemas für alle, die die App öffnen, und hell oder dunkel
+  für das eigene Gerät – siehe [Farbschemas](#aussehen-farbschemas).
 - **Protokoll** (Tab „Über“): die E-Mail-Adresse des Helfers eintragen, das ausführliche Protokoll für 24 Stunden
   einschalten, selbst ein Protokoll speichern – siehe [Protokoll](#protokoll-wenn-etwas-schiefgeht).
 - **IP-Adressen** (ab 0.4.17): Jede angezeigte IP-Adresse ist ein Link und öffnet die Seite des Geräts (Shelly, Pill,
@@ -1462,6 +1465,35 @@ Heizungen werden dafür nicht öfter gefragt.
   PIN, wie die Startseite; bei einer Heizung ab 0.5.13 dazu `room`, `device`, `steps` und je fünf Minuten `fuehler`),
   `PUT /api/costs` (Einrichtung); in `GET /api/state` stehen `costs`, `history` und je Raum und Heizung `today`.
 
+## Aussehen: Farbschemas
+
+Unter **Einrichtung › Über › Aussehen** (ab 0.5.22) hat die Seite sieben Farbschemas, jedes hell und dunkel:
+
+- **Klar** (ab Werk): ruhige Kacheln, weiß oder dunkelblau. Farbe gibt es nur, wo sie etwas sagt – in den Farben des
+  Logos.
+- **Kontrast**: Schwarz auf Weiß oder Weiß und Gelb auf Schwarz, jede Fläche mit einem klaren Rand – für schwache Augen.
+- **Graustufen**: ganz ohne Farbe. Was an ist, ist kräftig und gefüllt, was aus ist, blass und hohl. Bunt bleiben nur
+  die Farbfelder der Lampen und die Auswahl der Raumfarbe, denn sie zeigen echte Farben.
+- **Signal**: Schwarz, Weiß und ein einziges Orange – Orange ist, was gerade an ist.
+- **Kräftig**: Die Kachel zeigt, wie warm der Raum ist, von Blau (12 °C) über Gelb (19,5 °C) bis Orange (25 °C) – hell
+  mit der ganzen Fläche, dunkel mit Rand und Zahl.
+- **Nordlicht**: Smaragdgrün und Himbeere, dunkel mit einem Polarlicht hinter dem Kopf der Seite.
+- **Glas**: durchscheinende Kacheln über einem Farbverlauf.
+
+**Für alle:** Das Schema gilt für jeden, der die App öffnet; offene Seiten wechseln nach ein paar Sekunden mit. Wählen
+kann es nur, wer in die Einrichtung darf (PIN). Gespeichert ist es in `data.json` unter `settings.look`; Schnittstelle:
+`PUT /api/look` mit `{"look": "grau"}` (`klar`, `kontrast`, `grau`, `signal`, `kraeftig`, `nordlicht`, `glas`).
+
+**Für jedes Gerät:** Ob hell oder dunkel, stellt jedes Handy oder Tablet für sich ein – „Wie das Gerät“ (ab Werk),
+„Hell“ oder „Dunkel“. Das merkt sich sein Browser.
+
+**Lesbar:** In jedem Schema hat Schrift mindestens 7 : 1 Kontrast zu allem, worauf sie stehen kann, Nebentext 4,5 : 1,
+Symbole und Ränder 3 : 1 (gerechnet nach WCAG 2). Die Farben in den Diagrammen lassen sich auch mit Rot-, Grün- oder
+Blaublindheit unterscheiden, in Graustufen an der Form der Linien und Balken.
+
+Die Farben stehen in `web/looks.css`: ein Block je Schema, hell und dunkel; `web/style.css` benutzt nur ihre Namen. Bis
+0.5.21 gab es ein einziges Aussehen, warmes Papier mit pastellfarbenen Kacheln; es ist entfallen.
+
 ## Protokoll: wenn etwas schiefgeht
 
 Ab Version 0.4.5 schreibt die App mit, was passiert: wann eine Heizung oder ein Fühler nicht antwortet und wann wieder, was in der App
@@ -1667,7 +1699,12 @@ Boost und zurück, das Nachfragen nach dem Ventil (auch eine alte Antwort, die n
 Raumfühler (wann die App seinen Wert schickt, ein alter Wert, der W600, der zu seinem eigenen Fühler zurückgeht), das
 Einmessen, Störungen, die Korrektur in 0,1 °C, die Einstellungen nach einem Update, ein Neustart der App, ein Raum mit
 SONOFF und W600 und ein bekanntes Thermostat, das sich als W600 zeigt. Wie schnell der echte W600 antwortet und wie oft
-er Befehle verliert, prüfen die Tests nicht.
+er Befehle verliert, prüfen die Tests nicht. Das Aussehen (ab 0.5.22) prüft `tests/test_looks.py`: Die Wahl gilt für
+alle, übersteht einen Neustart, braucht die PIN, und ein unbekanntes Schema wird nicht genommen. Dazu liest er
+`web/looks.css` und rechnet für jedes Schema, hell und dunkel, den Kontrast von Schrift, Symbolen und Rändern auf jedem
+Grund, auf dem sie stehen können – auch durch die durchscheinenden Kacheln von „Glas“ – und wie weit die Farben der
+Diagramme für farbenblinde Augen auseinanderliegen. Wie die Seite auf einem echten Handy oder einem alten Tablet
+aussieht, prüfen die Tests nicht.
 
 ## Ideen für später
 

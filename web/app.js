@@ -82,7 +82,6 @@ function localTime(iso) {  // "2026-11-21T20:06:59" – the server's local time,
 function fmtTime(iso) {
   return iso ? new Date(iso).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "–";
 }
-function tempColor(t) { const x = Math.max(0, Math.min(1, (t - 15) / 10)); return `hsl(${210 - 190 * x}, 72%, ${50 - 8 * x}%)`; }
 
 const OFFLINE = "Keine Verbindung zur Heizungs-App – ist das Handy im Heim-WLAN?";
 async function api(method, url, body, retried = false) {
@@ -167,6 +166,7 @@ async function refresh() {
     state = await api("GET", "api/state");
     stateAt = Date.now();
     if (watchUpdate()) return;   // a new version answers: the page reloads
+    if (useLook(state.look)) recolour();   // someone chose other colours
     const on = state.heaters.filter(h => h.online).length;
     setStatus(`${on}/${state.heaters.length} Heizung(en) online · ${new Date().toLocaleTimeString("de-DE")}`);
     setBanner(updating() ? "Die Heizungs-App wird gerade aktualisiert und ist gleich kurz nicht erreichbar. " +
@@ -181,6 +181,24 @@ async function refresh() {
     else setBanner("Keine Verbindung zur Heizungs-App. Es wird gleich noch einmal versucht.");
   }
   render();
+}
+
+// ------------------------------------------------------------------ „Aussehen“ (Einrichtung › Über; looks.js)
+function recolour() {   // other colours: what gets its colour here is drawn anew – the tiles in „Kräftig“, the Heizpläne
+  render();
+  document.querySelectorAll(".seg").forEach(s => {   // an open editor too, but nothing half typed gets lost
+    s.style.background = warmColor(Number(s.dataset.temp));
+  });
+}
+
+async function setLook(look) {   // for everyone who opens the page
+  try {
+    const res = await api("PUT", "api/look", { look });
+    state.look = res.look;
+    useLook(res.look);
+    toast(res.message);
+  } catch (e) { toast(e.message, true); }
+  recolour();
 }
 
 // ------------------------------------------------------------------ updates (button in "Über")
@@ -447,6 +465,7 @@ function renderAbout(el) {  // "Über": logo, what the app does, version, licenc
       Philips Hue, Raspberry Pi oder anderen Herstellern, deren Geräte es nutzt. Die genannten Marken gehören ihren
       Inhabern.</p>
   </div>
+  ${lookCardHTML()}
   ${updateCardHTML(app)}
   ${logsCardHTML()}`);
 }
@@ -574,19 +593,6 @@ function degShort(t) {  // targets come in 0.5 steps: 21 -> "21 °C", 21.5 -> "2
 function degBig(t) { return t == null || Number.isNaN(t) ? "–" : t.toFixed(1).replace(".", ",") + "°"; }  // the tiles' numbers
 function tempWord(t) { return t == null ? "aus" : degShort(t); }   // null = gap in the plan (frost protection)
 
-// A tile takes on the warmth of its room: blue-grey at 12 °C, warm paper at 20 °C, apricot at 25 °C. Straight lines
-// between these points, computed here (old iPads know no CSS color-mix). Every text colour on the tiles keeps its
-// contrast on all of them (checked for 10 to 27 °C in half degrees; the weakest is the grey text at 25 °C, 5 : 1).
-const TINTS = [[12, [0xe3, 0xec, 0xf2]], [17, [0xf1, 0xee, 0xe6]], [20, [0xfd, 0xeb, 0xdd]], [22, [0xfc, 0xe0, 0xcb]],
-               [25, [0xf9, 0xd2, 0xba]]];
-const TINT_OFFLINE = "#f1eee6";   // no connection: neutral, no warmth to show
-function tileTint(t) {
-  let i = 1;
-  while (i < TINTS.length - 1 && t > TINTS[i][0]) i++;
-  const [t0, c0] = TINTS[i - 1], [t1, c1] = TINTS[i];
-  const f = Math.max(0, Math.min(1, (t - t0) / (t1 - t0)));
-  return "#" + c0.map((v, k) => Math.round(v + (c1[k] - v) * f).toString(16).padStart(2, "0")).join("");
-}
 function boostLeft(online) {  // share of „volle Kraft“ still to go – only when it fits a start from the app (30 minutes)
   const h = online.find(x => x.mode === "boost" && x.boost_remaining);
   const min = h ? parseInt(String(h.boost_remaining), 10) : NaN;
@@ -983,7 +989,8 @@ function tileStyle(g, tint) {   // the warmth of the room – and the colour tha
 function plainTile(g, open = true) {   // a room without heaters: its name, a fresh sensor's temperature, its plugs, its
   const felt = roomTemp(g);                // light and its motion
   const start = `<article class="tile cool${open ? "" : " collapsed"}${busy.has("light:" + g.id) ? " busy" : ""}${
-    roomColorOf(g) ? " colored" : ""}" data-kind="${g.kind}" data-id="${esc(g.id)}"${tileStyle(g, felt != null ? tileTint(felt) : "")}>`;
+    roomColorOf(g) ? " colored" : ""}" data-kind="${g.kind}" data-id="${esc(g.id)}"${
+    tileStyle(g, felt != null ? warmColor(felt) : "")}>`;
   if (!open) {
     return `${start}${tileHeadHTML(g, false, felt == null ? "" : `<span class="mini-temp">${degBig(felt)}</span>`)}
       ${tileSumHTML([...plugSumParts(g), ...lightSumParts(g)])}</article>`;
@@ -1009,7 +1016,7 @@ function homeTile(g, open = true) {
   const isOff = ["off", "standby", "holiday"].includes(mode);
   const say = homeStatus(g, online, mode, target, writable);
   const dis = writable ? "" : "disabled";
-  const felt = roomTemp(g);   // the big number – the tint and the colour at night follow it too
+  const felt = roomTemp(g);   // the big number – its colour and the one of the tile follow it too
   const actions = [];
   if (online.length) {
     if (isOff) {
@@ -1034,8 +1041,8 @@ function homeTile(g, open = true) {
     : online.some(h => h.window_open) ? '<span class="badge hint">Fenster offen</span>'
     : mode === "boost" ? '<span class="badge">volle Kraft</span>'
     : heating ? '<span class="badge">heizt</span>' : "";
-  const tint = !online.length ? TINT_OFFLINE : isOff || felt == null ? "" : tileTint(felt);
-  const glow = online.length && !isOff && felt != null && felt >= 18 ? "warm" : "cool";   // the number's colour at night
+  const tint = !online.length || isOff || felt == null ? "" : warmColor(felt);
+  const glow = online.length && !isOff && felt != null && felt >= 18 ? "warm" : "cool";   // the number's colour
   const boost = mode === "boost" ? boostLeft(online) : null;
   // a thermostat that has been silent for hours wakes up with a press of its middle button
   const silent = g.heaters.some(h => h.kind === "zigbee" && !h.online && /mittlere Taste/.test(h.error || ""));
@@ -1049,7 +1056,8 @@ function homeTile(g, open = true) {
   unplugged.slice().reverse().forEach(h => actions.unshift(`<button class="big-btn primary" data-action="plug-on" data-heater="${
     esc(h.id)}" ${busy.has(key) ? "disabled" : ""}>${unplugged.length === 1 ? "Steckdose einschalten" : `Steckdose für ${esc(h.name)} einschalten`}</button>`));
   const classes = ["tile", glow, isOff ? "is-off" : "", online.length ? "" : "offline", heating && !isOff ? "heating" : "",
-                   busy.has(key) ? "busy" : "", open ? "" : "collapsed", roomColorOf(g) ? "colored" : ""].filter(Boolean).join(" ");
+                   !isOff && (heating || mode === "boost") ? "is-on" : "", busy.has(key) ? "busy" : "", open ? "" : "collapsed",
+                   roomColorOf(g) ? "colored" : ""].filter(Boolean).join(" ");
   if (!open) {   // closed: name and temperature, then what the room does in one line
     const heat = !online.length ? [["keine Verbindung", "bad"]]
       : [[mode === "holiday" ? "Urlaub" : isOff ? "aus" : target != null ? `Soll ${degShort(target)}` : ""],
@@ -2684,7 +2692,7 @@ function bar(windows) {
     const width = (e - s) / 14.4;
     const label = String(w.temp).replace(".", ",");
     const fits = width >= label.length * 2 + 1.5;   // "17" from ~5.5 %, "21,5" from ~9.5 % of the day
-    return `<span class="seg" style="left:${s / 14.4}%;width:${width}%;background:${tempColor(w.temp)}"
+    return `<span class="seg" data-temp="${w.temp}" style="left:${s / 14.4}%;width:${width}%;background:${warmColor(w.temp)}"
       title="${w.start}–${w.end} · ${deg(w.temp)}">${fits ? label : ""}</span>`;
   }).join("")}</div>`;
 }
@@ -7089,6 +7097,8 @@ document.addEventListener("click", e => {
     case "add-to-matter": return addToConnections("matter");
     case "zigbee-unsearch": return zigbeeSearch(false);
     case "zigbee-forget": return zigbeeForget(t.closest("[data-ieee]").dataset.ieee);
+    case "look": return setLook(t.dataset.lookKey);
+    case "shade": useShade(t.dataset.value); return recolour();
     case "logs-email": return logsEmailSave();
     case "logs-detail": return logsSettings({ detail: t.dataset.on === "1" });
   }
@@ -7217,6 +7227,8 @@ document.addEventListener("keydown", e => {
   if (e.key === "Enter" && roomForm && e.target.closest(".room-form") && e.target.dataset.field === "name") saveRoom();
 });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { searchAgain(true); refresh(); } });
+if (night.addEventListener)   // the device turns dark or light by itself – Safari before 14 follows at the next visit
+  night.addEventListener("change", () => { if (useLook(document.documentElement.dataset.look)) recolour(); });
 window.addEventListener("popstate", () => {   // the phone's back button: from a room back to the list – and forward again
   const id = roomFromHash();
   if (id === roomView) return;

@@ -65,6 +65,7 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support):
         # setup ("Einrichtung") – needs the PIN once one is set
         ("PUT", r"/api/setup/pin", lambda m, b, r: r.set_pin(b.get("pin")), SETUP),
         ("DELETE", r"/api/setup/pin", lambda m, b, r: r.remove_pin(), SETUP),
+        ("PUT", r"/api/look", lambda m, b, r: s.set_look(b), SETUP),   # Aussehen: the colours of the page
         ("PUT", r"/api/costs", lambda m, b, r: s.set_costs(b), SETUP),   # Strom und Kosten
         ("POST", r"/api/rooms", lambda m, b, r: s.create_room(b), SETUP),
         ("PATCH", rf"/api/rooms/{i}", lambda m, b, r: s.update_room(m[1], b), SETUP),
@@ -343,7 +344,10 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
             ctype = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
             if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
                 ctype += "; charset=utf-8"
-            self._send(200, file.read_bytes(), ctype)
+            data = file.read_bytes()
+            if name == "index.html":   # in the look of the household from the first moment, not in the standard one first
+                data = data.replace(b'data-look="klar"', f'data-look="{service.look()}"'.encode(), 1)
+            self._send(200, data, ctype)
 
         def do_GET(self):
             self._dispatch("GET")

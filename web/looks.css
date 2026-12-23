@@ -1,0 +1,286 @@
+/* „Aussehen“ (Einrichtung › Über): the looks of the page. Every colour has a name here; style.css uses only the names.
+   A look is chosen for the whole household (data-look on <html>, written by the server), light or dark by each device
+   (data-shade, set by looks.js before the first picture). The small pictures of the choice carry both on themselves, so
+   a block has to work anywhere on the page – not only on :root.
+   tests/test_looks.py reads this file and calculates the contrast of everything that can stand on something else (WCAG 2):
+   text 7:1, secondary text 4.5:1, symbols and edges 3:1 – and whether the colours of the charts stay apart for
+   colour-blind eyes. A new look: a block for light and one for dark, a line in LOOKS (looks.js, heizapp/service.py). */
+
+[data-shade="light"] { color-scheme: light; }
+[data-shade="dark"] { color-scheme: dark; }
+
+[data-look] {   /* what follows from the other colours, unless a look says something else */
+  --heat: var(--accent);            /* symbols and bars of heating: they may shine more than letters */
+  --plug-on: var(--chart-power);    /* a plug that is on */
+  --sym-off: var(--muted);          /* the symbol of something that is off */
+  --chosen: var(--primary);         /* what is chosen: the colour of the buttons – warm colours are for warmth */
+  --inset: var(--pill);             /* the small boxes inside a tile … */
+  --inset-off: var(--inset);        /* … and inside one that is off */
+  --on-danger: #ffffff;
+  --wave-size: 16px;
+  --tile: var(--card); --tile-edge: none; --tile-edge-off: none; --inset-edge: none; --note-edge: none;
+  --panel: var(--card); --panel-line: 1px solid var(--line); --panel-edge: none;   /* the cards of the setup */
+  --ho: var(--accent); --li: var(--accent); --therm: var(--accent);                /* the name at the top */
+  --bar: var(--bg);                 /* the browser's own bar */
+  --ground: var(--bg);              /* behind everything */
+}
+
+/* ---------------- Klar: white tiles, colour only where it says something, in the colours of the logo – the standard */
+[data-look="klar"][data-shade="light"] {
+  --bg: #f1f4f9; --card: #ffffff; --text: #13213a; --muted: #4a586d; --line: #dde4ee;
+  --primary: #0a51b8; --on-primary: #ffffff; --chosen-soft: #e0eafc;
+  --accent: #a93c00; --accent-soft: #ffeadd; --heat: #ea580c; --badge: #ffdcc4; --on-badge: #742900; --wave: #ffc9a3;
+  --num-warm: #c64a00; --num-cool: #0a5fc8; --cold: #0a4a9c; --warm: #9a3700; --track: var(--badge);
+  --lamp: #b97800; --lamp-fill: rgba(185, 120, 0, .3); --pill: #ffffff; --pill-line: #75859b;
+  --inset: #f1f4f9; --inset-off: #ffffff; --tile-off: #e6ebf2; --on-tile-off: #4a586d;
+  --tile-edge: 0 0 0 1px var(--line), 0 3px 14px rgba(0, 0, 0, .06);
+  --hint: #ffefb3; --on-hint: #594100; --bad: #fde5e4; --on-bad: #8f1213;
+  --danger: #a81517; --danger-fill: #a81517; --ok: #0f6a41; --off: #84919f;
+  --chart-heat: #c2410c; --chart-win: #2f7fc0; --chart-power: #0a62d0; --chart-valve: #86198f; --chart-room: #979714;
+  --ho: #b04000; --li: #4d7500; --therm: #0a5cb0;
+  --plan-ink: #13213a; --warmth: 12 #8fbdf0, 17 #c5dcf5, 19 #fde5d3, 21 #ffc79c, 25 #f89a57;
+}
+[data-look="klar"][data-shade="dark"] {
+  --bg: #0b1424; --card: #152238; --text: #ecf2fa; --muted: #a9b9ce; --line: #283850;
+  --primary: #7dc0ff; --on-primary: #04203d; --chosen-soft: #1c3558;
+  --accent: #ffa45f; --accent-soft: #3a2a22; --badge: #40291c; --on-badge: #ffb27a; --wave: #40291c;
+  --num-warm: #ffab6b; --num-cool: #8fc7ff; --cold: #cbe3ff; --warm: #ffcfab; --track: var(--badge);
+  --lamp: #ffd65c; --lamp-fill: rgba(255, 214, 92, .3); --pill: #1e2e49; --pill-line: #7189a8;
+  --tile-off: #152238; --on-tile-off: #a9b9ce;
+  --hint: #3a3115; --on-hint: #ffd97f; --bad: #42232a; --on-bad: #ffb9b0;
+  --danger: #ffb3aa; --danger-fill: #a11a16; --ok: #7fdba8; --off: #5b6f88;
+  --chart-heat: #e8762c; --chart-win: #4a9ad6; --chart-power: #5aaeff; --chart-valve: #a838f5; --chart-room: #a8e635;
+  --ho: #ff9a57; --li: #b7dc4f; --therm: #6db8ff;
+  --plan-ink: #13213a; --warmth: 12 #8fbdf0, 17 #c5dcf5, 19 #fde5d3, 21 #ffc79c, 25 #f89a57;
+}
+
+/* ---------------- Kontrast: black on white, at night yellow on black, everything with an edge – for weak eyes */
+[data-look="kontrast"][data-shade="light"] {
+  --bg: #ffffff; --card: #ffffff; --text: #000000; --muted: #2f2f2f; --line: #767676;
+  --primary: #003a75; --on-primary: #ffffff; --chosen-soft: #d9e6f7;
+  --accent: #7a2600; --accent-soft: #ffe9db; --badge: #ffd3b5; --on-badge: #4a1700; --wave: #ffb380;
+  --num-warm: #000000; --num-cool: #000000; --cold: #003a75; --warm: #7a2600; --track: var(--badge);
+  --lamp: #7a5200; --lamp-fill: rgba(122, 82, 0, .3); --pill: #ffffff; --pill-line: #000000;
+  --tile-off: #e6e6e6; --on-tile-off: #1f1f1f;
+  --hint: #ffec99; --on-hint: #332500; --bad: #ffdad6; --on-bad: #5c0000;
+  --danger: #8a0000; --danger-fill: #8a0000; --ok: #004d26; --off: #767676;
+  --chart-heat: #c2410c; --chart-win: #2f7fc0; --chart-power: #003a75; --chart-valve: #86198f; --chart-room: #979714;
+  --plan-ink: #13213a; --warmth: 12 #8fbdf0, 17 #c5dcf5, 19 #fde5d3, 21 #ffc79c, 25 #f89a57;
+}
+[data-look="kontrast"][data-shade="dark"] {
+  --bg: #000000; --card: #000000; --text: #ffffff; --muted: #dedede; --line: #8f8f8f;
+  --primary: #ffe14d; --on-primary: #000000; --chosen-soft: #3a3400;
+  --accent: #ffb473; --accent-soft: #2e1a0b; --badge: #3a2310; --on-badge: #ffd0a3; --wave: #5a3413;
+  --num-warm: #ffc18a; --num-cool: #a9d6ff; --cold: #bfe0ff; --warm: #ffcf9e; --track: var(--badge);
+  --lamp: #ffe14d; --lamp-fill: rgba(255, 225, 77, .3); --pill: #000000; --pill-line: #ffffff;
+  --tile-off: #1a1a1a; --on-tile-off: #e6e6e6;
+  --hint: #3b3100; --on-hint: #ffe680; --bad: #4a0d0d; --on-bad: #ffd0cb;
+  --danger: #ffb3ab; --danger-fill: #8a0000; --ok: #8df0b5; --off: #8f8f8f;
+  --chart-heat: #e8762c; --chart-win: #4a9ad6; --chart-power: #ffe14d; --chart-valve: #a838f5; --chart-room: #a8e635;
+  --plan-ink: #13213a; --warmth: 12 #8fbdf0, 17 #c5dcf5, 19 #fde5d3, 21 #ffc79c, 25 #f89a57;
+}
+[data-look="kontrast"] {
+  --tile-edge: inset 0 0 0 2px var(--text); --tile-edge-off: inset 0 0 0 2px var(--text); --panel-line: 2px solid var(--text);
+  --inset-edge: inset 0 0 0 1.5px var(--line); --note-edge: inset 0 0 0 1.5px currentColor;
+}
+[data-look="kontrast"] .badge:not(.off), [data-look="kontrast"] .say.bad { box-shadow: var(--note-edge); }
+[data-look="kontrast"] .tile.colored { padding-left: 24px; }
+[data-look="kontrast"] .tile.colored::before { width: 10px; }
+.look-pic[data-look="kontrast"] g rect { stroke: var(--text); stroke-width: 1.5; }
+
+/* ---------------- Graustufen: no colour at all. On is dark and filled, off is pale and hollow; faults are turned round
+   (light letters in a dark box). What shows a real colour keeps it: the swatches of the lamps, the colours for a room */
+[data-look="grau"][data-shade="light"] {
+  --bg: #f1f1f1; --card: #ffffff; --text: #111111; --muted: #4a4a4a; --line: #dadada;
+  --primary: #111111; --on-primary: #ffffff; --chosen-soft: #dcdcdc;
+  --accent: #111111; --accent-soft: #e4e4e4; --badge: #1f1f1f; --on-badge: #ffffff; --wave: #353535;
+  --num-warm: #111111; --num-cool: #5e5e5e; --cold: #111111; --warm: #111111;
+  --lamp: #111111; --lamp-fill: currentColor; --sym-off: #7e7e7e; --pill: #ffffff; --pill-line: #757575;
+  --inset: #f1f1f1; --inset-off: #ffffff; --tile-off: #e3e3e3; --on-tile-off: #4a4a4a;
+  --tile-edge: 0 0 0 1px var(--line), 0 3px 14px rgba(0, 0, 0, .06);
+  --hint: #e6e6e6; --on-hint: #111111; --bad: #2b2b2b; --on-bad: #ffffff;
+  --danger: #111111; --danger-fill: #111111; --ok: #2e2e2e; --off: #909090;
+  --chart-heat: #363636; --chart-win: #919191; --chart-power: #6c6c6c; --chart-valve: #636363; --chart-room: #919191;
+  --plan-ink: #111111; --warmth: 12 #f0f0f0, 17 #dedede, 19 #cbcbcb, 21 #b5b5b5, 25 #a0a0a0;
+}
+[data-look="grau"][data-shade="dark"] {
+  --bg: #101010; --card: #1d1d1d; --text: #f3f3f3; --muted: #b9b9b9; --line: #383838;
+  --primary: #f3f3f3; --on-primary: #111111; --chosen: #ffffff; --chosen-soft: #424242;
+  --accent: #f3f3f3; --accent-soft: #343434; --heat: #ffffff; --badge: #f3f3f3; --on-badge: #111111; --wave: #dedede;
+  --num-warm: #ffffff; --num-cool: #a6a6a6; --cold: #f3f3f3; --warm: #f3f3f3;
+  --lamp: #ffffff; --lamp-fill: currentColor; --sym-off: #8a8a8a; --pill: #2a2a2a; --pill-line: #8c8c8c;
+  --inset: #292929; --tile-off: #151515; --on-tile-off: #a6a6a6;
+  --hint: #383838; --on-hint: #ffffff; --bad: #e9e9e9; --on-bad: #111111;
+  --danger: #ffffff; --danger-fill: #f3f3f3; --on-danger: #111111; --ok: #e2e2e2; --off: #6f6f6f;
+  --chart-heat: #c3c3c3; --chart-win: #6a6a6a; --chart-power: #929292; --chart-valve: #969696; --chart-room: #6a6a6a;
+  --plan-ink: #111111; --warmth: 12 #9f9f9f, 17 #b4b4b4, 19 #cacaca, 21 #e2e2e2, 25 #ffffff;
+}
+[data-look="grau"] { --wave-size: 10px; --plug-on: var(--heat); --note-edge: inset 0 0 0 1.5px currentColor; }
+[data-look="grau"] .tile-plugs .dico.on svg { fill: currentColor; }
+[data-look="grau"] .about-logo, [data-look="grau"] .room-dot, [data-look="grau"] .tile.colored::before,
+[data-look="grau"] .room-item.colored::before { filter: grayscale(1); }
+[data-look="grau"] .error-text, [data-look="grau"] .tag.bad, [data-look="grau"] .dialog-error { font-weight: 700; }
+[data-look="grau"] .hist-svg .qbar.hot { fill: var(--text); }
+/* greys alone do not tell two lines apart: in the Verlauf the sensor of the room is dotted */
+[data-look="grau"] .hist-svg .fuehler, [data-look="signal"] .hist-svg .fuehler { stroke-width: 3; stroke-dasharray: .1 5; }
+[data-look="grau"] .key.fuehler, [data-look="signal"] .key.fuehler { border-top: 3px dotted var(--chart-room); }
+
+/* ---------------- Signal: black, white and one orange, and the orange means „is on“ – heating, light, power */
+[data-look="signal"][data-shade="light"] {
+  --bg: #f3f3f2; --card: #ffffff; --text: #161616; --muted: #4f4f4e; --line: #dcdcda;
+  --primary: #161616; --on-primary: #ffffff; --chosen-soft: #e0e0de;
+  --accent: #a33700; --accent-soft: #ffe8da; --heat: #ea5600; --badge: #ff7a26; --on-badge: #111111; --wave: #ff7a26;
+  --num-warm: #161616; --num-cool: #161616; --num-on: #c24400; --cold: #2b2b2a; --warm: #963300;
+  --lamp: #d94e00; --lamp-fill: rgba(234, 86, 0, .45); --sym-off: #7f7f7d; --pill: #ffffff; --pill-line: #757573;
+  --inset: #f3f3f2; --inset-off: #ffffff; --tile-off: #e5e5e3; --on-tile-off: #4f4f4e;
+  --tile-edge: 0 0 0 1px var(--line), 0 3px 14px rgba(0, 0, 0, .06);
+  --hint: #e7e7e5; --on-hint: #161616; --bad: #fde5e4; --on-bad: #8f1213;
+  --danger: #a81517; --danger-fill: #a81517; --ok: #3a3a39; --off: #90908e;
+  --chart-heat: #ea5600; --chart-win: #8c8c8a; --chart-power: #3a3a39; --chart-valve: #a33700; --chart-room: #8a8a88;
+  --plan-ink: #161616; --warmth: 12 #ededeb, 17 #dfdfdd, 19 #fbdfcd, 21 #ffc199, 25 #ff9857;
+}
+[data-look="signal"][data-shade="dark"] {
+  --bg: #0d0d0d; --card: #1a1a1a; --text: #f4f4f3; --muted: #b6b6b4; --line: #363635;
+  --primary: #f4f4f3; --on-primary: #111111; --chosen: #ffffff; --chosen-soft: #40403e;
+  --accent: #ff9a5c; --accent-soft: #3a2214; --heat: #ff7a26; --badge: #ff7a26; --on-badge: #111111; --wave: #ff7a26;
+  --num-warm: #f4f4f3; --num-cool: #f4f4f3; --num-on: #ff9a5c; --cold: #f4f4f3; --warm: #ffc9a3;
+  --lamp: #ff8a3d; --lamp-fill: rgba(255, 122, 38, .45); --sym-off: #868684; --pill: #282827; --pill-line: #8a8a88;
+  --inset: #272726; --tile-off: #131313; --on-tile-off: #a8a8a6;
+  --hint: #383836; --on-hint: #ffffff; --bad: #4a1f1c; --on-bad: #ffc3bb;
+  --danger: #ffb3aa; --danger-fill: #a11a16; --ok: #e0e0de; --off: #6f6f6e;
+  --chart-heat: #ff7a26; --chart-win: #7a7a78; --chart-power: #d0d0ce; --chart-valve: #b8500f; --chart-room: #8f8f8d;
+  --plan-ink: #161616; --warmth: 12 #a9a9a7, 17 #bfbfbd, 19 #f3d3bf, 21 #ffb98c, 25 #ff8f4a;
+}
+[data-look="signal"] {
+  --wave-size: 10px; --plug-on: var(--heat); --note-edge: inset 0 0 0 1.5px currentColor; --ho: var(--text); --li: var(--text);
+}
+[data-look="signal"] .tile.is-on .now-temp, [data-look="signal"] .tile.is-on .mini-temp { color: var(--num-on); }
+.look-pic[data-look="signal"] .hot text { fill: var(--num-on); }
+
+/* ---------------- Kräftig: by day the whole tile says how warm the room is (--tint, set by app.js), at night a glowing
+   edge, the number and the label on a dark tile – to be seen from the other side of the room */
+[data-look="kraeftig"][data-shade="light"] {
+  --bg: #f4f5f7; --card: #ffffff; --text: #14161b; --muted: #30343c; --line: #d6d9df;
+  --primary: #14161b; --on-primary: #ffffff; --chosen-soft: #ffd894;
+  --accent: #963000; --accent-soft: #ffe2c7; --heat: #c23a00; --badge: #14161b; --on-badge: #ffffff;
+  --wave: rgba(255, 255, 255, .65);
+  --num-warm: #14161b; --num-cool: #14161b; --cold: #0b3f86; --warm: #8a2c00;
+  --lamp: #14161b; --lamp-fill: #ffd400; --pill: #ffffff; --pill-line: #3c4048;
+  --inset: rgba(255, 255, 255, .62); --tile-off: #dfe2e8; --on-tile-off: #434750;
+  --hint: #d8c9ff; --on-hint: #14161b; --bad: #a01215; --on-bad: #ffffff;
+  --danger: #a01215; --danger-fill: #a01215; --ok: #0d5c39; --off: #89909c;
+  --chart-heat: #c2410c; --chart-win: #2f7fc0; --chart-power: #14161b; --chart-valve: #86198f; --chart-room: #979714;
+  --plan-ink: #14161b; --warmth: 12 #5aaeff, 16.5 #8cc8ff, 18 #dfe9f0, 19.5 #ffdf66, 21.5 #ffa742, 25 #ff7f43;
+}
+[data-look="kraeftig"][data-shade="dark"] {
+  --bg: #0a0c10; --card: #15181f; --text: #ffffff; --muted: #b9bfcb; --line: #333945;
+  --primary: #ffffff; --on-primary: #14161b; --chosen: #ffd84f; --chosen-soft: #3d3520;
+  --accent: #ffa95c; --accent-soft: #40270f; --heat: #ff9a4a; --badge: #ffa742; --on-badge: #14161b; --wave: #ffa742;
+  --num-warm: #ffa742; --num-cool: #7cc0ff; --cold: #b5dcff; --warm: #ffd2ad;
+  --lamp: #ffe14d; --lamp-fill: rgba(255, 225, 77, .3); --pill: #20242d; --pill-line: #8e95a3;
+  --tile-off: #101319; --on-tile-off: #a2a9b6;
+  --hint: #3a2a6e; --on-hint: #ebe3ff; --bad: #5c1a18; --on-bad: #ffd5d0;
+  --danger: #ffb8b0; --danger-fill: #a01215; --ok: #7fe3ac; --off: #6c7482;
+  --chart-heat: #f0813a; --chart-win: #4a9ad6; --chart-power: #e6e8ee; --chart-valve: #a838f5; --chart-room: #a8e635;
+  --plan-ink: #14161b; --warmth: 12 #5aaeff, 16.5 #8cc8ff, 18 #dfe9f0, 19.5 #ffdf66, 21.5 #ffa742, 25 #ff7f43;
+}
+[data-look="kraeftig"][data-shade="light"] .tile { --tile: var(--tint, var(--card)); --line: rgba(20, 22, 27, .28); }
+[data-look="kraeftig"][data-shade="light"] .tile-motion,
+[data-look="kraeftig"][data-shade="light"] .boost-bar { --heat: var(--text); }   /* straight on the coloured tile */
+[data-look="kraeftig"][data-shade="light"] .light-head .dico.on svg { fill: #fffce8; }   /* also on a yellow tile */
+[data-look="kraeftig"][data-shade="dark"] .tile:not(.is-off):not(.offline) {
+  --tile-edge: inset 0 0 0 3px var(--tint, var(--line)); --badge: var(--tint, #ffa742); --wave: var(--tint, #ffa742);
+  --num-warm: var(--tint, var(--text)); --num-cool: var(--tint, var(--text));
+}
+[data-look="kraeftig"][data-shade="dark"] .tile.colored::before { top: 3px; bottom: 3px; left: 3px; }   /* inside the edge */
+.look-pic .hot { --tint: #ffa742; }   /* its picture in the choice */
+.look-pic .cool { --tint: #7bbfff; }
+.look-pic[data-look="kraeftig"][data-shade="light"] .hot rect,
+.look-pic[data-look="kraeftig"][data-shade="light"] .cool rect { fill: var(--tint); stroke: none; }
+.look-pic[data-look="kraeftig"][data-shade="light"] circle { fill: var(--lamp-fill); stroke: var(--text); }
+.look-pic[data-look="kraeftig"][data-shade="dark"] .hot rect,
+.look-pic[data-look="kraeftig"][data-shade="dark"] .cool rect { stroke: var(--tint); stroke-width: 2.5; }
+.look-pic[data-look="kraeftig"][data-shade="dark"] .hot text,
+.look-pic[data-look="kraeftig"][data-shade="dark"] .cool text { fill: var(--tint); }
+
+/* ---------------- Nordlicht: emerald and raspberry; at night northern lights behind the head of the page */
+[data-look="nordlicht"][data-shade="light"] {
+  --bg: #eef6f5; --card: #ffffff; --text: #0b2327; --muted: #3f575b; --line: #d3e3e1;
+  --primary: #00584b; --on-primary: #ffffff; --chosen-soft: #cfeee4;
+  --accent: #a01552; --accent-soft: #ffe3ee; --heat: #d6246e; --badge: #ffd3e3; --on-badge: #780c3b; --wave: #ff9cc2;
+  --num-warm: #b8165c; --num-cool: #00707d; --cold: #00525e; --warm: #8f1049;
+  --lamp: #a87200; --lamp-fill: rgba(168, 114, 0, .3); --pill: #ffffff; --pill-line: #688184;
+  --inset: #eef6f5; --inset-off: #ffffff; --tile-off: #dfeae9; --on-tile-off: #3f575b;
+  --tile-edge: 0 0 0 1px var(--line), 0 3px 14px rgba(0, 0, 0, .06);
+  --hint: #fdf0b8; --on-hint: #564300; --bad: #fde4e2; --on-bad: #8c1114;
+  --danger: #a3161a; --danger-fill: #a3161a; --ok: #00584b; --off: #829495;
+  --chart-heat: #c81e63; --chart-win: #2f7fc0; --chart-power: #00705f; --chart-valve: #5b3fc4; --chart-room: #a08a00;
+  --bar: #d3f0e7; --ground: linear-gradient(180deg, #d3f0e7, #eef6f5 32%);
+  --plan-ink: #0b2327; --warmth: 12 #8fdcd2, 17 #c6efe9, 19 #fde0ea, 21 #ffbdd3, 25 #ff94b9;
+}
+[data-look="nordlicht"][data-shade="dark"] {
+  --bg: #06121a; --card: #0f212b; --text: #eafaf6; --muted: #a6c3c3; --line: #213c47;
+  --primary: #5ff0b4; --on-primary: #03251a; --chosen-soft: #12423d;
+  --accent: #ff9cc4; --accent-soft: #3a1a2e; --heat: #ff6fae; --badge: #47203c; --on-badge: #ffb0d0; --wave: #6b2a55;
+  --num-warm: #ff9fc6; --num-cool: #78ecd0; --cold: #c3f3ef; --warm: #ffc9de;
+  --lamp: #ffe07a; --lamp-fill: rgba(255, 224, 122, .3); --pill: #18313c; --pill-line: #6e909a;
+  --tile-off: #0b1a22; --on-tile-off: #93adb0;
+  --tile-edge: 0 0 0 1px var(--line);
+  --hint: #10212a; --on-hint: #ffe07a; --bad: #46222a; --on-bad: #ffbdb6;
+  --note-edge: inset 0 0 0 1.5px rgba(255, 224, 122, .55);
+  --danger: #ffb3aa; --danger-fill: #a11a16; --ok: #5ff0b4; --off: #587179;
+  --chart-heat: #ff6fae; --chart-win: #7aacf6; --chart-power: #4fe0a6; --chart-valve: #a94ff6; --chart-room: #e6cf4a;
+  --ho: #5ff0b4; --li: #7cc9ff; --therm: #d7a6ff;
+  --bar: #0d4a42; --ground: radial-gradient(75% 37% at 22% -4%, #0d4a42, transparent),
+    radial-gradient(70% 42% at 88% -5%, #33286c, transparent), #06121a;
+  --plan-ink: #0b2327; --warmth: 12 #6fd9c8, 17 #a9ebe0, 19 #fbd3e2, 21 #ffa9c9, 25 #ff85b1;
+}
+
+/* ---------------- Glas: see-through tiles over a soft gradient. No blur behind the tiles: too much for older tablets */
+[data-look="glas"][data-shade="light"] {
+  --bg: #eeebff; --card: #fbfaff; --text: #171a3d; --muted: #454a70; --line: rgba(70, 76, 130, .22);
+  --primary: #372cbd; --on-primary: #ffffff; --chosen-soft: #dcdbfb;
+  --accent: #9c3300; --accent-soft: #ffe6d9; --heat: #e05206; --badge: #ffd3b8; --on-badge: #6b2500; --wave: #ffb48a;
+  --num-warm: #b84300; --num-cool: #2f45c9; --cold: #22349c; --warm: #8c2e00;
+  --lamp: #a36600; --lamp-fill: rgba(163, 102, 0, .3); --pill: rgba(255, 255, 255, .72); --pill-line: #666b94;
+  --inset: rgba(255, 255, 255, .55); --tile-off: rgba(255, 255, 255, .3); --on-tile-off: #434869;
+  --tile: rgba(255, 255, 255, .64); --edge: rgba(255, 255, 255, .85);
+  --hint: rgba(255, 238, 160, .78); --on-hint: #4d3c00; --bad: #ffe0e2; --on-bad: #8c1022;
+  --danger: #a0152a; --danger-fill: #a0152a; --ok: #0d5f45; --off: #8285a3;
+  --chart-heat: #c2410c; --chart-win: #2f7fc0; --chart-power: #4338ca; --chart-valve: #86198f; --chart-room: #93930f;
+  --bar: #b9d8ff; --ground: linear-gradient(155deg, #b9d8ff, #dccfff, #ffd2c2);
+  --plan-ink: #171a3d; --warmth: 12 #9dbcff, 17 #cdd9ff, 19 #fde2d6, 21 #ffc3a1, 25 #fb9a68;
+}
+[data-look="glas"][data-shade="dark"] {
+  --bg: #1b1839; --card: #28244e; --text: #f7f6ff; --muted: #cfcfe8; --line: rgba(255, 255, 255, .2);
+  --primary: #c9c2ff; --on-primary: #1a1050; --chosen-soft: #443d8a;
+  --accent: #ffb084; --accent-soft: #4a2b3a; --heat: #ff9a63; --badge: #ffb084; --on-badge: #3a1300; --wave: #ff9a63;
+  --num-warm: #ffb98f; --num-cool: #b3c4ff; --cold: #e2e8ff; --warm: #ffe0cf;
+  --lamp: #ffe07a; --lamp-fill: rgba(255, 224, 122, .3); --pill: rgba(255, 255, 255, .09); --pill-line: #a5a2cf;
+  --inset: rgba(255, 255, 255, .07); --tile-off: rgba(12, 10, 32, .26); --on-tile-off: #bdbdd9;
+  --tile: rgba(12, 10, 32, .5); --edge: rgba(255, 255, 255, .2);
+  --hint: rgba(12, 10, 32, .58); --on-hint: #ffe48a; --bad: #5e1f33; --on-bad: #ffccd3;
+  --note-edge: inset 0 0 0 1.5px rgba(255, 228, 138, .55);
+  --danger: #ffb9c0; --danger-fill: #a0152a; --ok: #8fe6bb; --off: #7b78a3;
+  --chart-heat: #f0813a; --chart-win: #5cb4ef; --chart-power: #bdb5ff; --chart-valve: #a94ff6; --chart-room: #a8e635;
+  --bar: #14306e; --ground: linear-gradient(155deg, #14306e, #43277c, #66284f);
+  --plan-ink: #171a3d; --warmth: 12 #9dbcff, 17 #cdd9ff, 19 #fde2d6, 21 #ffc3a1, 25 #fb9a68;
+}
+[data-look="glas"] {
+  --panel: var(--tile); --panel-line: 1px solid var(--edge); --panel-edge: 0 10px 30px rgba(50, 40, 120, .1);
+  --tile-edge: inset 0 0 0 1px var(--edge), var(--panel-edge); --tile-edge-off: inset 0 0 0 1px var(--edge);
+}
+[data-look="glas"][data-shade="light"] .notice {
+  background: var(--tile); color: var(--text); box-shadow: inset 0 0 0 2px #c79300;
+}
+.look-pic[data-look="glas"] g rect { stroke: var(--edge); }
+/* the gradient has a layer of its own: it does not scroll along. The bar with the tabs lies over what scrolls: frosted */
+[data-look="nordlicht"] body::before, [data-look="glas"] body::before {
+  content: ""; position: fixed; z-index: -1; top: 0; right: 0; bottom: 0; left: 0; pointer-events: none;
+  background: var(--ground);
+}
+@supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {   /* else the bar keeps its own ground */
+  [data-look="nordlicht"] nav, [data-look="glas"] nav {
+    background: none; -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);
+  }
+}

@@ -2679,6 +2679,28 @@ class Service:
                     room["plan"] = None
         return {}
 
+    # ------------------------------------------------------------------ Aussehen: the colours of the page
+    # One look for everyone in the household (Einrichtung › Über); light or dark is up to each device. The colours are in
+    # web/looks.css, the words about each look in web/looks.js. The first one is the standard.
+    LOOKS = {"klar": "Klar", "kontrast": "Kontrast", "grau": "Graustufen", "signal": "Signal", "kraeftig": "Kräftig",
+             "nordlicht": "Nordlicht", "glas": "Glas"}
+
+    def look(self) -> str:
+        """The look of the page: the chosen one – the standard as long as none is chosen or this version does not know it."""
+        chosen = self.store.copy("settings", "look")
+        return chosen if isinstance(chosen, str) and chosen in self.LOOKS else next(iter(self.LOOKS))
+
+    def set_look(self, body: dict) -> dict:
+        """Aussehen: choose the look, for everyone who opens the page."""
+        look = body.get("look")
+        if not isinstance(look, str) or look not in self.LOOKS:
+            raise ActionError("Dieses Farbschema gibt es nicht.")
+        if look != self.look():
+            with self.store.edit() as d:
+                d.setdefault("settings", {})["look"] = look
+            log.info("Aussehen: Die Seite hat jetzt die Farben „%s“", self.LOOKS[look])
+        return {"look": look, "message": f"„{self.LOOKS[look]}“ gilt jetzt für alle, die HoLiTherm öffnen."}
+
     # ------------------------------------------------------------------ Verlauf und Kosten (heizapp.history)
     MAX_PRICE_CT = 200   # ct/kWh accepted as electricity price
     MAX_POWER_W = 5000   # W accepted for a heater (the FlexiSmart Pro models have 650 to 2450 W)
@@ -5142,7 +5164,8 @@ class Service:
             r["motion"] = self._motion_view(r["id"], data, detectors)
         return {"now": self.now().isoformat(timespec="seconds"), "heaters": heaters,
                 "rooms": rooms, "plans": plan_list, "sensors": sensors,
-                "costs": self._costs(data), "plugs": plugs, "power_today": self._power_today(data, plugs),
+                "look": self.look(), "costs": self._costs(data), "plugs": plugs,
+                "power_today": self._power_today(data, plugs),
                 "notices": self._notice_views(data, plugs, buttons, detectors, sensors),
                 "lights": self._light_list(data, ask=True), "buttons": buttons, "detectors": detectors,
                 "history": {"recording": self.history.active,
