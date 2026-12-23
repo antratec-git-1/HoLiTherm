@@ -36,6 +36,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urlencode
 
 from . import logs
+from .mp4 import own_head
 from .remote import Remote
 from .service import ActionError
 from .store import DataStore, new_id
@@ -218,8 +219,9 @@ class Program:
         except OSError:
             pass
 
-    def open(self, stream: str, wait: float) -> tuple[_Link, http.client.HTTPResponse, bytes]:
-        """The stream as MP4 (H.264, no sound) with its first picture – NoPicture if none comes within wait seconds."""
+    def open(self, stream: str, wait: float) -> tuple[_Link, http.client.HTTPResponse, bytes, str]:
+        """The stream as MP4 (H.264, no sound) with its first picture, and what kind of MP4 it is, for the browser –
+        NoPicture if none comes within wait seconds."""
         link, until = self._link(wait), time.monotonic() + wait
         try:
             link.request("GET", "/api/stream.mp4?" + urlencode({"src": stream, "video": "h264"}),
@@ -227,13 +229,14 @@ class Program:
             answer, first = link.getresponse(), b""
             if answer.status != 200:
                 raise reason(answer.read(1 << 12).decode("utf-8", "replace"))
-            while b"mdat" not in first:   # the head of the MP4 may come before the first picture does
+            while (whole := own_head(first)) is None:   # the head of the MP4 may come before the first picture does
                 link.raw.settimeout(max(0.1, until - time.monotonic()))
                 piece = answer.read1(1 << 16)
                 if not piece:
                     raise NoPicture(NO_PICTURE)
                 first += piece
-            return link, answer, first
+            first, codec = whole
+            return link, answer, first, f'video/mp4; codecs="{codec}"' if codec else answer.headers.get("Content-Type") or ""
         except (TimeoutError, http.client.IncompleteRead):
             link.cut()
             raise NoPicture(NO_PICTURE) from None
@@ -258,10 +261,10 @@ class Live:
     """A live picture on its way to a browser, piece by piece – until close() (the viewer has left), the camera falls
     silent or the time is over."""
 
-    def __init__(self, owner: Cameras, camera_id: str, link: _Link, answer: http.client.HTTPResponse, first: bytes):
+    def __init__(self, owner: Cameras, camera_id: str, link: _Link, answer: http.client.HTTPResponse, first: bytes,
+                 ctype: str):
         self._owner, self.camera_id, self._link, self._answer, self._first = owner, camera_id, link, answer, first
         self._closed = False
-        ctype = answer.headers.get("Content-Type") or ""
         self.ctype = ctype if CTYPE.fullmatch(ctype) else "video/mp4"   # the page needs the codec to play it
 
     def __iter__(self):
@@ -413,7 +416,7 @@ class Cameras:
         return {"message": "Die Kamera ist aus der App entfernt. In ihrer eigenen App bleibt sie, wie sie ist."}
 
     # ------------------------------------------------------------------ the picture
-    def _open(self, stream: str, where: Address) -> tuple[_Link, http.client.HTTPResponse, bytes]:
+    def _open(self, stream: str, where: Address) -> tuple[_Link, http.client.HTTPResponse, bytes, str]:
         if not self.supported:
             raise ActionError("Kameras gibt es nur, wenn HoLiTherm mit dem Installationsbefehl auf dem Raspberry Pi "
                               "eingerichtet ist.", 409)

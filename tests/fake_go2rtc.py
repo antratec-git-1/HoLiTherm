@@ -1,5 +1,5 @@
 """A pretend camera program (go2rtc) for the tests and the demo: its socket api.sock, with the answers the real go2rtc 1.11.0
-gave in a test Linux on 23.12.2026 – to a pretend camera, too: no real camera has been at it yet.
+gave in a test Linux on 23.12.2026 – to a pretend camera – and, for late_format, on a Raspberry Pi to a real Aqara G100.
 
 FakeGo2rtc(folder) is the program: start() and stop() as systemd would do it. cameras["192.168.1.60:8554/ch2"] = Camera() is
 a camera with this address; at any other address of the pretend home network nothing listens. No RTSP, no real network, and
@@ -28,12 +28,45 @@ def box(kind: bytes, body: bytes = b"") -> bytes:
     return struct.pack("!I", 8 + len(body)) + kind + body
 
 
-HEAD = box(b"ftyp", b"iso5\0\0\2\0iso5iso6mp41") + box(b"moov", box(b"mvhd", bytes(100)))   # what every live picture begins with
+def part(data: bytes) -> bytes:
+    """A part of a picture, with its length before it."""
+    return struct.pack("!I", len(data)) + data
 
 
-def picture(number: int, size: int = 0) -> bytes:
-    """One picture, as the program sends it: a box that says what comes, and the picture itself."""
-    return box(b"moof", box(b"mfhd", struct.pack("!II", 0, number))) + box(b"mdat", b"Bild %d" % number + bytes(size))
+def head(sps: bytes, pps: bytes, width: int, height: int) -> bytes:
+    """What a live picture begins with, byte by byte as the program writes it."""
+    grid = bytes.fromhex("00010000" + "00" * 12 + "00010000" + "00" * 12 + "40000000")
+    known = b"\1" + sps[1:4] + b"\xff\xe1" + struct.pack("!H", len(sps)) + sps + b"\1" + struct.pack("!H", len(pps)) + pps
+    entry = (bytes(7) + b"\1" + bytes(16) + struct.pack("!HH", width, height) + bytes.fromhex("0048000000480000")
+             + bytes(5) + b"\1" + bytes(32) + b"\0\x18\xff\xff" + box(b"avcC", known) + box(b"pasp", struct.pack("!II", 1, 1)))
+    table = (box(b"stsd", bytes(7) + b"\1" + box(b"avc1", entry)) + box(b"stts", bytes(8)) + box(b"stsc", bytes(8))
+             + box(b"stsz", bytes(12)) + box(b"stco", bytes(8)))
+    media = (box(b"mdhd", bytes(12) + struct.pack("!I", 90000) + bytes(4) + b"\x55\xc4\0\0")
+             + box(b"hdlr", bytes(8) + b"vide" + bytes(12) + b"VideoHandler\0")
+             + box(b"minf", box(b"vmhd", b"\0\0\0\1" + bytes(8)) + box(b"dinf", box(b"dref", bytes(7) + b"\1" + box(
+                 b"url ", b"\0\0\0\1"))) + box(b"stbl", table)))
+    track = (box(b"tkhd", b"\0\0\0\3" + bytes(11) + b"\1" + bytes(16) + bytes(8) + grid
+                 + struct.pack("!HHHH", width, 0, height, 0)) + box(b"mdia", media))
+    movie = bytes(12) + struct.pack("!II", 1000, 0) + b"\0\1\0\0\1" + bytes(11) + grid + bytes(24) + b"\xff\xff\xff\xff"
+    return box(b"ftyp", b"iso5\0\0\2\0iso5iso6mp41") + box(b"moov", box(b"mvhd", movie) + box(b"trak", track) + box(
+        b"mvex", box(b"trex", bytes(7) + b"\1" + bytes(3) + b"\1" + bytes(12))))
+
+
+# What a decoder has to know about a picture (SPS and PPS), and its size: of most cameras, which say it beforehand – of the
+# Aqara G100, which says it only before the picture itself – and what the program writes into the head meanwhile
+KNOWN = (bytes.fromhex("674d401feca02802dd8088000003000800000300f078c18cb0"), bytes.fromhex("68ebe3cb20"), 1280, 720)
+G100 = (bytes.fromhex("274d0033e7402802dd35010101f000000300100000030283400029a80003e7c17fff0280"),
+        bytes.fromhex("28ee3c80"), 1280, 720)
+STOPGAP = (bytes.fromhex("6742000af841a2"), bytes.fromhex("68ce3880"), 128, 96)
+HEAD = head(*KNOWN)
+
+
+def picture(number: int, size: int = 0, before: bytes = b"") -> bytes:
+    """One picture, as the program sends it: a box that says what comes, and the picture itself. before: parts of it that come
+    before the picture."""
+    kind = b"\x41" if number > 1 else b"\x65"
+    return box(b"moof", box(b"mfhd", struct.pack("!II", 0, number))) + box(
+        b"mdat", before + part(kind + b"Bild %d" % number + bytes(size)))
 
 
 @dataclass
@@ -46,6 +79,7 @@ class Camera:
     size: int = 0                     # extra bytes in every picture
     every: float = 0.005              # seconds between two pictures
     ctype: str = 'video/mp4; codecs="avc1.4D401F"'
+    late_format: bool = False         # it does not say beforehand what its picture is like, only before the picture itself
     source: Callable[[], Iterator[bytes]] | None = None   # the pieces of a real MP4 instead
     viewers: int = field(default=0, init=False)   # who sees it right now
     seen: int = field(default=0, init=False)      # … and how many did so far
@@ -54,11 +88,11 @@ class Camera:
         if self.source:
             yield from self.source()
             return
-        yield HEAD
-        number = 0
+        yield head(*STOPGAP) if self.late_format else HEAD
+        number, before = 0, part(G100[0]) + part(G100[1]) if self.late_format else b""
         while self.pictures is None or number < self.pictures:
             number += 1
-            yield picture(number, self.size)
+            yield picture(number, self.size, before)
 
 
 class FakeGo2rtc:
@@ -205,7 +239,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def live(self, program: FakeGo2rtc, camera: Camera) -> None:
         self.send_response(200)
-        self.send_header("Content-Type", camera.ctype)
+        self.send_header("Content-Type", 'video/mp4; codecs="avc1.640029"' if camera.late_format else camera.ctype)
         self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
         self.close_connection = True

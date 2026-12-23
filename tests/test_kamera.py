@@ -27,7 +27,7 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from fake_go2rtc import HEAD, Camera, FakeGo2rtc, picture  # noqa: E402
+from fake_go2rtc import G100, HEAD, Camera, FakeGo2rtc, head, part, picture  # noqa: E402
 from heizapp import kamera, logs, server  # noqa: E402
 from heizapp.kamera import (EXAMPLE, LOGINS, NO_MORE, NO_PICTURE, NOT_FOUND, USUAL_PATHS, Address, Cameras,  # noqa: E402
                             Program, parse_address)
@@ -425,6 +425,20 @@ class SetupTest(Base):
         live = self.cameras.live(camera_id, None)
         self.assertTrue(next(iter(live)).startswith(HEAD))
         live.close()
+
+    def test_a_camera_that_says_its_format_late(self):
+        """The Aqara G100: Safari plays its picture only if the head of the MP4 fits it. After the head nothing is changed."""
+        self.program.cameras[f"{PLACE}/ch2"] = Camera(late_format=True, pictures=20)
+        camera_id, before = self.add("192.168.1.60", "123", "456"), part(G100[0]) + part(G100[1])
+        live = self.cameras.live(camera_id, None)
+        self.assertEqual(live.ctype, 'video/mp4; codecs="avc1.4D0033"')
+        wanted, got = head(*G100) + b"".join(picture(n, before=before) for n in range(1, 21)), b""
+        for piece in live:
+            got += piece
+            if len(got) >= len(wanted):
+                break
+        live.close()
+        self.assertEqual(got, wanted)
 
     def test_the_file_with_the_addresses(self):
         """Lost or broken: the cameras are still there, and the page says what to do."""

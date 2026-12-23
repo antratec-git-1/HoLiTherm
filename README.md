@@ -1211,7 +1211,9 @@ ihrer eigenen App und in Apple Home bleibt die Kamera, wie sie ist.
   **Ändern …** neben der Adresse unter *Geräte › Kameras*. Was man dort leer lässt, bleibt, wie es war.
 - **Aqara G100:** Sie bietet drei Bilder an (`ch1` mit 1080p, `ch2` mit 720p, `ch3` mit 360p). HoLiTherm nimmt immer das
   mittlere, auch wenn man eine der Adressen einträgt. Nutzer berichten nämlich, dass das große bei manchen G100 nach
-  einer Weile nicht mehr kommt und dass die Kamera drei Bilder zugleich nicht schafft (Stand Dezember 2026).
+  einer Weile nicht mehr kommt und dass die Kamera drei Bilder zugleich nicht schafft (Stand Dezember 2026). Wie groß
+  ihr Bild ist, sagt die G100 nicht vorab, sondern erst direkt vor dem ersten Bild. Bis 0.5.26 zeigte Safari es deshalb
+  gar nicht und Chrome verzerrt; ab 0.5.27 setzt HoLiTherm die Angabe an die richtige Stelle.
 - **Womit man es sieht:** mit einem aktuellen Browser, auf dem iPhone ab iOS 17.1. Die Kamera muss ihr Bild in H.264
   schicken; H.265 geht nicht. Der Pi rechnet das Bild nicht um, er reicht es nur weiter.
 - **Wie es abgesichert ist:** Adresse, Name und Passwort stehen nur auf dem Pi, in `kameras.json` neben `data.json`,
@@ -1228,7 +1230,9 @@ ihrer eigenen App und in Apple Home bleibt die Kamera, wie sie ist.
   mit nachgebauten Kameras: Einrichten, Hinzufügen nur mit der IP (auch an den Stellen der anderen Hersteller), das
   Livebild in Chromium und in WebKit (der Technik von Safari), zwei Zuschauer, ein falsches Passwort, eine Kamera ohne
   Strom, ein Neustart der App mitten im Bild, Anhalten und Entfernen. Auf einem echten Pi 4 war das Kamera-Programm in 6
-  Sekunden eingerichtet. **Noch nicht geprüft: eine echte Kamera – gleich welcher Marke – und ein echtes iPhone.**
+  Sekunden eingerichtet, und eine **echte Aqara G100** war beim ersten Versuch in der App; 20 Sekunden ihres Bildes
+  laufen in Chromium und in WebKit. **Noch nicht geprüft: Kameras anderer Marken, ein echtes iPhone und ein Bild über
+  mehrere Tage.**
 
 ## Strom der Steckdosen in Viertelstunden
 
@@ -1791,7 +1795,8 @@ Test-Linux gab. `tests/test_kamera.py` prüft, was die App aus einer Adresse mac
 nur die IP bekommt, die Probe beim Hinzufügen mit allen Gründen, aus denen kein Bild kommt, das Livebild und sein Ende,
 mehrere Zuschauer, dass über die Fernhilfe keines kommt und dass Name und Passwort nirgends auftauchen;
 `tests/test_kamera_setup.py` das Einrichten, Aktualisieren, Anhalten und Entfernen auf einem nachgebauten Pi ohne
-Download. Das Abspielen im Browser und eine echte Kamera prüfen die Tests nicht.
+Download; `tests/test_mp4.py`, dass die Angaben zum Bild an der richtigen Stelle stehen, wenn eine Kamera sie erst spät
+schickt. Das Abspielen im Browser und eine echte Kamera prüfen die Tests nicht.
 „Gleichmäßig“ (ab 0.5.7) prüft `tests/test_valve.py`: die Regeln mit erfundenen Temperaturen, dazu ein gerechneter Raum
 (Heizkörper, Wände, Nacht und Morgen), in dem die Öffnung gleichmäßig bleibt statt zwischen 5 und 60 % zu springen, auch
 mit einem zu starken Heizkörper und mit einem Thermostat, das die Wärme seines Heizkörpers mitmisst; in der App mit dem
