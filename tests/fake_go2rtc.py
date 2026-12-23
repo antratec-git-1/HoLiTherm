@@ -40,6 +40,7 @@ def picture(number: int, size: int = 0) -> bytes:
 class Camera:
     """What comes from a camera. Its words when nothing does are those of the program: „{place}“ is its address and port."""
     login: tuple[str, str] | None = ("123", "456")   # name and password it wants
+    login_first: bool = True          # it asks for them before it says that it has no such path
     error: str | None = None          # instead of a picture, e.g. "wrong response on DESCRIBE"
     pictures: int | None = None       # after so many it falls silent (0: only the head of the MP4 comes)
     size: int = 0                     # extra bytes in every picture
@@ -116,13 +117,15 @@ class FakeGo2rtc:
         place = f"{parts.hostname}:{parts.port or 554}"
         if parts.hostname in self.gone:
             return None, f"dial tcp {place}: connect: no route to host"
-        camera = self.cameras.get(place + parts.path)
-        if camera is None:
-            known = any(key.startswith(place + "/") for key in self.cameras)
-            return None, "wrong response on DESCRIBE" if known else f"dial tcp {place}: connect: connection refused"
-        login = (unquote(parts.username or ""), unquote(parts.password or ""))
-        if camera.login and login != camera.login:
+        here = {key.removeprefix(place): camera for key, camera in self.cameras.items() if key.startswith(place + "/")}
+        if not here:
+            return None, f"dial tcp {place}: connect: connection refused"
+        camera = here.get(parts.path + ("?" + parts.query if parts.query else ""))
+        asks, login = camera or next(iter(here.values())), (unquote(parts.username or ""), unquote(parts.password or ""))
+        if asks.login and login != asks.login and (camera or asks.login_first):
             return None, "wrong user/pass" if any(login) else "user/pass not provided"
+        if camera is None:
+            return None, "wrong response on DESCRIBE"
         return (None, camera.error.format(place=place)) if camera.error else (camera, "")
 
     def watch(self, camera: Camera, by: int) -> None:

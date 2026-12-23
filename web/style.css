@@ -224,12 +224,9 @@ input[type="number"] { width: 72px; }
 .device-form { display: grid; gap: 10px; margin-top: 10px; max-width: 520px; }
 .device-form h3 { margin: 0; font-size: 15px; }
 .device-form label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
-.device-form label input { font-size: 15px; color: var(--text); }
+.device-form label input { min-width: 0; font-size: 15px; color: var(--text); }
 .device-form label.check { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 14px; }
 .device-form .row { margin-top: 0; }
-.cam-login summary { display: flex; align-items: center; min-height: 36px; color: var(--primary); font-size: 14px;
-                     cursor: pointer; }
-.cam-login label + label { margin-top: 10px; }
 .scan { margin-top: 12px; padding: 10px 12px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
 .scan-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .scan-head .muted { flex: 1; font-size: 13px; }

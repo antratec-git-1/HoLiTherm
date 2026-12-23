@@ -1,5 +1,5 @@
-"""Tests for the cameras (0.5.25): the address as the camera's app shows it, taking a camera in, its live picture on the way
-to the browser, who may see it, and that name and password of a camera never leave kameras.json.
+"""Tests for the cameras (0.5.25): the address as the camera's app shows it – or only its IP (0.5.26) –, taking a camera in, its
+live picture on the way to the browser, who may see it, and that name and password of a camera never leave kameras.json.
 
 The camera program is played by tests/fake_go2rtc.py: no real camera, no video, no network. Setting the program up on the
 Pi: tests/test_kamera_setup.py.
@@ -22,13 +22,15 @@ from datetime import datetime
 from itertools import islice
 from pathlib import Path
 from unittest import mock
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fake_go2rtc import HEAD, Camera, FakeGo2rtc, picture  # noqa: E402
 from heizapp import kamera, logs, server  # noqa: E402
-from heizapp.kamera import EXAMPLE, LOGINS, NO_MORE, NO_PICTURE, Address, Cameras, Program, parse_address  # noqa: E402
+from heizapp.kamera import (EXAMPLE, LOGINS, NO_MORE, NO_PICTURE, NOT_FOUND, USUAL_PATHS, Address, Cameras,  # noqa: E402
+                            Program, parse_address)
 from heizapp.remote import Remote  # noqa: E402
 from heizapp.server import make_server  # noqa: E402
 from heizapp.service import ActionError, Service  # noqa: E402
@@ -51,19 +53,47 @@ def until(check, seconds=5.0):
     raise AssertionError("timed out")
 
 
+REFUSED = ("Die Kamera nimmt Benutzername und Passwort nicht an. Beides steht in ihrer App, meist dort, wo man RTSP "
+           "einschaltet.")
+MISSING = "Die Kamera verlangt Benutzername und Passwort. Beides steht in ihrer App, meist dort, wo man RTSP einschaltet."
+CLOSED = "Das Gerät mit dieser Adresse gibt kein Kamerabild heraus. Ist „RTSP“ in der App der Kamera eingeschaltet?"
+SILENT = "Unter dieser Adresse antwortet nichts. Ist die Kamera eingesteckt und im WLAN – und hat sie noch diese Adresse?"
+H265 = ("Die Kamera schickt ihr Bild in H.265 – HoLiTherm braucht H.264. Oft lässt sich das in der App der Kamera umstellen, "
+        "oder ihr zweites, kleineres Bild ist in H.264.")
+
+
 class AddressTest(unittest.TestCase):
+    def places(self, *entered, **known):
+        return [(where.port, where.path) for where in parse_address(*entered, **known)]
+
+    def test_only_the_ip(self):
+        """What the Aqara G100 has comes first, then what other makers use."""
+        usual = [(554, path) for path in USUAL_PATHS]
+        self.assertEqual(set(USUAL_PATHS), {
+            "stream2", "Preview_01_sub", "h264Preview_01_sub", "Streaming/Channels/102", "cam/realmonitor?channel=1&subtype=1",
+            "12", "livestream/12", "live0", ""})
+        self.assertEqual(self.places(" 192.168.1.60 "), [(8554, "ch2"), *usual])
+        self.assertEqual(self.places("rtsp://192.168.1.60/"), [(8554, "ch2"), *usual])
+        self.assertEqual(self.places("192.168.1.60:8554"), [(8554, "ch2")])
+        self.assertEqual(self.places("192.168.1.60:554"), usual)
+        self.assertEqual(self.places("192.168.1.60:8080"), [(8080, path) for path in USUAL_PATHS])
+        for where in parse_address("192.168.1.60", "eva", SECRET):
+            self.assertEqual((where.host, where.user, where.password), ("192.168.1.60", "eva", SECRET))
+
     def test_from_the_aqara_app(self):
-        """Whichever of its three pictures is entered: the middle one."""
+        """Whichever of its three pictures is entered: the middle one, and nowhere else."""
         for path in ("/ch1", "/ch2", "/ch3", "/CH1", "/ch1/", "/", ""):
             self.assertEqual(parse_address(f"  rtsp://123:456@{PLACE}{path}\n"),
-                             Address("192.168.1.60", 8554, "ch2", "123", "456"), path)
-        self.assertEqual(parse_address(f"RTSP://{PLACE}/ch4").path, "ch4")
-        self.assertEqual(parse_address("rtsp://192.168.1.60/ch1").path, "ch1")   # at another port it is another maker
+                             [Address("192.168.1.60", 8554, "ch2", "123", "456")], path)
+        self.assertEqual(self.places(f"RTSP://{PLACE}/ch4"), [(8554, "ch4")])
+        self.assertEqual(self.places("rtsp://192.168.1.60:554/ch1"), [(554, "ch1")])   # at another port it is another maker
+        self.assertEqual(self.places("rtsp://192.168.1.60/ch1"), [(554, "ch1"), (8554, "ch2")])   # it names no port
 
     def test_other_makers(self):
-        self.assertEqual(parse_address("192.168.1.61/live/main?channel=1&subtype=1"),
-                         Address("192.168.1.61", 554, "live/main?channel=1&subtype=1"))
-        self.assertEqual(parse_address("rtsp://Kamera-Garten.fritz.box:8080/x"), Address("kamera-garten.fritz.box", 8080, "x"))
+        self.assertEqual(self.places("192.168.1.61/live/main?channel=1&subtype=1"),
+                         [(554, "live/main?channel=1&subtype=1"), (8554, "live/main?channel=1&subtype=1")])
+        self.assertEqual(parse_address("rtsp://Kamera-Garten.fritz.box:8080/x"),
+                         [Address("kamera-garten.fritz.box", 8080, "x")])
 
     def test_name_and_password(self):
         """In the address – some apps write special characters as they are, others as %40 – or in fields of their own."""
@@ -74,31 +104,46 @@ class AddressTest(unittest.TestCase):
                 ("rtsp://alt:falsch@192.168.1.61/x", "eva", "neu", ("eva", "neu")),
                 ("rtsp://eva@192.168.1.61/x", None, "nur hier", ("eva", "nur hier")),
                 ("rtsp://192.168.1.61/x", None, None, ("", ""))):
-            where = parse_address(text, user, password)
-            self.assertEqual((where.host, where.path, where.user, where.password), ("192.168.1.61", "x", *login), text)
+            for where in parse_address(text, user, password):
+                self.assertEqual((where.host, where.path, where.user, where.password), ("192.168.1.61", "x", *login), text)
         self.assertEqual(Address("x", 8554, "ch2", "eva", "a@b:c/ü").source("192.168.1.61"),
                          "rtsp://eva:a%40b%3Ac%2F%C3%BC@192.168.1.61:8554/ch2#media=video#backchannel=0")
         self.assertEqual(Address("x", 554, "y").source("192.168.1.61"),
                          "rtsp://192.168.1.61:554/y#media=video#backchannel=0")
 
+    def test_a_camera_the_app_knows(self):
+        """„Ändern …“: what is not entered stays as it was."""
+        known = Address("192.168.1.61", 554, "live/main", "eva", SECRET)
+        moved = parse_address("192.168.1.77", "", None, known)
+        self.assertEqual(moved[0], Address("192.168.1.77", 554, "live/main", "eva", SECRET))
+        self.assertEqual([(where.port, where.path) for where in moved[1:]], self.places("192.168.1.77"))
+        self.assertEqual({(where.user, where.password) for where in moved}, {("eva", SECRET)})
+        self.assertEqual(parse_address("192.168.1.61", None, "neu", known)[0],
+                         Address("192.168.1.61", 554, "live/main", "eva", "neu"))
+        self.assertEqual(parse_address("rtsp://neu:x@192.168.1.61:554/y", None, None, known),
+                         [Address("192.168.1.61", 554, "y", "neu", "x")])
+        aqara = Address("192.168.1.60", 8554, "ch2", "123", "456")
+        self.assertEqual(self.places("192.168.1.77", known=aqara), self.places("192.168.1.77"))   # nothing twice
+
     def test_never_shown(self):
         where = parse_address(f"rtsp://eva:{SECRET}@{OTHER}/x")
-        for text in (repr(where), str(where), f"{where}", "%s" % where):
+        for text in (repr(where), str(where), f"{where[0]}", "%s" % where[0]):
             self.assertNotIn(SECRET, text)
             self.assertNotIn("eva", text)
 
     def test_what_is_none(self):
-        wrong = f"Diese Adresse kann HoLiTherm nicht lesen. So sieht sie aus: {EXAMPLE}"
+        wrong = f"Diese Adresse kann HoLiTherm nicht lesen. Es reicht die IP der Kamera, zum Beispiel {EXAMPLE}"
+        none = "Bitte die IP-Adresse der Kamera eingeben."
         for text, words in (
-                ("", "Bitte die Adresse der Kamera eingeben."), (None, "Bitte die Adresse der Kamera eingeben."),
-                ("  \n", "Bitte die Adresse der Kamera eingeben."),
-                ("http://192.168.1.60/ch1", f"Die Adresse muss mit rtsp:// beginnen, zum Beispiel {EXAMPLE}"),
-                ("rtsps://192.168.1.60/ch1", f"Die Adresse muss mit rtsp:// beginnen, zum Beispiel {EXAMPLE}"),
-                ("rtsp://", wrong), ("rtsp:///ch1", wrong), ("rtsp://192.168.1.60:0/x", wrong),
+                ("", none), (None, none), ("  \n", none),
+                ("192.168.1", wrong), ("192.168.1.600", wrong), ("192.168.1.60.5", wrong), ("192,168,1,60", wrong),
+                ("http://192.168.1.60/ch1", wrong), ("rtsps://192.168.1.60/ch1", wrong), ("rtsp://", wrong),
+                ("rtsp:///ch1", wrong), ("rtsp://192.168.1.60:0/x", wrong),
                 ("rtsp://192.168.1.60:70000/x", wrong), ("rtsp://192.168.1.60:x/ch1", wrong), ("rtsp://eine Kamera/x", wrong),
                 ("rtsp://192.168.1.60/x y", wrong), ("rtsp://192.168.1.60/x#audio", wrong), ("rtsp://[fe80::1]/x", wrong),
                 ("rtsp://192.168.1.60/x\nHost: y", wrong), ("rtsp://192.168.1.60/" + "x" * 500, wrong),
-                ("rtsp://a:b%0Ac@192.168.1.60/x", "Name oder Passwort der Kamera enthält Zeichen, die es dort nicht gibt.")):
+                ("rtsp://a:b%0Ac@192.168.1.60/x",
+                 "Benutzername oder Passwort der Kamera enthält Zeichen, die es dort nicht gibt.")):
             with self.assertRaises(ActionError) as caught:
                 parse_address(text)
             self.assertEqual((str(caught.exception), caught.exception.status), (words, 400), text)
@@ -180,16 +225,11 @@ class SetupTest(Base):
         """What the program says becomes a sentence that helps – and the camera is not taken in."""
         place = "192.168.1.60:8554/ch2"
         for camera, words in (
-                (Camera(login=("123", "999")), "Die Kamera nimmt Name und Passwort nicht an. Beides steht in der App der Kamera, "
-                                               "meist bei der RTSP-Adresse."),
-                (Camera(error="codecs not matched: video:H265 => video:H264"),
-                 "Die Kamera schickt ihr Bild in H.265 – HoLiTherm braucht H.264. Oft lässt sich das in der App der Kamera "
-                 "umstellen, oder ihr zweites, kleineres Bild ist in H.264."),
+                (Camera(login=("123", "999")), REFUSED),
+                (Camera(error="codecs not matched: video:H265 => video:H264"), H265),
                 (Camera(error="codecs not matched: video:JPEG => video:H264"),
                  "Unter dieser Adresse kommt kein Bild, das HoLiTherm zeigen kann (H.264)."),
-                (Camera(error="dial tcp {place}: i/o timeout"),
-                 "Unter dieser Adresse antwortet nichts. Ist die Kamera eingesteckt und im WLAN – "
-                 "und hat sie noch diese Adresse?"),
+                (Camera(error="dial tcp {place}: i/o timeout"), SILENT),
                 (Camera(error="streams: reconnecting"),
                  "Die Verbindung zur Kamera ist gerade abgerissen. Bitte in einer Minute noch einmal."),
                 (Camera(pictures=0), NO_PICTURE), (Camera(error="something new"), NO_PICTURE)):
@@ -200,15 +240,70 @@ class SetupTest(Base):
             until(lambda: self.program.viewers == 0)
         self.assertIn("unbekannte Meldung „streams: something new“", "\n".join(said.output))   # for the protocol
         with self.assertLogs("heizapp", "WARNING"):
-            self.refused("Die Kamera nimmt Name und Passwort nicht an. Beides steht in der App der Kamera, meist bei der "
-                         "RTSP-Adresse.", 502, self.cameras.add, {"address": SECOND})
+            self.refused(MISSING, 502, self.cameras.add, {"address": SECOND})
             self.refused("Die Kamera kennt den hinteren Teil der Adresse nicht. Bitte noch einmal mit der App der Kamera "
                          "vergleichen.", 502, self.cameras.add, {"address": f"rtsp://eva:{SECRET}@{OTHER}/live"})
-            self.refused("Das Gerät mit dieser Adresse gibt kein Kamerabild heraus. Ist „RTSP“ in der App der Kamera "
-                         "eingeschaltet?", 502, self.cameras.add, {"address": "rtsp://1:2@192.168.1.62:8554/ch1"})
+            self.refused(CLOSED, 502, self.cameras.add, {"address": "rtsp://1:2@192.168.1.62:8554/ch1"})
             self.program.gone.add("192.168.1.62")
-            self.refused("Unter dieser Adresse antwortet nichts. Ist die Kamera eingesteckt und im WLAN – und hat sie noch diese "
-                         "Adresse?", 502, self.cameras.add, {"address": "rtsp://1:2@192.168.1.62:8554/ch1"})
+            self.refused(SILENT, 502, self.cameras.add, {"address": "rtsp://1:2@192.168.1.62:8554/ch1"})
+        self.assertEqual((self.shown(), self.program.streams, (self.tmp / LOGINS).exists()), ([], {}, False))
+
+    def tried(self):
+        """Where the app has looked since the last time it was asked: port and path."""
+        places = [urlsplit(source.partition("#")[0]) for _name, source in self.program.told]
+        self.program.told.clear()
+        return [f"{place.port}{place.path}" + (f"?{place.query}" if place.query else "") for place in places]
+
+    def test_only_the_ip(self):
+        """The camera's IP and its login are enough: the app looks for the picture itself."""
+        camera_id = self.add("192.168.1.60", "123", "456")
+        self.assertEqual(self.tried(), ["8554/ch2"])
+        self.assertEqual(self.kept()[camera_id],
+                         {"host": "192.168.1.60", "port": 8554, "path": "ch2", "user": "123", "password": "456"})
+        self.refused("Diese Kamera ist schon in der App: Kamera.", 409, self.cameras.add, {"address": "192.168.1.60"})
+        self.cameras.remove(camera_id)
+        self.program.cameras = {}
+        for number, path in enumerate(USUAL_PATHS, 1):   # another maker's, at the usual port
+            self.program.cameras = {f"{OTHER}/{path}": Camera(login=("eva", SECRET), login_first=number % 2 == 0)}
+            with self.assertLogs("heizapp", "DEBUG") as said:
+                camera_id = self.add("192.168.1.61", "eva", SECRET)
+            self.assertEqual(self.tried(), ["8554/ch2", *(f"554/{usual}" for usual in USUAL_PATHS[:number])])
+            self.assertEqual((self.kept()[camera_id]["port"], self.kept()[camera_id]["path"]), (554, path))
+            self.assertTrue(said.output[-1].endswith(":Kamera 192.168.1.61 ist jetzt in der App (Anschluss 554)"), said.output)
+            self.assertEqual(self.program.streams, {})   # what was only tried is forgotten
+            self.refused("Diese Kamera ist schon in der App: Kamera.", 409, self.cameras.add, {"address": "192.168.1.61"})
+            self.cameras.live(camera_id, None).close()
+            self.cameras.remove(camera_id)
+            self.program.told.clear()
+
+    def test_only_the_ip_and_no_picture(self):
+        """The sentence that helps most: of the place that came nearest to a picture."""
+        ip, usual = {"address": "192.168.1.61", "user": "eva", "password": SECRET}, [f"554/{path}" for path in USUAL_PATHS]
+        with self.assertLogs("heizapp", "WARNING") as said:
+            self.refused(NOT_FOUND, 502, self.cameras.add, ip)                    # it has its picture at /live/main
+            self.assertEqual(self.tried(), ["8554/ch2", *usual])
+            self.refused(REFUSED, 502, self.cameras.add, {**ip, "password": "x"})   # one try only: some cameras lock up
+            self.assertEqual(self.tried(), ["8554/ch2", usual[0]])
+            self.refused(MISSING, 502, self.cameras.add, {"address": "192.168.1.61"})
+            self.assertEqual(self.tried(), ["8554/ch2", usual[0]])
+            self.refused(MISSING, 502, self.cameras.add, {"address": "192.168.1.60"})
+            self.assertEqual(self.tried(), ["8554/ch2"])
+            self.refused(CLOSED, 502, self.cameras.add, {"address": "192.168.1.62"})
+            self.assertEqual(self.tried(), ["8554/ch2", usual[0]])   # a port that is closed is so for every path
+            self.program.gone.add("192.168.1.62")
+            self.refused(SILENT, 502, self.cameras.add, {"address": "192.168.1.62"})
+            self.assertEqual(self.tried(), ["8554/ch2", usual[0]])   # … and each of them takes three to five seconds
+            self.program.cameras = {f"{PLACE}/ch2": Camera(error="dial tcp {place}: i/o timeout")}
+            self.refused(CLOSED, 502, self.cameras.add, {"address": "192.168.1.60", "user": "123", "password": "456"})
+            self.program.cameras = {f"{PLACE}/live": Camera(None)}
+            self.refused(NOT_FOUND, 502, self.cameras.add, {"address": "192.168.1.60"})   # … although nothing is at 554
+            self.program.cameras = {f"{OTHER}/stream2": Camera(None, error="codecs not matched: video:H265 => video:H264"),
+                                    f"{OTHER}/live0": Camera(None)}
+            self.program.told.clear()
+            self.refused(H265, 502, self.cameras.add, ip)
+            self.assertEqual(self.tried(), ["8554/ch2", "554/stream2"])
+        self.assertIn(f"Kamera 192.168.1.61: kein Bild nach {1 + len(usual)} Versuch(en)", said.output[0])
+        self.assertNotIn(SECRET, "\n".join(said.output))
         self.assertEqual((self.shown(), self.program.streams, (self.tmp / LOGINS).exists()), ([], {}, False))
 
     def test_only_at_home(self):
@@ -274,12 +369,10 @@ class SetupTest(Base):
         self.cameras.change(camera_id, {"name": "Eingang", "room": self.diele})
         self.first.login = ("123", "789")
         with self.assertLogs("heizapp", "WARNING"):
-            self.refused("Die Kamera nimmt Name und Passwort nicht an. Beides steht in der App der Kamera, meist bei der "
-                         "RTSP-Adresse.", 502, self.cameras.live, camera_id, None)
-            self.refused("Die Kamera nimmt Name und Passwort nicht an. Beides steht in der App der Kamera, meist bei der "
-                         "RTSP-Adresse.", 502, self.cameras.move, camera_id, {"address": f"rtsp://123:777@{PLACE}/ch1"})
+            self.refused(REFUSED, 502, self.cameras.live, camera_id, None)
+            self.refused(REFUSED, 502, self.cameras.move, camera_id, {"address": f"rtsp://123:777@{PLACE}/ch1"})
         self.assertEqual(self.kept()[camera_id]["password"], "456")
-        self.assertIn("nimmt Name und Passwort nicht an", self.shown()[0]["problem"]["text"])
+        self.assertEqual(self.shown()[0]["problem"]["text"], REFUSED)
         self.assertLess(abs(datetime.now().astimezone() - datetime.fromisoformat(self.shown()[0]["problem"]["at"])).seconds, 5)
         self.assertEqual(self.cameras.move(camera_id, {"address": f"rtsp://{PLACE}/ch1", "user": "123", "password": "789"}),
                          {"message": "Gespeichert – das Bild kommt an."})
@@ -289,7 +382,16 @@ class SetupTest(Base):
         self.program.cameras["192.168.1.77:8554/ch2"] = Camera()
         self.cameras.move(camera_id, {"address": "rtsp://123:456@192.168.1.77:8554/ch1"})
         self.assertEqual((self.shown()[0]["host"], self.kept()[camera_id]["host"]), ("192.168.1.77", "192.168.1.77"))
-        self.add(SECOND, "eva", SECRET)
+        self.program.cameras["192.168.1.78:8554/ch2"] = Camera()
+        self.cameras.move(camera_id, {"address": "192.168.1.78", "user": "", "password": ""})   # only the IP is new
+        self.assertEqual(self.kept()[camera_id],
+                         {"host": "192.168.1.78", "port": 8554, "path": "ch2", "user": "123", "password": "456"})
+        other = self.add(SECOND, "eva", SECRET)
+        self.program.cameras["192.168.1.79:554/live/main"] = Camera(login=("eva", "neu"))   # … and where the picture is stays
+        self.cameras.move(other, {"address": "192.168.1.79", "password": "neu"})
+        self.assertEqual(self.kept()[other],
+                         {"host": "192.168.1.79", "port": 554, "path": "live/main", "user": "eva", "password": "neu"})
+        self.cameras.move(other, {"address": SECOND, "password": SECRET})
         self.refused("Diese Kamera ist schon in der App: Kamera.", 409, self.cameras.move, camera_id, {"address": SECOND})
         self.refused("Diese Kamera kennt die App nicht (mehr).", 404, self.cameras.move, "cam-gibtsnicht", {"address": FIRST})
 
@@ -520,7 +622,7 @@ class ServerTest(Base):
             self.second.error = "wrong user/pass"
             link, answer = self.watch(camera_id)
             self.assertEqual(answer.status, 502)
-            self.assertIn("nimmt Name und Passwort nicht an", json.loads(answer.read())["error"])
+            self.assertEqual(json.loads(answer.read())["error"], REFUSED)
             self.second.error = None
             self.call("PUT", f"/api/cameras/{camera_id}/address", {"address": SECOND, "user": "eva", "password": SECRET})
             self.call("DELETE", f"/api/cameras/{camera_id}")

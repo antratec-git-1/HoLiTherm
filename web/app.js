@@ -3552,12 +3552,12 @@ async function removePlug(id) {   // „Entfernen …“: a WLAN plug the app fo
 }
 
 // ------------------------------------------------------------------ Geräte › Kameras
-function cameraFieldsHTML(f, field) {   // the address as the camera's own app shows it, its login in it or in the fields below
+function cameraFieldsHTML(f, field, kept = "") {   // its IP is enough, HoLiTherm finds the rest – kept: what an empty field means
   const input = (name, more) => `<input ${field}="${name}" value="${esc(f[name] || "")}" maxlength="500" autocomplete="off"
     autocapitalize="none" autocorrect="off" spellcheck="false" ${more}>`;
-  return `<label>Adresse${input("address", 'inputmode="url" placeholder="rtsp://192.168.178.50:8554/ch2"')}</label>
-    <details class="cam-login" data-keep="cam-login"><summary>Name und Passwort stehen nicht in der Adresse?</summary>
-      <label>Name${input("user", "")}</label><label>Passwort${input("password", 'type="password"')}</label></details>`;
+  return `<label>IP-Adresse der Kamera${input("address", 'inputmode="url" placeholder="192.168.178.50"')}</label>
+    <label>Benutzername${input("user", `placeholder="${kept}"`)}</label>
+    <label>Passwort${input("password", `type="password" placeholder="${kept}"`)}</label>`;
 }
 
 function cameraTileHTML(c) {
@@ -3571,15 +3571,15 @@ function cameraTileHTML(c) {
       <dt>Raum</dt><dd><select data-action="camera-room" aria-label="Raum von ${esc(c.name)}">${plugRoomOptions(c.room)}</select>${
         c.room ? "" : ' <span class="muted">– ohne Raum nicht auf der Startseite</span>'}</dd>
       <dt>Livebild</dt><dd><button class="small" data-action="cam-open" data-camera="${esc(c.id)}">Bild ansehen</button></dd>
-      <dt>Adresse</dt><dd>${f ? cameraMoveHTML(f) : `<span data-nolink>${esc(c.host || "–")}</span>
+      <dt>Adresse</dt><dd${f ? ' class="lamp-wide"' : ""}>${f ? cameraMoveHTML(f) : `<span data-nolink>${esc(c.host || "–")}</span>
         <button class="small" data-action="cam-move">Ändern …</button>`}</dd>
       ${lost ? `<dt>Zuletzt</dt><dd><span class="error-text">Kein Bild ${esc(agoText(lost.at))}: ${esc(lost.text)}</span></dd>` : ""}
     </dl></div>`;
 }
 
 function cameraMoveHTML(f) {   // „Ändern …“ at the address: the camera got a new one, or a new password
-  return `<div class="device-form">${cameraFieldsHTML(f, "data-camfield")}
-      <p class="hint">Bitte die ganze Adresse neu einfügen, mit Name und Passwort. Die gespeicherte zeigt HoLiTherm nicht an.</p>
+  return `<div class="device-form">${cameraFieldsHTML(f, "data-camfield", "wie bisher")}
+      <p class="hint">Hat nur die IP gewechselt, reicht die neue. Benutzername und Passwort bleiben dann, wie sie sind.</p>
       ${f.problem ? `<p class="error-text">${esc(f.problem)}</p>` : ""}
       <div class="row"><button class="small primary" data-action="cam-move-save" ${f.sending ? "disabled" : ""}>${
         f.sending ? "hole ein Bild …" : "Prüfen und speichern"}</button>
@@ -4913,8 +4913,8 @@ const MATTER_STEPS = ["Das Gerät einstecken oder einschalten. Ein neues wartet 
 const CAMERA_STEPS = ["Die Kamera mit der App des Herstellers ins Heim-WLAN bringen, falls sie dort noch nicht ist.",
   "In derselben App bei der Kamera <b>RTSP</b> einschalten. Bei der <b>Aqara G100</b> heißt der Punkt „RTSP“ oder „RTSP LAN " +
   "Preview“. Fehlt er, dort zuerst die Firmware der Kamera aktualisieren.",
-  "Die App zeigt dann eine Adresse, die mit <b>rtsp://</b> beginnt. Diese Adresse kopieren und hier einfügen. Zeigt sie " +
-  "mehrere, geht jede davon."];
+  "Die App zeigt dann die <b>IP-Adresse</b> der Kamera (zum Beispiel <span data-nolink>192.168.178.50</span>), dazu " +
+  "<b>Benutzername</b> und <b>Passwort</b>. Mehr brauchst du hier nicht – den Rest findet HoLiTherm selbst."];
 const SHELLY_STEPS = ["Die Steckdose in die Wanddose stecken, an der die Heizung hängt, und den Stecker der Heizung in die Steckdose.",
   "Eine neue Steckdose öffnet ein eigenes WLAN, dessen Name mit „Shelly“ beginnt. Sonst in der ersten Minute nach dem " +
   "Einstecken die Taste 5 Sekunden halten, bis sie blau blinkt.",
@@ -5098,9 +5098,9 @@ function cameraGuideHTML() {   // step 2 of a camera: the guide with the fields 
   return `${addHowHTML(CAMERA_STEPS)}
     <div class="scan"><div class="device-form">${cameraFieldsHTML(f, "data-afield")}</div>
       ${f.problem ? `<p class="error-text">${esc(f.problem)}</p>` : ""}
-      ${f.sending ? '<p class="searching">Hole ein Bild von der Kamera … <span class="muted">Das kann bis zu einer halben Minute dauern.</span></p>'
+      ${f.sending ? '<p class="searching">Suche das Bild der Kamera … <span class="muted">Das kann bis zu einer halben Minute dauern.</span></p>'
         : `<div class="row"><button class="primary" data-action="cam-add">${f.problem ? "Noch einmal versuchen" : "Kamera prüfen"}</button></div>`}
-      <p class="hint">Adresse, Name und Passwort bleiben auf dem Pi. Damit die Adresse gleich bleibt, am besten in der FRITZ!Box
+      <p class="hint">Alle drei Angaben bleiben auf dem Pi. Damit die IP gleich bleibt, am besten in der FRITZ!Box
         einstellen, dass die Kamera immer die gleiche IPv4-Adresse bekommt. In anderen Routern geht das ähnlich.</p></div>`;
 }
 
@@ -7504,7 +7504,11 @@ document.addEventListener("click", e => {
     case "add-blink": return addBlink();
     case "cam-add": return addCamera();
     case "cam-rename": return renameCamera(t.closest("[data-camera]").dataset.camera);
-    case "cam-move": camForm = { id: t.closest("[data-camera]").dataset.camera }; return render();
+    case "cam-move": {
+      const c = state.cameras.find(x => x.id === t.closest("[data-camera]").dataset.camera);
+      if (c) camForm = { id: c.id, address: c.host };
+      return render();
+    }
     case "cam-move-save": return moveCamera();
     case "cam-move-cancel": camForm = null; return render();
     case "cam-remove": return removeCamera(t.closest("[data-camera]").dataset.camera);

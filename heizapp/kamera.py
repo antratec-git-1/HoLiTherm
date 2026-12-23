@@ -1,11 +1,13 @@
 """Kameras: das Livebild einer Kamera im Heimnetz („+ Gerät hinzufügen“ › Kamera, ab 0.5.25).
 
-Die Kamera muss ihr Bild im Heimnetz herausgeben („RTSP“) – bei der Aqara G100 schaltet man das in der Aqara-App ein und
-findet dort auch Adresse, Name und Passwort. Geholt wird das Bild vom Kamera-Programm (go2rtc), das install.py auf Wunsch
-einrichtet: ein eigener Dienst, der nur Geräte im Heimnetz erreicht und nur mit dieser App spricht, über einen Socket –
-eine Datei auf dem Pi. Die App nennt ihm die Adresse einer Kamera erst, wenn jemand ihr Bild ansehen will, und reicht das
-Bild an den Browser weiter. Gespeichert wird nichts, Ton wird gar nicht erst geholt; sieht niemand zu, ist auch niemand
-mit der Kamera verbunden. Nach fünf Minuten ist Schluss – wer weitersehen will, tippt noch einmal.
+Die Kamera muss ihr Bild im Heimnetz herausgeben („RTSP“) – bei der Aqara G100 schaltet man das in der Aqara-App ein
+und findet dort auch IP, Name und Passwort. Mehr braucht es nicht: Wo hinter der IP das Bild ist, probiert die App ab
+0.5.26 selbst aus (USUAL_PATHS); wer will, gibt die ganze Adresse ein (rtsp://…). Geholt wird das Bild vom
+Kamera-Programm (go2rtc), das install.py auf Wunsch einrichtet: ein eigener Dienst, der nur Geräte im Heimnetz erreicht
+und nur mit dieser App spricht, über einen Socket – eine Datei auf dem Pi. Die App nennt ihm die Adresse einer Kamera
+erst, wenn jemand ihr Bild ansehen will, und reicht das Bild an den Browser weiter. Gespeichert wird nichts, Ton wird
+gar nicht erst geholt; sieht niemand zu, ist auch niemand mit der Kamera verbunden. Nach fünf Minuten ist Schluss – wer
+weitersehen will, tippt noch einmal.
 
 Wer ein Bild sehen darf, entscheidet allein Cameras.refusal(): jeder, der HoLiTherm im Heimnetz öffnen kann – über die
 Fernhilfe niemand.
@@ -42,9 +44,18 @@ log = logging.getLogger(__name__)
 SOCKET = "api.sock"          # the camera program's, in its folder
 AGENT = "HoLiTherm"          # what the app calls itself there: a browser's name would change the answers
 HOME_NETS = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
-RTSP_PORT = 554              # if the address names none
+RTSP_PORT = 554              # the usual one
 AQARA_PORT, AQARA_PATH = 8554, "ch2"   # the picture HoLiTherm takes of an Aqara camera, whichever one is entered
 AQARA_CHANNEL = re.compile(r"ch[123]/?", re.I)
+# Where cameras of other makers have their picture, tried one after the other if only the IP is entered: the smaller one –
+# enough for a phone, and more often in H.264 than the big one. As their makers say, if nothing else is noted
+USUAL_PATHS = ("stream2",                                 # TP-Link Tapo
+               "Preview_01_sub", "h264Preview_01_sub",    # Reolink
+               "Streaming/Channels/102",                  # Hikvision
+               "cam/realmonitor?channel=1&subtype=1",     # Dahua and its other brands – from lists of other programs
+               "12", "livestream/12",                     # INSTAR
+               "live0",                                   # eufy – from its users
+               "")                                        # whatever a camera gives out if it is not told
 ANSWER = 5.0                 # seconds the camera program has for a plain question
 FIRST_PICTURE = 20.0         # seconds until the first picture has to be there: connecting takes up to 5, a whole picture
                              # comes only every few seconds
@@ -52,25 +63,32 @@ SILENCE = 10.0               # seconds without any picture: the camera is gone
 LIVE_TIME = 5 * 60 + 15.0    # seconds a live picture lasts – the page ends it after five minutes
 MAX_VIEWERS = 6              # live pictures at the same time, all cameras together
 LOGINS = "kameras.json"
-EXAMPLE = "rtsp://192.168.178.50:8554/ch2"
+EXAMPLE = "192.168.178.50"
 ADDRESS = re.compile(r"(?:([^/]*)@)?([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)(?::(\d{1,5}))?(?:/(.*))?")
 CTYPE = re.compile(r'video/mp4; codecs="avc1\.[0-9A-Fa-f]{6}"')
+# How near a try came to the picture: nothing answers at all, nothing at this port, the camera has none at this path – then it
+# may be at the next place (Cameras._search) – or it is the right place, and something else is wrong
+NOTHING, NO_PORT, NO_PATH, THERE = range(4)
 # why no picture comes, in the camera program's words (go2rtc 1.11 – its version is fixed in install.py) and in ours
 REASONS = (
-    (r"wrong user/pass|user/pass not provided",
-     "Die Kamera nimmt Name und Passwort nicht an. Beides steht in der App der Kamera, meist bei der RTSP-Adresse."),
-    (r"connection refused",
+    (r"user/pass not provided", THERE,
+     "Die Kamera verlangt Benutzername und Passwort. Beides steht in ihrer App, meist dort, wo man RTSP einschaltet."),
+    (r"wrong user/pass", THERE,
+     "Die Kamera nimmt Benutzername und Passwort nicht an. Beides steht in ihrer App, meist dort, wo man RTSP einschaltet."),
+    (r"connection refused", NO_PORT,
      "Das Gerät mit dieser Adresse gibt kein Kamerabild heraus. Ist „RTSP“ in der App der Kamera eingeschaltet?"),
-    (r"no route to host|i/o timeout|deadline exceeded|unreachable|host is down",
+    (r"no route to host|i/o timeout|deadline exceeded|unreachable|host is down", NOTHING,
      "Unter dieser Adresse antwortet nichts. Ist die Kamera eingesteckt und im WLAN – und hat sie noch diese Adresse?"),
-    (r"wrong response on DESCRIBE",
+    (r"wrong response on DESCRIBE", NO_PATH,
      "Die Kamera kennt den hinteren Teil der Adresse nicht. Bitte noch einmal mit der App der Kamera vergleichen."),
-    (r"codecs not matched: .*H265",
+    (r"codecs not matched: .*H265", THERE,
      "Die Kamera schickt ihr Bild in H.265 – HoLiTherm braucht H.264. Oft lässt sich das in der App der Kamera umstellen, "
      "oder ihr zweites, kleineres Bild ist in H.264."),
-    (r"codecs not matched", "Unter dieser Adresse kommt kein Bild, das HoLiTherm zeigen kann (H.264)."),
-    (r"reconnecting", "Die Verbindung zur Kamera ist gerade abgerissen. Bitte in einer Minute noch einmal."),
+    (r"codecs not matched", THERE, "Unter dieser Adresse kommt kein Bild, das HoLiTherm zeigen kann (H.264)."),
+    (r"reconnecting", THERE, "Die Verbindung zur Kamera ist gerade abgerissen. Bitte in einer Minute noch einmal."),
 )
+NOT_FOUND = ("Die Kamera antwortet, aber HoLiTherm findet ihr Bild nicht von selbst. Bitte statt der IP die ganze Adresse "
+             "eingeben, die ihre App zeigt – sie beginnt mit rtsp://")
 NO_PICTURE = ("Die Kamera antwortet, schickt aber kein Bild. Oft hilft es, sie kurz vom Strom zu nehmen und es nach einer "
               "Minute noch einmal zu versuchen.")
 NO_MORE = "Die Kamera schickt kein Bild mehr."
@@ -81,8 +99,8 @@ NOT_RUNNING = "Das Kamera-Programm läuft gerade nicht."
 class Address:
     """Where a camera gives out its picture. Name and password stay out of everything that prints it."""
     host: str
-    port: int = RTSP_PORT
-    path: str = ""           # without the first „/“
+    port: int
+    path: str                # without the first „/“
     user: str = field(default="", repr=False)
     password: str = field(default="", repr=False)
 
@@ -92,33 +110,48 @@ class Address:
         return f"rtsp://{login}{ip}:{self.port}/{self.path}#media=video#backchannel=0"
 
 
-def parse_address(text, user=None, password=None) -> Address:
-    """The address as the camera's app shows it – name and password in it or in fields of their own, which count first."""
+def parse_address(text, user=None, password=None, known: Address | None = None) -> list[Address]:
+    """Where the picture of a camera may be, the likeliest place first. Its IP is enough; an address as its app shows it
+    (rtsp://…) leaves less to try. Name and password may be in it or in fields of their own, which count first. known: where
+    the camera was so far – what is not entered stays as it was."""
     for value in (text, user, password):
         if value is not None and not isinstance(value, str):
             raise ActionError("Ungültige Anfrage.")
     text, user, password = (text or "").strip(), (user or "").strip(), (password or "").strip()
     if not text:
-        raise ActionError("Bitte die Adresse der Kamera eingeben.")
+        raise ActionError("Bitte die IP-Adresse der Kamera eingeben.")
     scheme, sep, rest = text.partition("://")
-    if sep and scheme.lower() != "rtsp":
-        raise ActionError(f"Die Adresse muss mit rtsp:// beginnen, zum Beispiel {EXAMPLE}")
     match = ADDRESS.fullmatch(rest if sep else text) if len(text) <= 500 and text.isprintable() else None
-    port = int(match[3] or RTSP_PORT) if match else 0
-    if not match or not 0 < port < 65536 or re.search(r"[\s#]", match[4] or ""):
-        raise ActionError(f"Diese Adresse kann HoLiTherm nicht lesen. So sieht sie aus: {EXAMPLE}")
+    if not match or (sep and scheme.lower() != "rtsp") or re.search(r"[\s#]", match[4] or "") or not _is_host(match[2]) \
+            or (match[3] and not 0 < int(match[3]) < 65536):
+        raise ActionError(f"Diese Adresse kann HoLiTherm nicht lesen. Es reicht die IP der Kamera, zum Beispiel {EXAMPLE}")
     login = [unquote(part) for part in (match[1] or "").partition(":")[::2]]
-    user, password = user or login[0], password or login[1]
+    user = user or login[0] or (known.user if known else "")
+    password = password or login[1] or (known.password if known else "")
     if max(len(user), len(password)) > 200 or not (user + password).isprintable():
-        raise ActionError("Name oder Passwort der Kamera enthält Zeichen, die es dort nicht gibt.")
-    path = match[4] or ""
-    if port == AQARA_PORT and (not path or AQARA_CHANNEL.fullmatch(path)):
-        path = AQARA_PATH
-    return Address(match[2].lower(), port, path, user, password)
+        raise ActionError("Benutzername oder Passwort der Kamera enthält Zeichen, die es dort nicht gibt.")
+    port, path = int(match[3] or 0), match[4] or ""
+    places = [(known.port, known.path)] if known and not port and not path else []
+    for p in (port,) if port else (RTSP_PORT, AQARA_PORT) if path else (AQARA_PORT, RTSP_PORT):
+        for q in (path,) if path else (AQARA_PATH,) if p == AQARA_PORT else USUAL_PATHS:
+            places.append((p, AQARA_PATH if p == AQARA_PORT and AQARA_CHANNEL.fullmatch(q) else q))
+    return [Address(match[2].lower(), p, q, user, password) for p, q in dict.fromkeys(places)]
+
+
+def _is_host(host: str) -> bool:
+    """A name – or an IP with all of its four numbers: „192.168.5“ would mean 192.168.0.5."""
+    try:
+        return re.search(r"[^\d.]", host) is not None or bool(ipaddress.IPv4Address(host))
+    except ValueError:
+        return False
 
 
 class NoPicture(Exception):
-    """No picture came; the text says why, for the page."""
+    """No picture came; the text says why, for the page. how_near: did the try come to the right place?"""
+
+    def __init__(self, text: str, how_near: int = THERE):
+        super().__init__(text)
+        self.how_near = how_near
 
 
 class _Link(http.client.HTTPConnection):
@@ -193,7 +226,7 @@ class Program:
                          headers={"User-Agent": AGENT})
             answer, first = link.getresponse(), b""
             if answer.status != 200:
-                raise NoPicture(reason(answer.read(1 << 12).decode("utf-8", "replace")))
+                raise reason(answer.read(1 << 12).decode("utf-8", "replace"))
             while b"mdat" not in first:   # the head of the MP4 may come before the first picture does
                 link.raw.settimeout(max(0.1, until - time.monotonic()))
                 piece = answer.read1(1 << 16)
@@ -212,13 +245,13 @@ class Program:
             raise
 
 
-def reason(text: str) -> str:
+def reason(text: str) -> NoPicture:
     """What the camera program says about a camera it gets no picture from, for the page."""
-    for pattern, ours in REASONS:
+    for pattern, how_near, ours in REASONS:
         if re.search(pattern, text, re.I | re.S):
-            return ours
+            return NoPicture(ours, how_near)
     log.warning("Kamera-Programm: unbekannte Meldung „%s“", " ".join(logs.redact(text).split())[:300])
-    return NO_PICTURE
+    return NoPicture(NO_PICTURE)
 
 
 class Live:
@@ -319,9 +352,9 @@ class Cameras:
     # ------------------------------------------------------------------ setup
     def add(self, body: dict) -> dict:
         """„+ Gerät hinzufügen“ › Kamera: only with an address that shows a picture right now. Name and room come next."""
-        where = parse_address(body.get("address"), body.get("user"), body.get("password"))
-        self._new_place(where, None)
-        self._check(where)
+        places = parse_address(body.get("address"), body.get("user"), body.get("password"))
+        self._new_place(places, None)
+        where = self._search(places)
         camera_id = new_id("cam")
         self._keep(camera_id, where)
         with self.store.edit() as d:
@@ -329,7 +362,7 @@ class Cameras:
             taken = {meta["name"] for meta in cameras.values()}
             name = next(x for x in ("Kamera", *(f"Kamera {n}" for n in range(2, 1000))) if x not in taken)
             cameras[camera_id] = {"name": name, "room": None, "host": where.host}
-        log.info("Kamera %s ist jetzt in der App", where.host)
+        log.info("Kamera %s ist jetzt in der App (Anschluss %d)", where.host, where.port)
         return {"camera": camera_id, "name": name, "message": "Das Bild der Kamera kommt an."}
 
     def change(self, camera_id: str, body: dict) -> dict:
@@ -348,11 +381,14 @@ class Cameras:
         return {"message": "Gespeichert."}
 
     def move(self, camera_id: str, body: dict) -> dict:
-        """„Adresse ändern“: the camera has a new address or a new password. Name and room stay."""
+        """„Adresse ändern“: the camera has a new IP or a new password. Its name and its room stay, and so does everything of
+        the address that is not entered."""
         self._meta(camera_id)
-        where = parse_address(body.get("address"), body.get("user"), body.get("password"))
-        self._new_place(where, camera_id)
-        self._check(where)
+        with self._lock:
+            known = self._where.get(camera_id)
+        places = parse_address(body.get("address"), body.get("user"), body.get("password"), known)
+        self._new_place(places, camera_id)
+        where = self._search(places)
         self._keep(camera_id, where)
         with self.store.edit() as d:
             d["cameras"][camera_id]["host"] = where.host
@@ -389,17 +425,29 @@ class Cameras:
             log.warning("Kamera-Programm: %s", exc)
             raise ActionError(f"{NOT_RUNNING} Bitte unter Einrichtung › Verbindungen › Kameras nachsehen.", 503) from None
 
-    def _check(self, where: Address) -> None:
-        """Does a picture come from there, right now? The answer is thrown away."""
-        stream = f"pruefung-{secrets.token_hex(4)}"
+    def _search(self, places: list[Address]) -> Address:
+        """The first of these places a picture comes from, right now. The picture is thrown away."""
+        stream, failed, closed = f"pruefung-{secrets.token_hex(4)}", [], set()   # closed: ports with no camera behind them
         try:
-            self._open(stream, where)[0].cut()
-        except NoPicture as exc:
-            log.warning("Kamera %s: kein Bild – %s", where.host, exc)
-            raise ActionError(str(exc), 502) from None
+            for where in places:
+                if where.port in closed:
+                    continue
+                try:
+                    self._open(stream, where)[0].cut()
+                    return where
+                except NoPicture as exc:
+                    failed.append(exc)
+                    if exc.how_near == THERE:
+                        break
+                    if exc.how_near != NO_PATH:
+                        closed.add(where.port)
         finally:
             if self.supported:
                 self.program.forget(stream)
+        nearest = max(failed, key=lambda exc: exc.how_near)   # it says the most
+        text = NOT_FOUND if nearest.how_near == NO_PATH and len({where.path for where in places}) > 1 else str(nearest)
+        log.warning("Kamera %s: kein Bild nach %d Versuch(en) – %s", places[0].host, len(failed), text)
+        raise ActionError(text, 502)
 
     def _find(self, host: str) -> str:
         """The camera's address in the home network – nothing else is ever asked for a picture."""
@@ -419,10 +467,12 @@ class Cameras:
             raise ActionError("Diese Kamera kennt die App nicht (mehr).", 404)
         return meta
 
-    def _new_place(self, where: Address, camera_id: str | None) -> None:
+    def _new_place(self, places: list[Address], camera_id: str | None) -> None:
+        """No other camera of the app is at one of these places."""
+        taken = {(where.host, where.port, where.path) for where in places}
         with self._lock:
             same = next((key for key, known in self._where.items() if key != camera_id and
-                         (known.host, known.port, known.path) == (where.host, where.port, where.path)), None)
+                         (known.host, known.port, known.path) in taken), None)
         meta = self.store.copy("cameras", same) if same else None
         if meta:
             raise ActionError(f"Diese Kamera ist schon in der App: {meta['name']}.", 409)

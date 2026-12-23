@@ -178,7 +178,7 @@ App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener 
   einem Zigbee-Gerät mit Batterie wählen, über welche Steckdose oder Lampe es funken soll (**Anlernen über**, siehe
   [Funknetz](#zigbee-funknetz-prüfen-und-gezielt-anlernen)). Eine AeroFlow lässt sich weiter von Hand mit
   Adresse und Token eintragen. Ab 0.5.20 steht dort auch **Matter-Gerät** – statt zu suchen, trägt man den Code des Geräts
-  ein (siehe [Matter-Geräte](#matter-geräte)), und ab 0.5.25 **Kamera** – mit der Adresse, die ihre eigene App zeigt
+  ein (siehe [Matter-Geräte](#matter-geräte)), und ab 0.5.25 **Kamera** – mit IP-Adresse, Benutzername und Passwort
   (siehe [Kameras](#kameras)). Jedes Gerät trägt das Schild „WLAN“, „Zigbee“ oder „Matter“; Raum, Heizung, Firmware und
   **Entfernen …** stehen direkt beim Gerät.
 - **Geräte-Liste filtern:** Im Tab „Geräte“ nach Raum filtern (Alle / je Raum / Nicht zugeordnet,
@@ -1200,15 +1200,17 @@ ihrer eigenen App und in Apple Home bleibt die Kamera, wie sie ist.
   HoLiTherm später eine neuere Version mit, bietet die Seite sie an; startet die neue nicht, läuft die alte weiter.
 - **Kamera hinzufügen:** zuerst in der App der Kamera **RTSP** einschalten. Bei der Aqara G100 heißt der Punkt „RTSP“
   oder „RTSP LAN Preview“; fehlt er, dort die Firmware der Kamera aktualisieren. Dann in HoLiTherm *Einrichtung ›
-  Geräte* › **+ Gerät hinzufügen** › „Kamera“ und die Adresse einfügen, die die App der Kamera zeigt, zum Beispiel
-  `rtsp://NAME:PASSWORT@192.168.178.50:8554/ch2`. Stehen Name und Passwort nicht in der Adresse, gibt es eigene Felder
-  dafür. HoLiTherm holt zur Probe ein Bild und nimmt die Kamera erst auf, wenn eines kommt; sonst sagt es, woran es
+  Geräte* › **+ Gerät hinzufügen** › „Kamera“ und drei Angaben eintragen, die die App der Kamera zeigt: **IP-Adresse**,
+  **Benutzername** und **Passwort**. Den Rest findet HoLiTherm ab 0.5.26 selbst: Es sucht das Bild erst dort, wo Aqara
+  es hat (Anschluss 8554), dann am üblichen Anschluss 554 dort, wo TP-Link Tapo, Reolink, Hikvision, Dahua, INSTAR und
+  eufy es haben. Für andere Kameras lässt sich statt der IP die ganze Adresse eingeben, die ihre App zeigt
+  (`rtsp://192.168.178.50:554/…`). HoLiTherm nimmt die Kamera erst auf, wenn ein Bild kommt; sonst sagt es, woran es
   liegt.
 - **Feste Adresse:** In der FRITZ!Box bei der Kamera „Diesem Netzwerkgerät immer die gleiche IPv4-Adresse zuweisen“
-  ankreuzen, sonst findet HoLiTherm sie eines Tages nicht mehr. Hat sie doch eine neue Adresse oder ein neues Passwort:
-  **Ändern …** neben der Adresse unter *Geräte › Kameras*.
+  ankreuzen, sonst findet HoLiTherm sie eines Tages nicht mehr. Hat sie doch eine neue IP oder ein neues Passwort:
+  **Ändern …** neben der Adresse unter *Geräte › Kameras*. Was man dort leer lässt, bleibt, wie es war.
 - **Aqara G100:** Sie bietet drei Bilder an (`ch1` mit 1080p, `ch2` mit 720p, `ch3` mit 360p). HoLiTherm nimmt immer das
-  mittlere, egal welche der drei Adressen man einfügt. Nutzer berichten nämlich, dass das große bei manchen G100 nach
+  mittlere, auch wenn man eine der Adressen einträgt. Nutzer berichten nämlich, dass das große bei manchen G100 nach
   einer Weile nicht mehr kommt und dass die Kamera drei Bilder zugleich nicht schafft (Stand Dezember 2026).
 - **Womit man es sieht:** mit einem aktuellen Browser, auf dem iPhone ab iOS 17.1. Die Kamera muss ihr Bild in H.264
   schicken; H.265 geht nicht. Der Pi rechnet das Bild nicht um, er reicht es nur weiter.
@@ -1223,9 +1225,10 @@ ihrer eigenen App und in Apple Home bleibt die Kamera, wie sie ist.
   gespeichert. Eine einzelne Kamera nimmt **Entfernen …** unter *Geräte › Kameras* heraus, dann vergisst HoLiTherm ihre
   Adresse und ihr Passwort. Meldungen: `journalctl -u holitherm-kamera`.
 - **Geprüft** am 23.12.2026 in einem Linux wie auf dem Pi (Debian 13, 64-Bit-ARM) mit dem echten Kamera-Programm, aber
-  mit einer nachgebauten Kamera: Einrichten, Hinzufügen, das Livebild in Chromium und in WebKit (der Technik von
-  Safari), zwei Zuschauer, ein falsches Passwort, eine Kamera ohne Strom, ein Neustart der App mitten im Bild, Anhalten
-  und Entfernen. **Noch nicht geprüft: eine echte Kamera, ein echter Pi und ein echtes iPhone.**
+  mit nachgebauten Kameras: Einrichten, Hinzufügen nur mit der IP (auch an den Stellen der anderen Hersteller), das
+  Livebild in Chromium und in WebKit (der Technik von Safari), zwei Zuschauer, ein falsches Passwort, eine Kamera ohne
+  Strom, ein Neustart der App mitten im Bild, Anhalten und Entfernen. Auf einem echten Pi 4 war das Kamera-Programm in 6
+  Sekunden eingerichtet. **Noch nicht geprüft: eine echte Kamera – gleich welcher Marke – und ein echtes iPhone.**
 
 ## Strom der Steckdosen in Viertelstunden
 
@@ -1784,11 +1787,11 @@ und „Licht bei Bewegung“; `tests/test_matter_setup.py` das Einrichten, Aktua
 ohne Download, ab 0.5.21 auch die Einstellung für den Weg zu den Thread-Geräten eines Apple TV. Ein echtes Matter-Gerät,
 Bluetooth und Funk prüfen die Tests nicht.
 Kameras (ab 0.5.25): `tests/fake_go2rtc.py` spielt das Kamera-Programm mit den Antworten, die das echte in einem
-Test-Linux gab. `tests/test_kamera.py` prüft, was die App aus einer Adresse macht, die Probe beim Hinzufügen mit allen
-Gründen, aus denen kein Bild kommt, das Livebild und sein Ende, mehrere Zuschauer, dass über die Fernhilfe keines kommt
-und dass Name und Passwort nirgends auftauchen; `tests/test_kamera_setup.py` das Einrichten, Aktualisieren, Anhalten und
-Entfernen auf einem nachgebauten Pi ohne Download. Das Abspielen im Browser und eine echte Kamera prüfen die Tests
-nicht.
+Test-Linux gab. `tests/test_kamera.py` prüft, was die App aus einer Adresse macht und wo sie das Bild sucht, wenn sie
+nur die IP bekommt, die Probe beim Hinzufügen mit allen Gründen, aus denen kein Bild kommt, das Livebild und sein Ende,
+mehrere Zuschauer, dass über die Fernhilfe keines kommt und dass Name und Passwort nirgends auftauchen;
+`tests/test_kamera_setup.py` das Einrichten, Aktualisieren, Anhalten und Entfernen auf einem nachgebauten Pi ohne
+Download. Das Abspielen im Browser und eine echte Kamera prüfen die Tests nicht.
 „Gleichmäßig“ (ab 0.5.7) prüft `tests/test_valve.py`: die Regeln mit erfundenen Temperaturen, dazu ein gerechneter Raum
 (Heizkörper, Wände, Nacht und Morgen), in dem die Öffnung gleichmäßig bleibt statt zwischen 5 und 60 % zu springen, auch
 mit einem zu starken Heizkörper und mit einem Thermostat, das die Wärme seines Heizkörpers mitmisst; in der App mit dem
