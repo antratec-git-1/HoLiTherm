@@ -622,8 +622,9 @@ Dongle Plus MG24**) gesteuert werden – in der App genauso wie die AeroFlow-Hei
 Thermostate an; ab 0.4.8 sind angelernte Thermostate Heizungen der App (*Thermostate steuern*, unten); ab 0.4.9
 regeln sie auf Wunsch sanft und bekommen neue Firmware per Knopf; ab 0.4.10 stellt die App danach ihre Einstellungen
 wieder ein; ab 0.4.11 gibt es als dritte Art zu regeln die „Stufen“, ab 0.5.7 als vierte „Gleichmäßig“ mit der
-Ventilöffnung im Verlauf. Ab 0.5.9 kommt das **Aqara W600** dazu (unten, „Aqara W600“). Noch nicht dabei: Heizpläne aus
-einem Thermostat auslesen und ein Raumfühler für die SONOFF-Thermostate (beim W600 geht das).
+Ventilöffnung im Verlauf. Ab 0.5.9 kommt das **Aqara W600** dazu (unten, „Aqara W600“), ab 0.5.24 mit dem Heizplan auf
+dem Gerät selbst. Noch nicht dabei: Heizpläne aus einem Thermostat auslesen und ein Raumfühler für die
+SONOFF-Thermostate (beim W600 geht das).
 
 - **Was der Pi lädt:**
   - **Mosquitto** aus dem Paketarchiv von Raspberry Pi OS. Es reicht die Nachrichten zwischen Zigbee2MQTT und der App
@@ -855,41 +856,63 @@ mit diesen Unterschieden:
   › Thermostat*); wenn nicht, die mittlere Taste 10 Sekunden halten, bis das Verbindungszeichen blinkt. Zeigt er „F1“,
   kennt er sein Ventil noch nicht: an den Heizkörper schrauben und die Taste 3-mal drücken. Den Thread-Stick braucht er
   nicht.
-- **Heizplan:** Den Plan führt die App selbst. „Heizplan senden“ im Raum gibt ihn der App für den W600 und stellt ihn
-  auf „Automatik“ (ab 0.5.12); dann stellt sie zu jeder Wechselzeit die Temperatur ein (zwischen den Zeitfenstern den
-  Frostschutz). Was jemand dazwischen ändert – am Rad oder in der App –, gilt bis zum nächsten Wechsel. Volle Kraft
-  (Boost) stellt 30 °C ein und nach der Boost-Zeit wieder die Temperatur von vorher (war er aus, wieder Aus). Ist der Pi
-  aus, bleibt der W600 auf der zuletzt eingestellten Temperatur.
-- **Sein eigener Wochenplan** läuft ab Werk schon. Solange er läuft, gilt eine Temperatur aus der App nur zwei Stunden,
-  dann übernimmt der Wochenplan wieder. Ab 0.5.23 schaltet die App ihn deshalb eine Minute nach dem Anlernen aus; bis
-  der Heizplan der App kommt, hält der W600 seine Temperatur. Schaltet jemand den Wochenplan danach auf der Seite von
-  Zigbee2MQTT wieder ein, bleibt er an, und beim W600 steht „Sein eigener Wochenplan ist eingeschaltet“.
+- **Heizplan** (ab 0.5.24 auf dem W600 selbst): „Senden“ im Raum stellt ihn auf „Automatik“ und gleich auf die
+  Temperatur, die der Plan jetzt vorsieht. In den Minuten danach überträgt die App ihm den Plan: erst die Temperaturen,
+  dann alle sieben Tage als kleines Paket, das er sich wie eine Firmware abholt. So lange schaltet die App nach dem
+  Plan. Ist er angekommen, steht unter „Heizpläne“ „auf dem Thermostat“, und der W600 schaltet selbst um – auch wenn der
+  Pi aus ist. Klappt es dreimal nicht, sagt die Seite das, und die App schaltet weiter; „Senden“ versucht es noch
+  einmal. Ein Plan, der mit einer älteren Version gesendet wurde, bleibt bei der App, bis man wieder „Senden“ drückt.
+- **Was auf ihn passt:** höchstens 5 verschiedene Temperaturen (der Frostschutz zwischen den Zeitfenstern zählt mit), 7
+  Wechsel am Tag und mindestens 15 Minuten dazwischen. Passt ein Plan nicht, sagt die App warum und stellt selbst zu
+  jeder Wechselzeit die Temperatur ein. Ist dann der Pi aus, bleibt der W600 auf der zuletzt eingestellten.
+- **Nachgesehen:** Nutzer berichten, dass Zeitpläne beim W600 manchmal ausbleiben. Die App sieht deshalb nach jedem
+  Wechsel nach. Hat er nach 3 Minuten nicht umgeschaltet, fragt sie ihn und stellt eine Minute später die Temperatur
+  selbst ein; das steht dann in seinem Verlauf.
+- **Von Hand und Boost:** Was jemand zwischen zwei Wechseln ändert – am Rad oder in der App –, gilt bis zum nächsten
+  Wechsel. Volle Kraft (Boost) stellt 30 °C ein und nach der Boost-Zeit wieder die Temperatur nach Plan oder die von
+  vorher (war er aus, wieder Aus). Führt er den Plan selbst, endet sie auch ohne den Pi.
+- **Wochenplan ab Werk:** Auf einem neuen W600 läuft schon ein Wochenplan. Solange er läuft, gilt eine Temperatur aus
+  der App nur zwei Stunden, dann übernimmt der Wochenplan wieder. Ab 0.5.23 schaltet die App ihn deshalb eine Minute
+  nach dem Anlernen aus; bis der Heizplan der App kommt, hält der W600 seine Temperatur. Schaltet jemand ihn danach auf
+  der Seite von Zigbee2MQTT wieder ein, bleibt er an, und beim W600 steht „Sein eigener Wochenplan ist eingeschaltet“.
 - **Ventil:** Der W600 sagt, wie weit sein Ventil offen ist. Die App fragt ihn alle 5 Minuten danach; die Antwort
   steht auf der Startseite und beim Raum („Ventil 35 % offen“, ab 0.5.23), unter „Ventil“ mit der Uhrzeit der Messung
   und im [Verlauf](#verlauf-und-kosten). Ein Wert gilt 15 Minuten.
 - **Regelung:** Sein Ventil regelt der W600 selbst – „Ab Werk“, „Sanft“, „Stufen“ und „Gleichmäßig“ gibt es bei ihm
   nicht.
 - **Regelt nach** („eigenem Fühler“ oder „Raumfühler“): Liegt im selben Raum ein Raumfühler (Shelly Pill oder Zigbee),
-  kann der W600 nach ihm regeln statt nach seinem eigenen Fühler am Heizkörper. Die App schickt ihm dann alle 15
-  Minuten den Wert des Raumfühlers, nach einer Änderung um 0,2 °C schon nach 5 Minuten. Sie nimmt nur Werte, die
-  höchstens 10 Minuten alt sind, bei mehreren Fühlern im Raum den Mittelwert. Kommt 75 Minuten lang kein Wert an,
-  nimmt der W600 wieder seinen eigenen Fühler, und bei ihm steht „Wert vom Raumfühler kam nicht an“. „eigenem Fühler“
-  stellt ihn wieder auf seinen eigenen Fühler zurück.
+  kann der W600 nach ihm regeln statt nach seinem eigenen Fühler am Heizkörper. Die App schickt ihm dann alle 15 Minuten
+  den Wert des Raumfühlers, nach einer Änderung um 0,2 °C schon nach 5 Minuten. Sie nimmt nur Werte, die höchstens 10
+  Minuten alt sind, bei mehreren Fühlern im Raum den Mittelwert. Kommt 75 Minuten lang kein Wert an, nimmt der W600
+  wieder seinen eigenen Fühler, und bei ihm steht „Wert vom Raumfühler kam nicht an“. „eigenem Fühler“ stellt ihn wieder
+  auf seinen eigenen Fühler zurück. Nutzer berichten allerdings, dass er mit der Firmware 0.0.0_2848 den Wert des
+  Raumfühlers nur anzeigt und weiter nach seinem eigenen Fühler regelt (Zigbee2MQTT #33267, Stand Dezember 2026); ob
+  0.0.0_3452 das kann, ist nicht bekannt.
 - **Ventil einmessen:** Nach dem Anbau oder wenn er nicht richtig regelt: Der W600 fährt sein Ventil einmal ganz auf
   und zu. Das dauert ein paar Minuten, und er brummt dabei; danach steht dort „eingemessen“.
 - **Kalibrieren** geht in Schritten von 0,1 °C bis ±5 °C.
 - **Befehle:** Er schläft und fragt nur etwa alle 5 Sekunden nach Neuem; manche Befehle gehen dabei verloren. Die App
   schickt einen Befehl deshalb bis zu dreimal, bis Zigbee2MQTT den neuen Wert meldet; sonst sagt sie, dass er nicht
   geantwortet hat. Einen Wechsel des Plans, der nicht ankam, versucht sie nach 2 Minuten noch einmal.
-- **Nach einem Firmware-Update** stellt die App Korrektur, Frostschutz, Kindersicherung, Fenster-Erkennung, Ein/Aus
-  und die Temperatur wieder ein – wie bei den SONOFF.
+- **Neue Firmware** (ab 0.5.24): Zigbee2MQTT sieht nur nach, wenn ein Gerät danach fragt. Die App fragt deshalb einmal
+  am Tag für den W600 nach; dabei lädt Zigbee2MQTT seine Firmware-Liste von GitHub. Gibt es dort eine neuere als seine,
+  steht unter „Firmware“ der Knopf „Firmware einspielen …“ – von selbst wird nichts eingespielt. Eine ältere bietet die
+  App nicht an: Am 23.12.2026 stand in der Liste 0.0.0_2848, das gekaufte Gerät kam mit 0.0.0_3452.
+- **Neue Firmware mit der Aqara-App** geht auch, wenn die Liste keine hat: mittlere Taste 10 Sekunden halten, in der
+  Aqara-App neu hinzufügen und „Thread“ wählen; die Taste wieder 10 Sekunden halten, noch einmal hinzufügen und „Zigbee“
+  wählen; danach hier neu anlernen. Wählt man gleich wieder „Zigbee“, bleibt laut Nutzern die alte Version darauf.
+- **Nach einem Firmware-Update** stellt die App Korrektur, Frostschutz, Kindersicherung, Fenster-Erkennung, Ein/Aus und
+  die Temperatur wieder ein – wie bei den SONOFF. Den Heizplan überträgt sie neu (ab 0.5.24); bis er da ist, schaltet
+  sie.
 - **Am echten W600 gesehen** (23.12.2026): Nach dem Umstellen mit der Aqara-App war er in 16 Sekunden angelernt. Auf die
-  Frage nach dem Ventil antwortet er, und nach einer neuen Temperatur kam die neue Öffnung auch ohne Frage. Beim ersten
-  Heizplan ging ein Befehl verloren; der zweite Versuch der App kam nach 24 Sekunden an. Ab Werk lief sein eigener
-  Wochenplan, und der erste Heizplan der App schaltete ihn aus. Solange er nach seinem eigenen Fühler regelt, meldet er
-  dessen Wert zusätzlich als 0 °C; die App zeigt ab 0.5.23 den richtigen.
-- **Nur simuliert geprüft** (`tests/test_w600.py`): dass die App seinen eigenen Wochenplan nach dem Anlernen von selbst
-  ausschaltet, Regeln nach dem Raumfühler, „Ventil einmessen“, Boost, Kalibrieren und das Firmware-Update.
+  Frage nach dem Ventil antwortet er, und nach einer neuen Temperatur kam die neue Öffnung auch ohne Frage. Das Ventil
+  öffnet, der Heizkörper wird warm (Firmware 0.0.0_3452). Beim ersten Heizplan ging ein Befehl verloren; der zweite
+  Versuch der App kam nach 24 Sekunden an. Ab Werk lief sein eigener Wochenplan, und der erste Heizplan der App
+  schaltete ihn aus. Solange er nach seinem eigenen Fühler regelt, meldet er dessen Wert zusätzlich als 0 °C; die App
+  zeigt ab 0.5.23 den richtigen.
+- **Nur simuliert geprüft** (`tests/test_w600.py`): dass der Heizplan auf ihm ankommt und er selbst danach umschaltet,
+  das Nachsehen und der Boost ohne den Pi, die tägliche Frage nach neuer Firmware und das Einspielen, dass die App den
+  Wochenplan ab Werk von selbst ausschaltet, Regeln nach dem Raumfühler, „Ventil einmessen“ und Kalibrieren.
 
 ## Zigbee-Funknetz prüfen und gezielt anlernen
 
@@ -1717,10 +1740,15 @@ und zurück, das Nachfragen nach dem Ventil (auch eine alte Antwort, die nicht z
 Störungen, die Korrektur in 0,1 °C, die Einstellungen nach einem Update, ein Neustart der App, ein Raum mit SONOFF und
 W600 und ein bekanntes Thermostat, das sich als W600 zeigt. Ab 0.5.23 auch einen neuen W600, der ab Werk seinem eigenen
 Wochenplan folgt: wann die App ihn ausschaltet, wenn er nicht antwortet, wenn jemand dazwischen „Aus“ drückt, und nach
-einem neuen Anlernen. Wie schnell der echte W600 antwortet und wie oft er Befehle verliert, prüfen die Tests nicht. Das
-Aussehen (ab 0.5.22) prüft `tests/test_looks.py`: Die Wahl gilt für alle, übersteht einen Neustart, braucht die PIN, und
-ein unbekanntes Schema wird nicht genommen. Dazu liest er `web/looks.css` und rechnet für jedes Schema, hell und dunkel,
-den Kontrast von Schrift, Symbolen und Rändern auf jedem Grund, auf dem sie stehen können – auch durch die
+einem neuen Anlernen. Ab 0.5.24 der Weg des Heizplans auf das Gerät: wie er umgerechnet wird und wann er nicht passt,
+was in welcher Nachricht hinausgeht, Fehlschläge und das Aufgeben, ein Plan oder Frostschutz, der sich unterwegs ändert,
+ein verlorener Auftrag neben der alten Erfolgsmeldung; dann sein eigenes Umschalten, ein ausgebliebener Wechsel, eine
+Änderung von Hand kurz danach, die App war weg, Aus und Ein am Gerät, Boost ohne den Pi, ein Firmware-Update – und die
+tägliche Frage nach neuer Firmware. Ob der echte W600 einen Plan so annimmt und danach umschaltet, wie schnell er
+antwortet und wie oft er Befehle verliert, prüfen die Tests nicht.
+Das Aussehen (ab 0.5.22) prüft `tests/test_looks.py`: Die Wahl gilt für alle, übersteht einen Neustart, braucht die PIN,
+und ein unbekanntes Schema wird nicht genommen. Dazu liest er `web/looks.css` und rechnet für jedes Schema, hell und
+dunkel, den Kontrast von Schrift, Symbolen und Rändern auf jedem Grund, auf dem sie stehen können – auch durch die
 durchscheinenden Kacheln von „Glas“ – und wie weit die Farben der Diagramme für farbenblinde Augen auseinanderliegen.
 Wie die Seite auf einem echten Handy oder einem alten Tablet aussieht, prüfen die Tests nicht.
 

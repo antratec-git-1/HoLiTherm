@@ -44,7 +44,14 @@ nobody its presses. With leaves it says goodbye first: then Zigbee2MQTT treats i
 A firmware update (bridge/request/device/ota_update/update) goes as the Zigbee2MQTT guide describes it (read on
 25.11.2026): the device reports its progress `ota_steps` times, `ota_every` seconds apart; only at the end comes the
 answer, with the firmware before and after – or with `ota_error`. When it restarts with the new firmware, the
-thermostat forgets `ota_forgets` – as the real one did (1.1.0 → 1.1.3, 25.11.2026: „sanft“ off, switched off).
+thermostat forgets `ota_forgets` – as the real one did (1.1.0 → 1.1.3, 25.11.2026: „sanft“ off, switched off). The
+question whether there is a newer one (…/check) wakes the device; `newest` is what Zigbee2MQTT's list has for it.
+
+The Aqara W600's own weekly plan goes as in lumi.ts and publish.ts (read on 23.12.2026): of several preset temperatures in
+one message only the first is written; the days with save_schedule make a package that the W600 fetches – staged,
+in_progress, then success or what `uploads` says. Then it holds the plan (`held`). It has no clock of its own here:
+w600_turns() is the moment it does what its plan says. That it keeps its temperature when its plan is switched on in the
+middle of a time window is made up – nobody has written down what the real one does.
 """
 from __future__ import annotations
 
@@ -328,6 +335,8 @@ def thermostat(ieee: str, interview: str = "SUCCESSFUL") -> dict:
 
 
 W600_MODEL = "lumi.airrtc.aeu005"   # the Aqara W600's model_id (its definition: WT-A03E)
+W600_PRESETS = {f"preset_{name}_temperature": temp for name, temp in (   # as the first real one had them
+    ("home", 26), ("away", 18), ("sleep", 20), ("vacation", 10), ("wind_down", 24))}
 
 
 def w600_state(temperature: float = 20.5, setpoint: float = 21, battery: int = 100, new: bool = False) -> dict:
@@ -341,7 +350,8 @@ def w600_state(temperature: float = 20.5, setpoint: float = 21, battery: int = 1
             "window_open": False, "child_lock": "UNLOCK", "valve_alarm": False,
             "temperature_control_abnormal_notification": "OFF" if new else "ON", "sensor": "internal",
             "external_temperature_problem": False, "schedule": "ON" if new else "OFF", "override_active": False,
-            "preset": "none" if new else "home", "battery": battery,
+            "preset": "none" if new else "home", **W600_PRESETS, "temperature_setpoint_hold_duration": 120,
+            "schedule_upload_status": "idle", **{f"weekly_schedule_{day}": None for day in DAYS}, "battery": battery,
             "voltage": 3000, "linkquality": 116, "update": {"state": "idle", "installed_version": 27,
                                                             "latest_version": 27}}
 
@@ -629,6 +639,11 @@ class FakeZ2M:
         self.valves: dict[str, float] = {}  # W600 -> how far its valve is open (per cent; not set: from its values)
         self.calibrating: dict[str, float] = {}   # W600 -> until when (monotonic) it measures its valve
         self.calibrate_time = 0.3           # seconds „Ventil einmessen“ takes (real: a few minutes)
+        self.held: dict[str, dict] = {}     # W600 -> the weekly plan it has got: {day: "06:00/home, 22:00/sleep"}
+        self.uploads: dict[str, list[str]] = {}   # W600 -> how its next transfers of a plan end: "success" (if not set),
+                                            # "failed", "idle" (Zigbee2MQTT started anew), "" (it never says a word more)
+        self.upload_every = 0.05            # seconds between two words of such a transfer (real: some seconds to minutes)
+        self.newest: dict[str, int] = {}    # device -> the firmware in Zigbee2MQTT's list (not set: the one it has)
         self.join_kind = "thermostat"       # what joins during a search: "thermostat", "plug", "light", "button" …
         self.light_kind = "floalt"          # … which lamp (see LIGHTS)
         self.button_kind = "rodret"         # … which switch (see BUTTONS)
@@ -867,7 +882,7 @@ class FakeZ2M:
             if "calibrated" in body:
                 until = self.calibrating.get(ieee)
                 state["calibrated"] = "in_progress" if until and time.monotonic() < until else "ready"
-        self._values(ieee)
+        self._values(ieee, asked=set(body) | (set(W600_PRESETS) if set(W600_PRESETS) & set(body) else set()))
 
     def w600_fallback(self, ieee: str) -> None:
         """A W600 that has had no room sensor value for 75 minutes: it takes its own sensor again and says so."""
@@ -876,11 +891,48 @@ class FakeZ2M:
             state.update(external_temperature_problem=True, local_temperature=state["local_temperature_internal"])
         self._values(ieee)
 
+    @staticmethod
+    def _w600_day(text: str) -> str | None:
+        """A day of its weekly plan as Zigbee2MQTT repeats it – ValueError if it refuses it."""
+        entries = sorted(entry.strip() for entry in text.split(",") if entry.strip())
+        if not all(re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d/(home|away|sleep|vacation|wind_down)", x) for x in entries) \
+                or len({x[:5] for x in entries}) < len(entries):
+            raise ValueError(f"Invalid schedule '{text}'")
+        return ", ".join(entries) or None
+
+    def _w600_fetches(self, ieee: str, week: dict) -> None:
+        """The W600 fetches the package with its weekly plan, like a firmware."""
+        ends = self.uploads.get(ieee)
+        end = ends.pop(0) if ends else "success"
+
+        def ended() -> None:
+            if end == "success":
+                with self.lock:
+                    self.held[ieee] = week
+            self.report(ieee, schedule_upload_status=end)
+        later(self.upload_every, lambda: self.report(ieee, schedule_upload_status="in_progress"))
+        if end:
+            later(2 * self.upload_every, ended)
+
+    def w600_turns(self, ieee: str, when: datetime) -> None:
+        """What a W600 does by its own plan at that time: the temperature of the preset that holds then – at a change of
+        the plan, or when a temperature set by hand has held as long as it should. Nothing while its plan is off."""
+        with self.lock:
+            state, week = self.states.setdefault(ieee, w600_state()), self.held.get(ieee) or {}
+            points = [(d * 1440 + int(entry[:2]) * 60 + int(entry[3:5]), entry[6:]) for d, day in enumerate(DAYS)
+                      for entry in (week.get(day) or "").split(", ") if entry]
+            if state["schedule"] != "ON" or not points:
+                return
+            now = when.weekday() * 1440 + when.hour * 60 + when.minute
+            name = max([p for p in points if p[0] <= now] or points)[1]
+            state.update(occupied_heating_setpoint=state[f"preset_{name}_temperature"], preset=name, override_active=False)
+        self._values(ieee)
+
     def _apply_w600(self, ieee: str, body: dict) -> None:
         """What the W600's converters do with a set (lumi.ts, WT-A03E): check each value, write it, then publish."""
         with self.lock:
-            state = self.states.setdefault(ieee, w600_state())
-            new = dict(state)
+            state, fetch = self.states.setdefault(ieee, w600_state()), None
+            new, used = dict(state), set()
             for key, value in body.items():
                 error = None
                 number = isinstance(value, (int, float)) and not isinstance(value, bool)
@@ -929,6 +981,37 @@ class FakeZ2M:
                     else:
                         new.update(external_temperature_input=round(value, 2), local_temperature=round(value, 2),
                                    external_temperature_problem=False)
+                elif key in W600_PRESETS or key.startswith("weekly_schedule_"):   # one converter for the five, one for
+                    kind = key[:6]                                                # the days: each used once per message
+                    if kind in used:
+                        continue
+                    used.add(kind)
+                    if kind == "preset" and "preset_home_temperature" in self.unreported.get(ieee, ()):
+                        error = "Preset temperature table is unknown"
+                    elif kind == "preset" and number and 5 <= value <= 30:
+                        new[key] = round(value * 2) / 2
+                    elif kind == "preset":
+                        error = f"{key} {value} out of range"
+                    else:
+                        try:
+                            new[key] = self._w600_day(value)
+                        except ValueError as exc:
+                            error = str(exc)
+                elif key == "save_schedule":   # takes all days of the message
+                    if value != "trigger" or state["schedule_upload_status"] in ("staged", "in_progress"):
+                        error = "A weekly schedule upload is already active" if value == "trigger" else f"Invalid {key}"
+                    else:
+                        try:
+                            new.update({k: self._w600_day(x) for k, x in body.items() if k.startswith("weekly_schedule_")})
+                            new["schedule_upload_status"] = "staged"
+                            fetch = {day: new[f"weekly_schedule_{day}"] for day in DAYS}
+                        except ValueError as exc:
+                            error = str(exc)
+                elif key == "temperature_setpoint_hold_duration":
+                    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 65535:
+                        new[key] = value
+                    else:
+                        error = f"{key} must be an integer between 0 and 65535"
                 elif key == "calibrate":
                     if value == "start":
                         self.calibrating[ieee] = time.monotonic() + self.calibrate_time
@@ -944,6 +1027,8 @@ class FakeZ2M:
             state.clear()
             state.update(new)
         self._values(ieee)
+        if fetch is not None:
+            self._w600_fetches(ieee, fetch)
 
     def _apply_plug(self, ieee: str, body: dict) -> None:
         """What the S60ZBTPF's converters do with a set: state and power_on_behavior; switched off it measures 0 W."""
@@ -1134,6 +1219,8 @@ class FakeZ2M:
             self.requests.append((what, body))
         if what == "device/ota_update/update":
             return self._ota(body)
+        if what == "device/ota_update/check":
+            return self._ota_check(body)
         if what in ("device/bind", "device/unbind"):
             return self._bind(what, body)
         if what == "device/reporting/configure":
@@ -1436,6 +1523,28 @@ class FakeZ2M:
             finish()
         else:
             later(self.bind_wait, finish)
+
+    def _ota_check(self, body: dict) -> None:
+        """„Is there a newer firmware?“: Zigbee2MQTT wakes the device to hear which one it has, looks into its list and says
+        the result in the device's state, then in its answer."""
+        ieee, topic = body.get("id"), f"{self.BASE}/bridge/response/device/ota_update/check"
+        extra = {"transaction": body["transaction"]} if "transaction" in body else {}
+
+        def finish() -> None:
+            with self.lock:
+                known = any(d["ieee_address"] == ieee for d in self.devices)
+                have = ((self.states.get(ieee) or {}).get("update") or {}).get("installed_version")
+            if not known or ieee in self.asleep or self.ota_error:
+                why = f"Device '{ieee}' does not exist" if not known else (
+                    f"Failed to check if OTA update available for '{ieee}' "
+                    f"({self.ota_error or 'Device did not respond to OTA request'})")
+                return self.broker.publish(topic, {"data": {}, "status": "error", "error": why, **extra})
+            newest = self.newest.get(ieee, have)
+            self.report(ieee, update={"state": "available" if newest > have else "idle", "installed_version": have,
+                                      "latest_version": newest})
+            self.broker.publish(topic, {"data": {"id": ieee, "update_available": newest > have, "downgrade": False},
+                                        "status": "ok", **extra})
+        later(self.ota_every, finish)
 
     def _ota(self, body: dict) -> None:
         """A firmware update: the device reports its progress (update.progress, update.remaining); Zigbee2MQTT answers

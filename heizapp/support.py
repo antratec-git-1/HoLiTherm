@@ -101,6 +101,19 @@ def _ota_text(ota) -> str:
     return f" (Einspielen hat nicht geklappt: {ota.get('message') or '?'})"
 
 
+W600_PLAN = {"device": "auf dem Thermostat", "sending": "kommt gerade auf das Thermostat", "app": "von der App",
+             "waiting": "kommt auf das Thermostat, sobald Automatik läuft",
+             "failed": "von der App, das Übertragen auf das Thermostat hat nicht geklappt"}
+
+
+def _w600_text(w: dict) -> str:
+    """How an Aqara W600 regulates and where its plan is, for the overview (heizapp.w600.Thermostat.info)."""
+    plan = W600_PLAN.get(w.get("plan_state"), "keiner") + (f" ({w['plan_why']})" if w.get("plan_why") else "")
+    return (f"regelt selbst nach dem {'Raumfühler' if w.get('room') else 'eigenen Fühler'}, Heizplan: {plan}"
+            + (", schaltet selbst danach um" if w.get("plan_runs") else "")
+            + (", sein eigener Wochenplan läuft" if w.get("own_plan") else ""))
+
+
 def _regulation_text(r) -> str:
     """How a thermostat regulates, for the overview (see trv.regulation): „regelt sanft“, „regelt in Stufe 3 (…)“,
     „regelt gleichmäßig (…)“ (heizapp.valve)."""
@@ -460,7 +473,7 @@ class Support:
                          f"Batterie {h['battery']} %" if h["battery"] is not None else "Batterie ?",
                          f"Funk {h['signal']}" if h["signal"] is not None else "Funk ?"]
                 extra += [f"Störung: {', '.join(h['faults'])}"] if h["faults"] else []
-                extra.append(_regulation_text(h.get("regulation")))
+                extra.append(_w600_text(h["w600"]) if h.get("w600") else _regulation_text(h.get("regulation")))
             else:
                 extra = [f"Token: {'ja' if h['writable'] else 'nein (nur Anzeige)'}"]
             if h["firmware"]:

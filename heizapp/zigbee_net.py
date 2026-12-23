@@ -94,7 +94,8 @@ THERMOSTAT_KEYS = frozenset({
                                            "sunday")),
     "position", "sensor", "external_temperature_problem", "local_temperature_internal", "window_open", "window_detection",
     "valve_alarm", "voltage", "calibrated", "anti_freeze_temperature", "schedule", "preset", "override_active",
-    "temperature_control_abnormal_notification"})
+    "temperature_control_abnormal_notification", "schedule_upload_status", "temperature_setpoint_hold_duration",
+    *(f"preset_{name}_temperature" for name in ("home", "away", "sleep", "vacation", "wind_down"))})
 # … and of a plug with power metering (the names of the SONOFF S60ZBTPF in Zigbee2MQTT; others use the same)
 PLUG_KEYS = frozenset({"state", "power", "current", "voltage", "energy", "energy_today", "energy_yesterday",
                        "energy_month", "power_on_behavior", "linkquality", "update", "last_seen"})
@@ -124,6 +125,8 @@ OTA = "device/ota_update/update"   # Zigbee2MQTT answers this request only when 
 OTA_START = 10 * 60        # seconds Zigbee2MQTT may take to begin a firmware update before the app gives up on it …
 OTA_GRACE = 2 * 60         # … and to answer after the device stopped reporting its progress
 OTA_KEEP = 24 * 3600       # seconds the result of a firmware update stays on the page
+OTA_CHECK = "device/ota_update/check"   # „is there a newer firmware?“: Zigbee2MQTT wakes the device for it …
+OTA_CHECK_WAIT = 100.0     # … gives it 60 seconds to answer, then reads its list on the Internet
 
 
 def _json(payload: bytes):
@@ -717,9 +720,13 @@ class ZigbeeNet:
             if ieee is None or (ieee not in self._devices and len(self._values) >= MAX_DEVICES):
                 return
             self._values.setdefault(ieee, {}).update({k: v for k, v in values.items() if v is not None})
-            state = self._states.setdefault(ieee, {"values": {}, "heard": 0.0, "seq": 0, "boost_since": None})
+            state = self._states.setdefault(ieee, {"values": {}, "heard": 0.0, "seq": 0, "boost_since": None,
+                                                   "upload_since": None})
             if kept.get("temporary_mode_mode") == "boost" and state["values"].get("temporary_mode_mode") != "boost":
                 state["boost_since"] = heard
+            upload = kept.get("schedule_upload_status")   # a W600's weekly plan on its way to it (heizapp.w600)
+            if upload is not None and upload != state["values"].get("schedule_upload_status"):
+                state["upload_since"] = now
             state["values"] = {**state["values"], **kept}
             update, job = kept.get("update"), self._ota.get(ieee)
             if isinstance(update, dict) and update.get("state") == "updating" and job and job["result"] is None:
@@ -959,6 +966,15 @@ class ZigbeeNet:
             raise ActionError(f"Die Nachricht an Zigbee2MQTT ging nicht hinaus ({_reason(exc)}).", 503) from exc
         log.debug("Zigbee: Firmware-Update für %s angefordert (Firmware bisher %s)", ieee, device["firmware"] or "?")
 
+    def newer_firmware(self, ieee: str) -> bool | None:
+        """Ask Zigbee2MQTT whether its list has a newer firmware for a device: it wakes the device to hear its version and
+        says the result in the device's state too (update). None: no answer, or Zigbee2MQTT could not find out."""
+        try:
+            return self._request(OTA_CHECK, {"id": ieee}, OTA_CHECK_WAIT, quiet=True).get("update_available") is True
+        except ActionError as exc:
+            log.info("Zigbee: Frage nach neuer Firmware für %s blieb ohne Ergebnis – %s", ieee, exc)
+            return None
+
     def updating(self) -> str | None:
         """The device whose firmware is being updated right now – None if none."""
         with self._lock:
@@ -1091,14 +1107,16 @@ class ZigbeeNet:
                     "heard": state["heard"] or None, "seq": state["seq"]}
 
     def thermostat(self, ieee: str) -> dict | None:
-        """What the app knows of a device: {device (None if not paired), values, heard, seq, boost_since}."""
+        """What the app knows of a device: {device (None if not paired), values, heard, seq, boost_since, upload_since (when
+        schedule_upload_status got its present value)}."""
         with self._lock:
             state, device = self._states.get(ieee), self._devices.get(ieee)
             if state is None and device is None:
                 return None
-            state = state or {"values": {}, "heard": 0.0, "seq": 0, "boost_since": None}
+            state = state or {"values": {}, "heard": 0.0, "seq": 0, "boost_since": None, "upload_since": None}
             return {"device": dict(device) if device else None, "values": dict(state["values"]),
-                    "heard": state["heard"], "seq": state["seq"], "boost_since": state["boost_since"]}
+                    "heard": state["heard"], "seq": state["seq"], "boost_since": state["boost_since"],
+                    "upload_since": state["upload_since"]}
 
     # ------------------------------------------------------------------ the switches and groups (heizapp.service)
     def buttons(self) -> list[dict]:
@@ -1282,8 +1300,9 @@ class ZigbeeNet:
                     return None
                 self._news.wait(min(left, 1.0))
 
-    def _request(self, what: str, body: dict, wait: float) -> dict:
-        """Ask Zigbee2MQTT (bridge/request/<what>) and wait for its answer to exactly this request."""
+    def _request(self, what: str, body: dict, wait: float, quiet: bool = False) -> dict:
+        """Ask Zigbee2MQTT (bridge/request/<what>) and wait for its answer to exactly this request. quiet: a refusal is
+        nothing to warn of."""
         transaction = secrets.token_hex(6)
         with self._lock:
             client, gone = self._client, self._gone
@@ -1313,7 +1332,7 @@ class ZigbeeNet:
                 self._waiting.pop(transaction, None)
         if answer.get("status") != "ok":
             detail = _text(answer.get("error"), 300) or "ohne Meldung"
-            log.warning("Zigbee: %s hat nicht geklappt – Zigbee2MQTT meldet: %s", what, detail)
+            (log.info if quiet else log.warning)("Zigbee: %s hat nicht geklappt – Zigbee2MQTT meldet: %s", what, detail)
             raise ActionError(_failure(detail), 502)
         return answer.get("data") if isinstance(answer.get("data"), dict) else {}
 

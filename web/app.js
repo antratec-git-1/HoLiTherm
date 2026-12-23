@@ -2627,8 +2627,11 @@ function planRow(g, writable) {
   const options = ['<option value="">– kein Heizplan –</option>'].concat(state.plans.map(p =>
     `<option value="${esc(p.id)}" ${p.id === r.plan ? "selected" : ""}>${esc(p.name)}</option>`)).join("");
   let hint = "Kein Heizplan zugeordnet.";
+  const byApp = r.plan ? g.heaters.filter(h => h.w600 && h.w600.plan_state !== "device") : [];   // not on these W600 (yet)
   if (r.plan) hint = r.plan_outdated ? "⚠︎ Plan ist noch nicht (vollständig) auf den Heizungen – „Senden“ tippen."
-                                     : `Auf den Heizungen seit ${fmtTime(r.plan_sent_at)}.`;
+    : byApp.length ? `Gesendet: ${fmtTime(r.plan_sent_at)}. ` + byApp.map(h => h.w600.plan_state === "sending"
+        ? `„${h.name}“ bekommt ihn gerade, so lange schaltet die App.` : `Bei „${h.name}“ schaltet die App danach um.`).join(" ")
+    : `Auf den Heizungen seit ${fmtTime(r.plan_sent_at)}.`;
   return `<div class="plan-row">
       <select data-action="room-plan" aria-label="Heizplan">${options}</select>
       <button data-action="send-plan" ${r.plan && writable ? "" : "disabled"}>Senden</button>
@@ -2733,7 +2736,9 @@ function renderPlans(el) {
   setHTML(el, `<article class="card">
       <div class="card-head"><h2>Heizpläne</h2><button class="primary" data-action="plan-new">Neuer Heizplan</button></div>
       <p class="hint">Pläne werden hier verwaltet, unter „Räume“ einem Raum zugeordnet und an dessen Heizungen gesendet.
-      „Senden“ stellt sie auch gleich auf „Automatik“ – so führen sie den Plan selbst aus, auch wenn diese App nicht läuft.</p>
+      „Senden“ stellt sie auch gleich auf „Automatik“ – so führen sie den Plan selbst aus, auch wenn diese App nicht läuft.${
+        state.heaters.some(h => h.w600) ? ` Der Aqara W600 bekommt ihn erst ein paar Minuten später. Hat ein Plan mehr als 5
+      verschiedene Temperaturen, passt er nicht auf ihn: dann schaltet die App für ihn um.` : ""}</p>
     </article>` + state.plans.map(p => `<article class="card" data-plan="${esc(p.id)}">
       <div class="card-head"><h2>${esc(p.name)}</h2></div>
       ${weekBars(p.days)}
@@ -4290,16 +4295,27 @@ const W600_CALIBRATED = { ready: "eingemessen", not_ready: "noch nicht eingemess
                           error: "hat nicht geklappt" };
 
 function w600HTML(h) {
-  // the Aqara W600 (heizapp.w600): the app runs its plan, it says its valve's opening when asked (every 5 minutes),
-  // it regulates by its own sensor or the room sensor's value the app gives it, and measures its valve on request
+  // the Aqara W600 (heizapp.w600): it gets the app's plan (until it has it the app runs it), it says its valve's opening
+  // when asked (every 5 minutes), it regulates by its own sensor or the room sensor's value the app gives it, and measures
+  // its valve on request
   const w = h.w600, sending = busy.has("w600:" + h.id), off = !h.online || sending ? "disabled" : "";
+  const muted = text => ` <span class="muted">· ${text}</span>`, auto = h.mode === "auto";
+  const byApp = "von der App" + (auto ? " · Automatik läuft – zu jeder Wechselzeit stellt die App die Temperatur ein" : "");
   const plan = w.own_plan_ends ? "Ab Werk läuft sein eigener Wochenplan – die App schaltet ihn gleich aus"
-    : w.own_plan ? `<span class="error-text">Sein eigener Wochenplan ist eingeschaltet.</span>
-      <span class="muted">· Für den Plan der App „Automatik“ wählen.</span>`
-    : w.plan ? `von der App${h.mode === "auto" ? " · Automatik läuft – zu jeder Wechselzeit stellt die App die Temperatur ein"
-      : ""}` : "–";
-  const hint = w.own_plan && !w.own_plan_ends ? ""
-    : ' <span class="muted">· den Heizplan bekommt er über seinen Raum („Räume“ › Senden)</span>';
+    : w.own_plan ? `<span class="error-text">Sein eigener Wochenplan ist eingeschaltet.</span>${
+        muted("Für den Plan der App „Automatik“ wählen.")}`
+    : w.plan_state === "device" ? "auf dem Thermostat" + (w.plan_runs
+        ? " · Automatik läuft – er schaltet selbst um, auch wenn der Pi aus ist"
+        : auto ? " · Automatik läuft – gerade stellt die App die Temperatur ein" : "")
+    : w.plan_state === "sending" ? `kommt gerade auf das Thermostat …${muted("ein paar Minuten, so lange schaltet die App")}`
+    : w.plan_state === "waiting" ? `von der App${muted("kommt auf das Thermostat, sobald „Automatik“ läuft")}`
+    : w.plan_state === "failed" ? `${byApp} · <span class="error-text">Das Übertragen auf das Thermostat hat nicht
+        geklappt.</span>${muted("Zum Wiederholen beim Raum auf „Senden“ tippen („Räume“).")}`
+    : w.plan_state === "app" ? byApp + muted(w.plan_why ? `Auf das Thermostat passt er nicht: ${esc(w.plan_why)}.`
+        : "Mit „Senden“ beim Raum („Räume“) kommt er auf das Thermostat selbst.")
+    : "–";
+  const hint = !w.plan_state || w.plan_state === "device" && !w.own_plan
+    ? muted("den Heizplan bekommt er über seinen Raum („Räume“ › Senden)") : "";
   const valve = h.valve != null ? `jetzt ${h.valve} % offen <span class="muted">· gemessen${w.position_at
       ? " " + esc(fmtTime(w.position_at)) + " Uhr" : ""}</span>`
     : `<span class="muted">${h.online ? "die App fragt alle 5 Minuten nach – noch keine Antwort" : "–"}</span>`;
@@ -4410,6 +4426,9 @@ function firmwareHTML(h) {  // the firmware and its update: start, progress (rep
       : other ? `einspielen, wenn „${other.name}“ fertig ist` : "";
     more += ` · Update verfügbar ${why ? `<span class="muted">(${esc(why)})</span>` : `<button class="small"
       data-action="trv-firmware">${o && o.state === "failed" ? "Noch einmal versuchen" : "Firmware einspielen …"}</button>`}`;
+  } else if (h.w600 && !o) {   // the others ask for a newer one by themselves
+    more = ` <span class="muted">· die App fragt einmal am Tag nach einer neueren${h.w600.fw_asked
+      ? ` – zuletzt ${esc(fmtTime(h.w600.fw_asked))} Uhr, keine gefunden` : ""}</span>`;
   }
   const p = h.restore && h.restore.paired ? h.restore : null;   // it was paired again: off at its wheel for that
   return `<dt>Firmware</dt><dd>${esc(h.firmware ?? "–")}${more}</dd>${!p ? "" : `<dt>Neu angelernt</dt><dd>${

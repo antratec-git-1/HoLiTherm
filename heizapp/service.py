@@ -765,9 +765,9 @@ class Service:
         return round(sum(temps) / len(temps), 2) if temps else None
 
     def _w600_tick(self, now: float | None = None) -> None:
-        """The W600s (heizapp.w600) at every poll: the app asks for the valve's position, ends a boost, sets the plan's
-        temperature at its change points and gives the room sensor's value. What has to be written goes to the pool;
-        while a firmware update runs or its settings come back, nothing."""
+        """The W600s (heizapp.w600) at every poll: the app asks for the valve's position, ends a boost, brings the plan onto
+        it and looks after its changes, gives the room sensor's value and asks once a day for a newer firmware. What has to
+        be written goes to the pool; while a firmware update runs or its settings come back, nothing."""
         now = time.time() if now is None else now
         for e in [x for x in self.entries if x.zigbee and x.w600]:
             with self._restore_lock:
@@ -784,6 +784,11 @@ class Service:
         """A job of a W600's tick – in the pool: it may take a minute. A failure is said once, not at every try."""
         try:
             said = job.run()
+        except w600.GaveUp as exc:   # no further try: its words say what holds instead
+            e.device.failed = False
+            log.warning("Thermostat %s: %s", self._who(e), exc)
+            self._step(e, "fehler", str(exc))
+            return
         except Exception as exc:
             if not e.device.failed:
                 e.device.failed = True
@@ -794,6 +799,8 @@ class Service:
                                         f"{w600.RETRY_AFTER // 60} Minuten")
             return
         e.device.failed = False
+        if said == "":   # there was nothing left to do
+            return
         (log.debug if job.quiet else log.info)("Thermostat %s: %s", self._who(e), said or job.what)
         if not job.quiet:
             self._step(e, "app", _first_up(said or job.what))
@@ -1010,6 +1017,8 @@ class Service:
             raise ActionError("Die neue Firmware wird schon eingespielt.", 409)
         if not info["update"]:
             raise ActionError("Für dieses Thermostat gibt es gerade keine neue Firmware.", 409)
+        if e.w600 and e.device.transferring():
+            raise ActionError("Gerade kommt der Heizplan auf das Thermostat – bitte in ein paar Minuten noch einmal.", 409)
         if info["battery"] is None or info["battery"] < trv.OTA_BATTERY:
             raise ActionError(f"Zum Einspielen braucht die Batterie mindestens {trv.OTA_BATTERY} % (jetzt "
                               f"{info['battery'] if info['battery'] is not None else '?'} %) – bitte zuerst neue "
@@ -1426,7 +1435,7 @@ class Service:
 
     @staticmethod
     def _runs_plan(e: HeaterState) -> bool:
-        """In „Automatik“ with the app's plan (plan 1) – the W600 holds no plan of its own, the app runs it."""
+        """In „Automatik“ with the app's plan (plan 1) – the W600 has no places for plans, only this one."""
         v = e.values
         return v.get("operating_mode") == 1 and (e.w600 or v.get("heating_plan") == DEVICE_PLAN_SLOT - 1)
 
@@ -1464,15 +1473,18 @@ class Service:
 
         def write(e: HeaterState) -> str:
             changed = e.device.write_plan(DEVICE_PLAN_SLOT, windows)
-            text = f"übertragen ({len(changed)} Tag(e) geändert)" if changed else "war bereits aktuell"
-            if self._runs_plan(e):
+            text = f"{'übernommen' if e.w600 else 'übertragen'} ({len(changed)} Tag(e) geändert)" if changed \
+                else "war bereits aktuell"
+            runs, more = self._runs_plan(e), e.device.plan_text() if e.w600 else ""
+            if runs and not e.w600:   # the W600 is told in any case: the plan's temperature holds at once
                 return text
             try:
                 e.device.set_mode("auto", plan=DEVICE_PLAN_SLOT)
             except (DeviceError, coap.CoapError, ValueError) as exc:
                 raise DeviceError(f"Heizplan {text}, aber Automatik hat nicht geklappt: {exc}") from None
             self._heater_meta_set(e, "before_off", None)
-            return f"{text}, auf Automatik gestellt"
+            words = [*([] if more == w600.PLAN_COMES and not changed else [text]), *([] if runs else ["auf Automatik gestellt"])]
+            return " – ".join(x for x in (", ".join(words), more) if x)
         targets = self._targets("room", room_id)
         for e in targets:
             problems = e.device.plan_problems(windows, e.values.get("antifrost_sp")) if e.zigbee else []
@@ -5235,7 +5247,8 @@ class Service:
             view["valve"] = e.device.opening() if e.online else None   # per cent, from its positions (None: „sanft“) –
             if e.w600:                                                 # the W600's as it answered the app's question
                 view["w600"].update(room_temp=self._room_sensor_temp(e.id),
-                                    position_at=self._iso(view["w600"]["position_at"]))
+                                    position_at=self._iso(view["w600"]["position_at"]),
+                                    fw_asked=self._iso(view["w600"]["fw_asked"]))
         return view
 
 
