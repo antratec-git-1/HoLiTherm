@@ -22,7 +22,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from fake_mqtt import FakeBroker, FakeZ2M, thermostat, w600 as w600_device  # noqa: E402
+from fake_mqtt import FakeBroker, FakeZ2M, thermostat, w600 as w600_device, w600_state  # noqa: E402
 from heizapp import trv, w600  # noqa: E402
 from heizapp.server import make_server  # noqa: E402
 from heizapp.service import ActionError, Service  # noqa: E402
@@ -153,7 +153,8 @@ class W600Test(Base):
                           "regulation": None, "paired": True, "host": "Zigbee", "hostname": "Aqara W600 (WT-A03E)",
                           "firmware": "0.0.0_0027", "serial": IEEE, "error": None, "valve": None,
                           "w600": {"position_at": None, "room": False, "external": False, "calibrated": None,
-                                   "own_plan": False, "plan": False, "internal_temp": 20.5, "room_temp": None}})
+                                   "own_plan": False, "own_plan_ends": False, "plan": False, "internal_temp": 20.5,
+                                   "room_temp": None}})
         self.assertEqual(self.conf.read_text(), "")   # thermostats never go into heizungen.conf
         self.assertEqual(self.z2m.commands, [])        # looking costs the W600 nothing
         self.assertNotIn(IEEE, self.service.store.data["heaters"])   # nothing kept of it yet
@@ -279,6 +280,20 @@ class W600Test(Base):
         self.assertIsNone(e.device.opening())
         self.assertIsNone(self.heater()["valve"])
 
+    def test_a_new_position_said_unasked_counts(self):
+        """Seen at a real W600: after a new temperature it says a new opening by itself."""
+        e = self.service._entry(IEEE)
+        self.z2m.valves[IEEE] = 32
+        self.look(time.time())
+        until(lambda: e.device.opening() == 32)
+        long_ago = e.device._position_at = time.time() - 14 * 60
+        self.z2m.report(IEEE, local_temperature=21.0)   # Zigbee2MQTT repeats 32 with another word: as old as before
+        until(lambda: self.net.thermostat(IEEE)["values"].get("local_temperature") == 21.0)
+        self.assertEqual((e.device.opening(), e.device._position_at), (32, long_ago))
+        self.z2m.report(IEEE, position=34.8)
+        until(lambda: e.device.opening() == 35)
+        self.assertLess(time.time() - e.device._position_at, 5)
+
     def test_an_old_position_does_not_count(self):
         e = self.service._entry(IEEE)
         self.z2m.asleep.add(IEEE)
@@ -346,7 +361,18 @@ class W600Test(Base):
         self.assertEqual(self.heater()["faults"], [])
         self.z2m.w600_fallback(IEEE)   # 75 minutes without a value: it takes its own sensor again
         until(lambda: self.net.thermostat(IEEE)["values"]["external_temperature_problem"] is True)
-        self.assertEqual(self.heater()["faults"], ["Wert vom Raumfühler kam nicht an – regelt nach dem eigenen Fühler"])
+        h = self.heater()
+        self.assertEqual(h["faults"], ["Wert vom Raumfühler kam nicht an – regelt nach dem eigenen Fühler"])
+        self.assertEqual(h["w600"]["internal_temp"], 20.5)
+
+    def test_what_its_own_sensor_measures(self):
+        """The real one says 0 °C in local_temperature_internal while it regulates by its own sensor (23.12.2026)."""
+        self.assertEqual(self.net.thermostat(IEEE)["values"]["local_temperature_internal"], 0)
+        self.assertEqual(self.heater()["w600"]["internal_temp"], 20.5)
+        for values, own in (({"sensor": "external", "local_temperature_internal": 19.8}, 19.8),
+                            ({"sensor": "external", "local_temperature_internal": 0}, None),   # then the page says nothing
+                            ({"sensor": "external", "external_temperature_problem": True}, 21.3), ({}, 21.3)):
+            self.assertEqual(w600.Thermostat._own_temp({"local_temperature": 21.3, **values}), own, values)
 
     def test_how_it_regulates_is_its_own(self):
         with self.assertRaises(ActionError) as ctx:
@@ -451,6 +477,114 @@ class MixedTest(Base):
         h = self.heater(NEW)
         self.assertEqual((h["name"], h["hostname"], h["paired"], h["online"]), ("Flur", "Aqara W600 (WT-A03E)", True, True))
         self.assertEqual([h["id"] for h in self.service.state()["heaters"]], [IEEE, SONOFF, NEW])
+
+
+class OwnPlanTest(Base):
+    """A new W600 follows its own weekly plan (the first real one, 23.12.2026) – the app switches it off once after every
+    pairing: until then a temperature from the app holds only for a while."""
+
+    def pair(self) -> str:
+        """A W600 as it comes from the factory joins during a search."""
+        self.z2m.join_kind = "w600"
+        self.net.search(True)
+        ieee = until(lambda: next((i for i in self.net.paired(w600.MODEL) if i != IEEE
+                                   and (self.net.thermostat(i) or {}).get("values")), None))
+        self.service.poll_all()
+        return ieee
+
+    def after(self, ieee: str, seconds: float) -> None:
+        """One look of the poller so many seconds after it joined."""
+        self.service._w600_tick(self.net.joined(ieee) + seconds)
+        until(lambda: not self.service._entry(ieee).device._busy)
+        time.sleep(0.1)
+
+    def kept(self, ieee: str) -> dict:
+        return self.service.store.copy("heaters", ieee, "w600") or {}
+
+    def test_switched_off_a_minute_after_the_pairing(self):
+        ieee = self.pair()
+        h = self.heater(ieee)
+        self.assertEqual((h["setpoint"], h["w600"]["own_plan"], h["w600"]["own_plan_ends"]), (22.0, True, True))
+        self.after(ieee, 59)   # Zigbee2MQTT still asks it for its settings
+        self.assertEqual((self.sets(ieee), self.kept(ieee)), ([], {}))
+        with self.assertLogs("heizapp", "INFO") as said:
+            self.after(ieee, 61)
+        self.assertEqual(self.sets(ieee), [{"system_mode": "heat"}])
+        self.assertIn(f"({ieee}): eigener Wochenplan ausgeschaltet – hält jetzt 22 °C", "\n".join(said.output))
+        self.assertEqual(self.net.thermostat(ieee)["values"]["schedule"], "OFF")
+        h = self.heater(ieee)
+        self.assertEqual((h["mode"], h["setpoint"], h["w600"]["own_plan"], h["w600"]["own_plan_ends"]),
+                         ("manual", 22.0, False, False))
+        self.after(ieee, 120)
+        self.assertEqual(len(self.sets(ieee)), 1)
+        self.assertEqual(self.sets(), [])   # the other one was not touched
+
+    def test_someone_who_switches_it_on_again_keeps_it(self):
+        ieee = self.pair()
+        self.after(ieee, 61)
+        self.z2m.report(ieee, system_mode="auto", schedule="ON")   # on the page of Zigbee2MQTT
+        until(lambda: self.net.thermostat(ieee)["values"]["schedule"] == "ON")
+        self.after(ieee, 600)
+        self.assertEqual(self.sets(ieee), [{"system_mode": "heat"}])
+        h = self.heater(ieee)
+        self.assertEqual((h["w600"]["own_plan"], h["w600"]["own_plan_ends"]), (True, False))
+
+    def test_a_plan_from_the_app_in_the_first_minute(self):
+        ieee = self.pair()
+        plan = self.service.create_plan({"name": "Alltag", "days": week(ALLTAG)})["id"]
+        room = self.service.create_room({"name": "Diele", "heaters": [ieee]})["id"]
+        self.service.update_room(room, {"plan": plan})
+        self.assertTrue(self.service.send_plan(room)["results"][0]["ok"])
+        self.assertEqual(self.sets(ieee), [{"system_mode": "heat", "occupied_heating_setpoint": 17}])
+        self.after(ieee, 61)   # nothing is left to do
+        self.assertEqual(len(self.sets(ieee)), 1)
+        self.assertEqual((self.heater(ieee)["mode"], self.heater(ieee)["w600"]["own_plan"]), ("auto", False))
+
+    def test_switched_off_meanwhile_it_stays_off(self):
+        """„Aus“ on the page while the app's own command is on its way must win."""
+        ieee = self.pair()
+        e = self.service._entry(ieee)
+        job = e.device.tick(self.net.joined(ieee) + 61, None)
+        self.service.set_mode("heater", ieee, "off")
+        self.assertEqual(job.run(), "eigener Wochenplan ausgeschaltet")
+        self.assertEqual(self.sets(ieee), [{"system_mode": "off"}])
+        self.assertEqual(self.heater(ieee)["mode"], "off")
+
+    def test_no_answer_and_again_after_two_minutes(self):
+        ieee = self.pair()
+        self.z2m.lost[ieee] = 3
+        with self.assertLogs("heizapp", "WARNING") as said:
+            self.after(ieee, 61)
+        self.assertIn(f"eigener Wochenplan ausgeschaltet – nicht übernommen ({w600.NOT_ANSWERED})", said.output[0])
+        self.assertEqual((self.kept(ieee), self.heater(ieee)["w600"]["own_plan_ends"]), ({}, True))
+        self.after(ieee, 61 + 125)
+        self.assertEqual((len(self.sets(ieee)), self.heater(ieee)["w600"]["own_plan"]), (4, False))
+
+    def test_paired_again_it_follows_the_plan_of_the_app(self):
+        """Reset and paired again before the app had heard its settings: they cannot come back, but the app's plan does."""
+        ieee = self.pair()
+        plan = self.service.create_plan({"name": "Alltag", "days": week(ALLTAG)})["id"]
+        room = self.service.create_room({"name": "Diele", "heaters": [ieee]})["id"]
+        self.service.update_room(room, {"plan": plan})
+        self.service.send_plan(room)
+        self.service._entry(ieee).device.memo.put(own_off=time.time())
+        time.sleep(0.02)
+        with mock.patch.object(w600.Thermostat, "keep_settings", return_value={}):
+            self.net.search(True)
+        with self.z2m.lock:
+            self.z2m.states[ieee] = w600_state(setpoint=26, new=True)
+        before = self.net.joined(ieee)
+        self.z2m.pair_again(ieee, leaves=True)
+        until(lambda: (self.net.joined(ieee) or 0) > before and ieee in self.net.paired(w600.MODEL)
+              and ((self.net.thermostat(ieee) or {}).get("values") or {}).get("schedule") == "ON")
+        self.service.poll_all()
+        self.assertEqual(self.service._restore, {})
+        del self.z2m.commands[:]
+        self.after(ieee, 61)
+        self.assertEqual(self.sets(ieee), [{"system_mode": "heat"}])
+        self.after(ieee, 71)
+        self.assertEqual(self.sets(ieee)[1:], [{"occupied_heating_setpoint": 17}])
+        self.assertEqual((self.heater(ieee)["mode"], self.heater(ieee)["setpoint"]), ("auto", 17.0))
 
 
 class ApiTest(Base):

@@ -108,10 +108,10 @@ def _regulation_text(r) -> str:
     if r.get("mode") == "stufen":
         return "regelt in " + trv.stufen_text(r.get("heat"), r.get("idle"), r.get("spielraum"))
     if r.get("mode") == "gleich":
-        state = {"auf": "heizt gerade auf", "zu": "in den Pausen gerade zu"}.get(r.get("phase"), "gleichmäßig")
+        state = {"auf": "heizt gerade auf", "zu": "gerade zu"}.get(r.get("phase"), f"etwa {r.get('p')} % offen")
         learned = ", ".join(f"{p} % bei {t:g} °C".replace(".", ",") for t, p in r.get("learned") or [])
-        return (f"regelt gleichmäßig ({state}: Ventil {r.get('heat')} %, in den Pausen {r.get('idle')} %"
-                + (f"; gelernt: {learned}" if learned else "") + ")")
+        return (f"regelt gleichmäßig ({state}; Werte im Thermostat: beim Heizen {r.get('heat')} %, in den Pausen "
+                f"{r.get('idle')} %" + (f"; gelernt: {learned}" if learned else "") + ")")
     return {"sanft": "regelt sanft", "werk": "regelt ab Werk (ganz auf, ganz zu)"}.get(r.get("mode"), "Regelung ?")
 
 

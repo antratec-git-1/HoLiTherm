@@ -2,15 +2,17 @@
 heizapp.trv.Thermostat (und damit wie eine AeroFlow), ab 0.5.9.
 
 Ab Werk spricht der W600 Matter über Thread. Für Zigbee stellt man ihn einmal mit der Aqara-App um (Handy mit
-Bluetooth, Aqara-Konto): Die App spielt dabei die Zigbee-Firmware auf, danach meldet er sich zum Anlernen. Über Matter
-meldet er weder, wie weit sein Ventil offen ist, noch, ob er heizt, und er nimmt keinen Raumfühler an (Recherche vom
-19.12.2026) – über Zigbee kann er beides.
+Bluetooth, Aqara-Konto): Die App spielt dabei die Zigbee-Firmware auf, danach meldet er sich zum Anlernen. Mit seiner
+Taste geht das nicht: 10 Sekunden halten löscht nur sein Netz, und zeigt er „F1“, misst er mit dreimal Drücken sein
+Ventil ein. Über Matter meldet er weder, wie weit sein Ventil offen ist, noch, ob er heizt, und er nimmt keinen
+Raumfühler an (Recherche vom 19.12.2026) – über Zigbee kann er beides.
 
 Die Namen der Werte stehen in der Gerätedefinition (zigbee-herdsman-converters: src/devices/lumi.ts, WT-A03E, und
 src/lib/lumi.ts, createW600…; gelesen am 19.12.2026, in Zigbee2MQTT 2.14.3 enthalten):
 
   App                       Zigbee2MQTT beim WT-A03E
-  room_temp                 local_temperature (°C – mit Raumfühler dessen Wert)
+  room_temp                 local_temperature (°C – mit Raumfühler dessen Wert). Was sein eigener Fühler dann misst,
+                            steht in local_temperature_internal; ohne Raumfühler sagt der echte dort 0 °C (23.12.2026)
   setpoint, manual_sp       occupied_heating_setpoint (5–30 °C, Schritt 0,5)
   Ein / Aus                 system_mode "heat" / "off" ("auto" ist sein eigener Wochenplan – den nutzt die App nicht)
   heater_state              running_state "heat" / "idle" (Zigbee2MQTT leitet es aus der Ventilstellung ab)
@@ -33,13 +35,19 @@ deshalb zu jedem Wechsel des Plans die Temperatur ein; was jemand dazwischen än
 zum nächsten Wechsel. Boost: 30 °C für die gewählte Zeit, danach zurück. Ist der Pi aus, bleibt der W600 auf der
 letzten Temperatur.
 
+Sein eigener Wochenplan läuft ab Werk schon (der echte am 23.12.2026: system_mode "auto", schedule "ON"). Solange er
+läuft, gilt eine Temperatur von der App nur vorübergehend (temperature_setpoint_hold_duration, ab Werk 120 Minuten),
+dann übernimmt er wieder. Deshalb schaltet die App ihn einmal nach jedem Anlernen aus (ab 0.5.23). Schaltet ihn danach
+jemand auf der Seite von Zigbee2MQTT wieder ein, lässt sie ihn laufen.
+
 Er schläft und fragt seinen Elternknoten nur etwa alle 5 Sekunden nach Neuem. Zigbee2MQTT 2.14.3 schickt Befehle
 direkt, und manche gehen dabei verloren (zigbee-herdsman-converters #13242, ein Entwurf). Ein Befehl geht deshalb bis
 zu dreimal hinaus, bis Zigbee2MQTT den neuen Wert meldet.
 
 Was die App sich je W600 merkt (Memo – in data.json heaters[<IEEE>]["w600"]): auto (die App führt den Plan), plan (die
 Fenster je Tag, wie send_plan sie schickt), applied (der Wechsel des Plans, den sie zuletzt eingestellt hat), boost
-(bis wann, und die Temperatur danach), room (nach dem Raumfühler regeln).
+(bis wann, und die Temperatur danach), room (nach dem Raumfühler regeln), own_off (wann sie seinen eigenen Wochenplan
+zuletzt ausgeschaltet hat).
 """
 from __future__ import annotations
 
@@ -68,6 +76,7 @@ ROOM_EVERY = 15 * 60        # seconds: the room sensor's value goes out at least
 ROOM_SOON = 5 * 60          # … after a change of ROOM_STEP already after this many seconds
 ROOM_STEP = 0.2             # °C
 RETRY_AFTER = 2 * 60        # seconds before the app tries again what it could not write
+NEW_QUIET = 60              # seconds a new one is left alone: Zigbee2MQTT asks it for all its settings (took 54 s)
 NOT_ANSWERED = ("Das Thermostat hat nach drei Versuchen nicht geantwortet – vielleicht ist es zu weit vom Pi weg. "
                 "Bitte gleich noch einmal versuchen.")
 NO_PLAN = ("Der W600 hat noch keinen Heizplan von der App – bitte zuerst über seinen Raum senden („Räume“ › "
@@ -171,6 +180,7 @@ class Thermostat:
         self._position_asked = 0.0           # … of the last question for the valve's position
         self._position_seq: int | None = None   # what Zigbee2MQTT had said before it – the next word is the answer
         self._position_at: float | None = None  # when the W600 last answered with its position
+        self._position_seen: float | None = None   # the position in its state at the last look
         self._calibrating_until = 0.0        # after „Ventil einmessen“ the app asks along until then
         self._busy = False                   # a job of tick() is out (a plan's change point, a boost's end, a value)
         self._retry = 0.0                    # before then tick() tries nothing again after a failure
@@ -203,12 +213,17 @@ class Thermostat:
     def _note_position(self, st: dict) -> None:
         """The first word of the W600 within POSITION_ANSWER seconds after a question for its position is taken as the
         answer: from then on the position in its state counts as fresh. Zigbee2MQTT repeats the last known position
-        with every word – a word much later may come without an answer."""
+        with every word – a word much later may come without an answer. Another position than before is fresh in any
+        case: the real one says it unasked after a new temperature."""
+        position, heard = _number(st["values"].get("position")), st["heard"] or time.time()
         if self._position_seq is not None and st["seq"] > self._position_seq:
-            heard = st["heard"] or time.time()
-            if heard - self._position_asked <= POSITION_ANSWER and _number(st["values"].get("position")) is not None:
+            if heard - self._position_asked <= POSITION_ANSWER and position is not None:
                 self._position_at = heard
             self._position_seq = None
+        if position is not None:
+            if self._position_seen is not None and position != self._position_seen:
+                self._position_at = heard
+            self._position_seen = position
 
     def _boost_left(self, memo: dict) -> int | None:
         b = memo.get("boost")
@@ -245,7 +260,8 @@ class Thermostat:
     def info(self) -> dict:
         """What the setup shows beyond the AeroFlow's values, as heizapp.trv.Thermostat.info – regulation None (the W600
         regulates itself), and w600: when it last said its valve's position, whether the app gives it the room
-        sensor's value (room) and it takes one (external), its calibration, whether its own weekly plan runs."""
+        sensor's value (room) and it takes one (external), its calibration, whether its own weekly plan runs (own_plan)
+        and the app switches it off presently (own_plan_ends), what its own sensor measures (internal_temp)."""
         st = self.net.thermostat(self.ieee) or {}
         v, device, memo = st.get("values") or {}, st.get("device"), self.memo.get()
         if st:
@@ -269,8 +285,16 @@ class Thermostat:
                 "w600": {"position_at": self._position_at if self.opening() is not None else None,
                          "room": bool(memo.get("room")), "external": v.get("sensor") == "external",
                          "calibrated": v.get("calibrated") if v.get("calibrated") in CALIBRATED else None,
-                         "own_plan": v.get("system_mode") == "auto", "plan": bool(memo.get("plan")),
-                         "internal_temp": _number(v.get("local_temperature_internal"))}}
+                         "own_plan": v.get("system_mode") == "auto", "own_plan_ends": self._own_plan_due(memo, v),
+                         "plan": bool(memo.get("plan")), "internal_temp": self._own_temp(v)}}
+
+    @staticmethod
+    def _own_temp(v: dict) -> float | None:
+        """What its own sensor measures (°C). While it regulates by it that is local_temperature – the real one says 0 °C
+        in local_temperature_internal then, which only counts with the room sensor's value."""
+        if v.get("sensor") != "external" or v.get("external_temperature_problem") is True:
+            return _number(v.get("local_temperature"))
+        return _number(v.get("local_temperature_internal")) or None
 
     def opening(self) -> int | None:
         """How far the valve is open (per cent), as the W600 said it at the last question – None before an answer or
@@ -289,11 +313,14 @@ class Thermostat:
         return {"smart": None, "heat": None, "idle": None, "spielraum": None, "heating": v.get("running_state") == "heat"}
 
     # ---------------------------------------------------------------- commands
-    def _send(self, payload: dict, force: bool = False) -> None:
+    def _send(self, payload: dict, force: bool = False, only: dict | None = None) -> None:
         """Send payload as one command and wait until Zigbee2MQTT reports exactly these values – up to `attempts`
-        times. Nothing is sent if they are so already (force: send anyway)."""
+        times. Nothing is sent if they are so already (force: send anyway), or if it no longer reports the values of
+        only: someone has set it otherwise meanwhile."""
         with self._lock:
             st = self.net.thermostat(self.ieee)
+            if only and not (st and st["values"] and _matches(st["values"], only)):
+                return
             if not force and st and st["values"] and _matches(st["values"], payload):
                 self._keep(payload)
                 return
@@ -384,6 +411,21 @@ class Thermostat:
         self.memo.put(boost=None)
         return "Boost vorbei" + (f" – wieder {_deg(back / 10)}" if _number(back) is not None else "")
 
+    def _own_plan_due(self, memo: dict, values: dict) -> bool:
+        """Its own weekly plan runs, as from the factory, and the app has not switched it off since it was paired."""
+        done = _number(memo.get("own_off"))
+        return values.get("system_mode") == "auto" and (done is None or (self.net.joined(self.ieee) or 0.0) > done)
+
+    def _own_plan_off(self) -> str:
+        """Switch its own weekly plan off, so that what the app sets holds. In Automatik the next look sets the
+        temperature of the app's plan."""
+        self._send({"system_mode": "heat"}, only={"system_mode": "auto"})
+        self.memo.put(own_off=time.time(), applied=None)
+        values = (self.net.thermostat(self.ieee) or {}).get("values") or {}
+        setpoint = _number(values.get("occupied_heating_setpoint"))
+        holds = setpoint is not None and values.get("system_mode") == "heat" and not self.memo.get().get("auto")
+        return "eigener Wochenplan ausgeschaltet" + (f" – hält jetzt {_deg(setpoint)}" if holds else "")
+
     def calibrate(self) -> None:
         """„Ventil einmessen“: the W600 moves its valve once fully open and closed to learn its way (it says how far
         it is in calibrated – the app asks along for a while). Zigbee2MQTT reports no value for it: nothing to wait for."""
@@ -410,9 +452,9 @@ class Thermostat:
     # ---------------------------------------------------------------- the app's look, every few seconds
     def tick(self, now: float, room_temp: float | None, online: bool = True) -> Job | None:
         """One look of the app's poller. Asks for the valve's position every POSITION_EVERY seconds (the answer is
-        not waited for); returns what has to be written – the end of a boost, a change point of the plan, the room
-        sensor's value – as a Job for the pool, or None. One job at a time; after a failure the next try waits
-        RETRY_AFTER seconds."""
+        not waited for); returns what has to be written – the end of a boost, its own weekly plan off, a change point
+        of the plan, the room sensor's value – as a Job for the pool, or None. One job at a time; after a failure the
+        next try waits RETRY_AFTER seconds."""
         st = self.net.thermostat(self.ieee)
         if not online or not st or st["device"] is None or self.net.problem():
             return None
@@ -444,6 +486,10 @@ class Thermostat:
         boost = memo.get("boost")
         if isinstance(boost, dict) and now >= (_number(boost.get("until")) or 0):
             return Job("Boost vorbei", lambda: self._end_boost(memo))
+        if self._own_plan_due(memo, values):
+            if now - (self.net.joined(self.ieee) or 0.0) < NEW_QUIET:
+                return None
+            return Job("eigener Wochenplan ausgeschaltet", self._own_plan_off)
         if memo.get("auto") and memo.get("plan") and not boost and values.get("system_mode") == "heat":
             key, temp = plan_point(memo["plan"], self.clock(), _tenths(values.get("anti_freeze_temperature")))
             if memo.get("applied") != key:

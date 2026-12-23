@@ -330,15 +330,18 @@ def thermostat(ieee: str, interview: str = "SUCCESSFUL") -> dict:
 W600_MODEL = "lumi.airrtc.aeu005"   # the Aqara W600's model_id (its definition: WT-A03E)
 
 
-def w600_state(temperature: float = 20.5, setpoint: float = 21, battery: int = 100) -> dict:
+def w600_state(temperature: float = 20.5, setpoint: float = 21, battery: int = 100, new: bool = False) -> dict:
     """An Aqara W600's state as Zigbee2MQTT publishes it (lumi.ts, WT-A03E) – without its valve's position: that only
-    comes with an answer to a question (…/get), and from then on Zigbee2MQTT repeats it with every word."""
-    return {"local_temperature": temperature, "local_temperature_internal": temperature,
-            "occupied_heating_setpoint": setpoint, "system_mode": "heat", "running_state": "idle",
-            "local_temperature_calibration": 0, "anti_freeze_temperature": 5, "window_detection": "ON",
+    comes with an answer to a question (…/get), and from then on Zigbee2MQTT repeats it with every word. As the first
+    real one (23.12.2026) it says 0 °C for its own sensor while it regulates by it, and a new one, just paired, follows
+    its own weekly plan."""
+    return {"local_temperature": temperature, "local_temperature_internal": 0,
+            "occupied_heating_setpoint": setpoint, "system_mode": "auto" if new else "heat", "running_state": "idle",
+            "local_temperature_calibration": 0, "anti_freeze_temperature": 5, "window_detection": "OFF" if new else "ON",
             "window_open": False, "child_lock": "UNLOCK", "valve_alarm": False,
-            "temperature_control_abnormal_notification": "ON", "sensor": "internal",
-            "external_temperature_problem": False, "schedule": "OFF", "preset": "home", "battery": battery,
+            "temperature_control_abnormal_notification": "OFF" if new else "ON", "sensor": "internal",
+            "external_temperature_problem": False, "schedule": "ON" if new else "OFF", "override_active": False,
+            "preset": "none" if new else "home", "battery": battery,
             "voltage": 3000, "linkquality": 116, "update": {"state": "idle", "installed_version": 27,
                                                             "latest_version": 27}}
 
@@ -884,11 +887,14 @@ class FakeZ2M:
                 if key == "occupied_heating_setpoint":
                     if number and 5 <= value <= 30:
                         new[key] = round(value * 2) / 2
+                        if "system_mode" not in body and state["schedule"] == "ON":
+                            new["override_active"] = True   # holds only for a while, then its own plan goes on
                     else:
                         error = f"{key} {value} out of range"
                 elif key == "system_mode":
                     error = None if value in ("off", "auto", "heat") else f"system_mode {value} unknown"
-                    new[key] = value if error is None else new[key]
+                    if error is None:   # off and heat switch its own weekly plan off
+                        new.update({key: value, "schedule": "ON" if value == "auto" else "OFF", "override_active": False})
                 elif key == "local_temperature_calibration":
                     if number and -5 <= value <= 5:
                         new[key] = round(value, 1)
@@ -910,10 +916,12 @@ class FakeZ2M:
                     if key == "sensor" and value not in ("internal", "external"):
                         error = "sensor must be one of: internal, external"
                     elif key == "sensor":
+                        if value == "internal" and state["sensor"] == "external":
+                            new.update(local_temperature=state["local_temperature_internal"],
+                                       local_temperature_internal=0, external_temperature_problem=False)
+                        elif value == "external" and state["sensor"] == "internal":
+                            new["local_temperature_internal"] = state["local_temperature"]
                         new["sensor"] = value
-                        if value == "internal":
-                            new.update(local_temperature=new["local_temperature_internal"],
-                                       external_temperature_problem=False)
                     elif not number or not -40 <= value <= 125:
                         error = "external_temperature_input must be between -40 and 125"
                     elif body.get("sensor", state["sensor"]) != "external":
@@ -1093,9 +1101,10 @@ class FakeZ2M:
                 new["occupied_heating_setpoint"] = self.plan_now(plans[new["schedule_active_group"]])
             if "schedule_group_to_edit" in body and not any(k.startswith("weekly_schedule_") for k in body):
                 new.update({f"weekly_schedule_{d}": plans[new["schedule_group_to_edit"]][d] for d in DAYS})
-            heats = new["temporary_mode_mode"] == "boost" or (
-                new["system_mode"] != "off" and new["local_temperature"] < new["occupied_heating_setpoint"])
-            new["running_state"] = "heat" if heats else "idle"
+            short = new["occupied_heating_setpoint"] - new["local_temperature"]   # > 0: too cold
+            heats = new["temporary_mode_mode"] == "boost" or (new["system_mode"] != "off" and (
+                short >= -new["temperature_accuracy"] or (short > 0 and state["running_state"] == "heat")))
+            new["running_state"] = "heat" if heats else "idle"   # a pause lasts until it is that much too cold
             state.clear()
             state.update(new)
         self._values(ieee)
@@ -1506,6 +1515,9 @@ class FakeZ2M:
             if self.unheard_new:
                 with self.lock:
                     self.unheard.add(ieee)
+            if what == "w600":
+                with self.lock:
+                    self.states[ieee] = w600_state(setpoint=22, new=True)
             self._event("device_interview", {"friendly_name": ieee, "status": "successful", "ieee_address": ieee,
                                              "supported": True, "definition": finished["definition"]})
             self._devices()

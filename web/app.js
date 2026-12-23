@@ -787,10 +787,18 @@ function deviationHTML(h, sensors) {
   return `<span class="ddev${ok ? "" : " warn"}">${fmtDelta(d)} ${found.length > 1 ? "zu den Fühlern" : "zum Fühler"}</span>`;
 }
 
+function valveText(h) {
+  // how far a thermostat's valve is open: the Aqara says it when the app asks, the SONOFF's follows from its settings –
+  // nothing while it is unknown („Sanft“, no connection, no answer for a while)
+  return h.kind !== "zigbee" || !h.online || h.valve == null ? ""
+    : h.valve <= 0 ? "Ventil zu" : h.valve >= 100 ? "Ventil ganz offen" : `Ventil ${h.valve} % offen`;
+}
+
 function tileDevicesHTML(g, sensors) {
-  // „Ist“ and „Soll“ of every device of the room, when it has more than one: heaters and thermostats (with how far they
-  // show from the room's sensor), then the sensors with a fresh reading (and their humidity)
-  const rows = g.heaters.map(h => ({ icon: deviceIcon(h, true), name: esc(h.name), dev: deviationHTML(h, sensors),
+  // „Ist“ and „Soll“ of every device of the room, when it has more than one: heaters and thermostats (with their valve and
+  // how far they show from the room's sensor), then the sensors with a fresh reading (and their humidity)
+  const rows = g.heaters.map(h => ({ icon: deviceIcon(h, true), dev: deviationHTML(h, sensors),
+      name: esc(h.name) + (valveText(h) ? `<small>${valveText(h)}</small>` : ""),
       ist: h.online ? degBig(h.room_temp) : null, soll: !h.online ? null : heaterOff(h) ? "aus" : degBig(h.setpoint) }))
     .concat(sensors.map(s => ({ icon: deviceIcon(null, true), name: sensorName(s, sensors) + (s.humidity == null ? ""
       : `<small>${Math.round(s.humidity)} % Luftfeuchte</small>`), dev: "", ist: degBig(s.temp), soll: "–" })));
@@ -798,6 +806,11 @@ function tileDevicesHTML(g, sensors) {
   return `<div class="tile-devices"><span></span><span></span><span class="th">Ist</span><span class="th">Soll</span>${
     rows.map(r => `${r.icon}<span class="dname">${r.name}</span>${r.ist == null ? '<span class="dnone">keine Verbindung</span>'
       : `<span class="dval">${esc(r.ist)}</span><span class="dval">${esc(r.soll)}</span>`}${r.dev}`).join("")}</div>`;
+}
+
+function tileValveHTML(g) {   // the only device of its room is a thermostat: its valve on a line of its own
+  const words = g.heaters.length === 1 ? valveText(g.heaters[0]) : "";
+  return words && `<p class="tile-valve">${deviceIcon(g.heaters[0])}${words}</p>`;
 }
 
 function roomPlugs(g) {   // the plugs of a tile: the room's own and its heaters' – a heater without room: its plug
@@ -1078,7 +1091,7 @@ function homeTile(g, open = true) {
     ${online.length && plugText ? `<p class="tile-note">${esc(plugText)}</p>` : ""}
     ${battery}
     ${boost == null ? "" : `<div class="boost-bar" aria-hidden="true"><span style="width:${Math.round(boost * 100)}%"></span></div>`}
-    ${tileDevicesHTML(g, sensors)}
+    ${tileDevicesHTML(g, sensors) || tileValveHTML(g)}
     ${tilePlugsHTML(g)}
     ${tileHistoryHTML(g)}
     ${actions.length ? `<div class="tile-actions">${actions.join("")}</div>` : ""}
@@ -1604,8 +1617,14 @@ function historyBodyHTML(d, from) {
     notes.push(`Ohne Leistung kein Strom: ${d.power_missing.join(", ")}. Eintragen unter „Strom“ › „Strom und Kosten“.`);
   if (setup && d.kwh != null && d.price_ct == null) notes.push("Ohne Strompreis keine Kosten. Eintragen unter „Strom“ › „Strom und Kosten“.");
   if (costs && d.devices.some(x => x.kind === "zigbee")) notes.push("Thermostate zählen nur die Heizdauer, die Wärme kommt vom Heizkessel.");
-  if (m.hasValve) notes.push("Ventil: so weit war es im Schnitt offen – nach den Werten, die das Thermostat bekommen hat. " +
-    "Es meldet das nicht selbst.");
+  if (m.hasValve) {   // the Aqara says its opening itself, the SONOFF's follows from its settings
+    const them = state.heaters.filter(h => h.kind === "zigbee" && (own ? h.id === d.id : h.room === d.id));
+    notes.push(!them.some(h => h.w600) ? "Ventil: so weit war es im Schnitt offen – nach den Werten, die das Thermostat " +
+        "bekommen hat. Es meldet das nicht selbst."
+      : them.every(h => h.w600) ? "Ventil: so weit war es im Schnitt offen. Die App fragt das Thermostat alle 5 Minuten danach."
+      : "Ventil: so weit war das am weitesten geöffnete im Schnitt offen – das Aqara meldet es, beim SONOFF gelten die " +
+        "Werte, die es bekommen hat.");
+  }
   if (m.hasRoom) notes.push(`Raumfühler: was die Fühler im Raum „${d.room}“ gemessen haben – zum Vergleich.`);
   return `${own && d.room ? `<p class="hist-where">im Raum „${esc(d.room)}“</p>` : ""}
     <dl class="hist-stats">${stats.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>
@@ -2617,10 +2636,12 @@ function planRow(g, writable) {
     <p class="hint">${esc(hint)}</p>`;
 }
 
-function heaterTags(h) {  // what to know about a heater in its room's list: its mode (off says „Soll“) and what is wrong
+function heaterTags(h) {  // what to know about a heater in its room's list: its mode (off says „Soll“), a thermostat's
+  // valve and what is wrong
   const tags = [];
   if (h.window_open) tags.push('<span class="tag warn">Fenster offen</span>');
   if (h.mode && !["manual", "off"].includes(h.mode)) tags.push(`<span class="tag">${esc(MODE_TEXT[h.mode] || h.mode)}</span>`);
+  if (valveText(h)) tags.push(`<span class="tag">${valveText(h)}</span>`);
   if (!h.writable) tags.push('<span class="tag">nur lesen</span>');
   if (h.battery_low) tags.push('<span class="tag warn">Batterie schwach</span>');
   if ((h.faults || []).some(f => !f.startsWith("Batterie"))) tags.push('<span class="tag bad">Störung</span>');
@@ -4272,24 +4293,27 @@ function w600HTML(h) {
   // the Aqara W600 (heizapp.w600): the app runs its plan, it says its valve's opening when asked (every 5 minutes),
   // it regulates by its own sensor or the room sensor's value the app gives it, and measures its valve on request
   const w = h.w600, sending = busy.has("w600:" + h.id), off = !h.online || sending ? "disabled" : "";
-  const plan = w.own_plan ? `<span class="error-text">Sein eigener Wochenplan ist eingeschaltet.</span>
+  const plan = w.own_plan_ends ? "Ab Werk läuft sein eigener Wochenplan – die App schaltet ihn gleich aus"
+    : w.own_plan ? `<span class="error-text">Sein eigener Wochenplan ist eingeschaltet.</span>
       <span class="muted">· Für den Plan der App „Automatik“ wählen.</span>`
     : w.plan ? `von der App${h.mode === "auto" ? " · Automatik läuft – zu jeder Wechselzeit stellt die App die Temperatur ein"
       : ""}` : "–";
+  const hint = w.own_plan && !w.own_plan_ends ? ""
+    : ' <span class="muted">· den Heizplan bekommt er über seinen Raum („Räume“ › Senden)</span>';
   const valve = h.valve != null ? `jetzt ${h.valve} % offen <span class="muted">· gemessen${w.position_at
       ? " " + esc(fmtTime(w.position_at)) + " Uhr" : ""}</span>`
     : `<span class="muted">${h.online ? "die App fragt alle 5 Minuten nach – noch keine Antwort" : "–"}</span>`;
   const button = (active, room, label) => `<button class="${active ? "active" : ""}" data-action="w600-source"
     data-room="${room ? 1 : 0}" aria-pressed="${active}" ${off} ${room && !active && w.room_temp == null ? "disabled" : ""}>${label}</button>`;
+  const own = w.internal_temp != null ? ` Sein eigener Fühler misst ${deg(w.internal_temp)}.` : "";
   const source = sending ? "wird gesendet …"
     : w.room ? (w.external ? `Die App schickt ihm alle 15 Minuten den Wert des Raumfühlers${w.room_temp != null
-        ? ` (jetzt ${deg(w.room_temp)})` : ""}. Sein eigener Fühler misst ${deg(w.internal_temp)}.`
+        ? ` (jetzt ${deg(w.room_temp)})` : ""}.${own}`
         : "Die App schickt ihm gleich den Wert des Raumfühlers.")
     : w.room_temp != null ? `Sein eigener Fühler misst ${deg(w.internal_temp)}, der Raumfühler ${deg(w.room_temp)}.`
     : "Für „Raumfühler“ braucht sein Raum einen Raumfühler.";
   const calibrated = w.calibrated ? esc(W600_CALIBRATED[w.calibrated]) + " " : "";
-  return `<dt>Heizpläne</dt><dd>${plan}${w.own_plan ? "" : ` <span class="muted">· den Heizplan bekommt er über seinen Raum
-      („Räume“ › Senden)</span>`}</dd>
+  return `<dt>Heizpläne</dt><dd>${plan}${hint}</dd>
     <dt>Ventil</dt><dd>${valve}</dd>
     <dt>Regelt nach</dt><dd><div class="segmented fit" role="group" aria-label="Regelt nach">${button(!w.room, false,
       "eigenem Fühler")}${button(w.room, true, "Raumfühler")}</div><div class="segmented-text muted">${esc(source)}</div></dd>
@@ -4331,8 +4355,9 @@ function regulationHTML(h) {
     : r.mode === "sanft" ? "Öffnet das Ventil nur so weit wie nötig – wie ein normaler Thermostatkopf. Wie weit, meldet es nicht."
     : r.mode === "stufen" ? "Auf und zu wie ab Werk, aber sanfter. Die passenden Werte zeigt das Ausprobieren."
     : r.mode === "gleich" ? "Die App hält das Ventil fast gleich weit offen und stellt es in Schritten von 5 % nach. " +
-      "Ganz auf geht es nur, wenn es 2 °C zu kalt ist, ganz zu nur bei 2 °C zu warm, Aus oder offenem Fenster. " +
-      "Wie weit es offen war, steht im Verlauf."
+      "Ganz auf geht es nur, wenn es 1 °C zu kalt ist, ganz zu nur bei 2 °C zu warm, Aus oder offenem Fenster. " +
+      (r.heat === 100 ? "Fällt der Pi aus, hält das Thermostat die Temperatur allein."
+        : "Damit es auch ohne den Pi warm bleibt, stellt die App es in seiner nächsten Pause um.")
     : "Das Thermostat hat noch nicht gemeldet, wie es regelt.";
   let html = row("Regelung", [["werk", "Ab Werk"], ["sanft", "Sanft"], ["stufen", "Stufen"], ["gleich", "Gleichmäßig"]]
     .map(([mode, label]) => button(r.mode === mode, `data-mode="${mode}"`, label)).join(""), text, true);
@@ -4350,14 +4375,13 @@ function regulationHTML(h) {
 }
 
 function steadyHTML(h, r) {
-  // „Gleichmäßig“ (heizapp.valve): what the valve does now and what the app has learned per setpoint
-  const now = h.valve != null ? ` Jetzt ${h.valve} % offen.` : "";
-  const state = r.phase === "auf" ? `Heizt gerade auf: beim Heizen ganz auf, bis es fast warm ist. Danach ${r.p} %.`
-    : r.phase === "zu" ? ({ warm: "Gerade zu warm", aus: "Ausgeschaltet", fenster: "Fenster offen" }[r.why] || "Gerade zu") +
-      `: in den Pausen zu, beim Heizen ${r.heat} %.`
-    : `Beim Heizen ${r.heat} %, in den Pausen ${r.idle} %.`;
+  // „Gleichmäßig“ (heizapp.valve): how far the valve is open now, why, and what the app has learned per setpoint
+  const now = h.valve != null ? `Jetzt ${h.valve} % offen. ` : "";
+  const closed = { warm: "Es ist gerade zu warm.", aus: "Ausgeschaltet.", fenster: "Das Fenster ist offen." };
+  const state = now + (r.phase === "auf" ? `Heizt gerade auf, bis es warm ist – danach etwa ${r.p} %.`
+    : r.phase === "zu" ? closed[r.why] || "" : `Passend sind gerade etwa ${r.p} %.`);
   const learned = (r.learned || []).map(([t, p]) => `${p} % bei ${degShort(t)}`).join(" · ");
-  return `<dt>Ventil</dt><dd>${esc(state + now)}</dd>` +
+  return `<dt>Ventil</dt><dd>${esc(state)}</dd>` +
     (learned ? `<dt>Gelernt</dt><dd>${esc(learned)}</dd>` : "");
 }
 
@@ -4544,10 +4568,13 @@ const ZIGBEE_GUIDES = {
     start: "Das Thermostat in den Anlern-Modus bringen:",
     modes: [["SONOFF", "<b>SONOFF:</b> das Drehrad unter 5 °C drehen, bis es aus ist. Dann die mittlere Taste 2 Sekunden " +
         "drücken, bis das Verbindungszeichen blinkt."],
-      ["Aqara", "<b>Aqara W600:</b> Ab Werk funkt er über Matter, nicht über Zigbee. Ihn deshalb zuerst einmal in der " +
-        "Aqara-App auf Zigbee umstellen – dafür braucht es ein Handy mit Bluetooth und ein Aqara-Konto. Danach sucht er " +
-        "das Zigbee-Netz von selbst. Sonst die mittlere Taste 10 Sekunden halten.",
-        "<b>Aqara W600:</b> die mittlere Taste 10 Sekunden halten."]],
+      ["Aqara", "<b>Aqara W600: zuerst mit der Aqara-App auf Zigbee umstellen.</b> Ab Werk funkt er über Matter – so findet " +
+        "ihn der Pi nicht, und seine Taste ändert das nicht. In der Aqara-App als neues Gerät hinzufügen und dort " +
+        "<b>Zigbee</b> wählen; dafür braucht es ein Handy mit Bluetooth und ein Aqara-Konto. Danach meldet er sich hier von " +
+        "selbst – wenn nicht, die mittlere Taste 10 Sekunden halten, bis das Verbindungszeichen blinkt.<br>Zeigt er " +
+        "<b>F1</b>, kennt er sein Ventil noch nicht: an den Heizkörper schrauben und die Taste 3-mal drücken.",
+        "<b>Aqara W600:</b> die mittlere Taste 10 Sekunden halten, bis das Verbindungszeichen blinkt. Zeigt er danach " +
+        "<b>F1</b>, die Taste 3-mal drücken – dann misst er sein Ventil neu ein."]],
     wait: "Warten: Nach etwa einer Minute erscheint es hier." },
   light: { first: "Die Lampe einschalten – der Lichtschalter an der Wand bleibt an. Beim Anlernen sollte sie nicht weit " +
       "vom Pi weg sein.",

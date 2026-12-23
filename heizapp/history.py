@@ -18,8 +18,8 @@ thermostat that regulates „sanft“ and in the lines of the versions before (t
 costs are not stored: they are heating seconds × the power set for the heater × the price, reckoned when shown – a
 corrected power or price counts for the past days as well.
 
-Schritte (ab 0.5.13), for the own Verlauf of a heater or thermostat: what the app did there („app“ – e.g. the valve's
-new positions in „Gleichmäßig“), what the device reported that changed („meldet“ – also through its own plan or a hand
+Schritte (ab 0.5.13), for the own Verlauf of a heater or thermostat: what the app did there („app“ – e.g. a new
+opening learned in „Gleichmäßig“), what the device reported that changed („meldet“ – also through its own plan or a hand
 at it) and what did not work („fehler“). One line per step in history/schritte-<YYYY-MM>.tsv, written with the entries
 (tab-separated: the text has commas; a line cut off by a power cut spoils only itself and the one written after it):
 

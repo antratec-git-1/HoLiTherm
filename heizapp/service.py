@@ -39,7 +39,10 @@ MODE_WORDS = {0: "Manuell", 1: "Automatik", 2: "Boost", 3: "Urlaub", 4: "Standby
 VIEW_MODES = {**MODES, trv.OFF: "off"}   # operating_mode -> mode on the page; „off“ only from a thermostat
 REGULATION_WORDS = {"werk": "regelt jetzt wie ab Werk (ganz auf, ganz zu)", "sanft": "regelt jetzt sanft"}   # „Regelung“
 REGULATIONS = (*trv.REGULATIONS, "gleich")   # „Gleichmäßig“: the app's own (heizapp.valve)
-STEADY_RETRY = 5 * 60   # seconds before the app tries again to give a thermostat its positions in „Gleichmäßig“
+STEADY_SAFE = "fällt der Pi aus, hält das Thermostat die Temperatur jetzt allein"   # what its values are for (0.5.23)
+STEADY_RETRY = 5 * 60   # seconds before the app tries again to give a thermostat its opening in „Gleichmäßig“ …
+STEADY_ASK = 5 * 60     # … between two questions how warm it is: by itself it says so only after 0.5 °C
+STEADY_SILENT = 15 * 60   # … without a word from it after which the app leaves the opening as it is
 ZIGBEE_START_GRACE = 5 * 60   # seconds after the app's start in which a thermostat that has not answered yet is not
                               # „antwortet nicht“: Zigbee comes within seconds (an update) or minutes (a power cut)
 ROOM_FRESH = 10 * 60     # seconds: a room sensor's reading the app gives a W600 is at most this old (read every minute)
@@ -818,7 +821,11 @@ class Service:
         with e.valve_lock:   # „Gleichmäßig“ writes nothing meanwhile – and nothing after it, once it is off
             if mode == "gleich":
                 return self._start_steady(e)
-            was = self._steady_switch(e, False)   # the app stops before the new way goes out
+            was, has = self._steady_switch(e, False), e.device.valve()   # the app stops before the new way goes out
+            left = was or ("gleich" in self.store.data["heaters"].get(e.id, {}) and has["smart"] == "ON"   # over „Sanft“
+                           and (has["heat"], has["spielraum"]) == (valve.FULL, valve.SPIELRAUM))
+            if left and mode == "stufen" and (heat, idle, span) == (None, None, None):   # what it left there is no Stufe
+                heat, idle, span = trv.FIRST[trv.HEAT], trv.FIRST[trv.IDLE], -trv.FIRST[trv.ACCURACY]
             try:
                 e.device.set_regulation(mode, heat=heat, idle=idle, spielraum=None if span is None else round(span, 1))
             except Exception as exc:
@@ -839,18 +846,17 @@ class Service:
 
     # ------------------------------------------------------------------ „Gleichmäßig“ (heizapp.valve)
     def _start_steady(self, e: HeaterState) -> dict:
-        """„Gleichmäßig“ on: the positions for now go out at once; from then on _steady_tick looks after them. What
-        was learned before stays; without it the app starts with the opening the thermostat had on average in the
+        """„Gleichmäßig“ on: the thermostat gets its values at once; from then on _steady_tick looks after its opening.
+        What was learned before stays; without it the app starts with the opening the thermostat had on average in the
         last hours (_steady_start). Called with e.valve_lock held."""
         g = self.store.data["heaters"].get(e.id, {}).get("gleich")
         g = g if isinstance(g, dict) else {}
         s = valve.Steady(g.get("auf"), self._steady_start(e))
         v, mode = e.values, e.values.get("operating_mode")
-        said = s.look(time.time(), v.get("room_temp"), v.get("setpoint"), v.get("heater_state") == 1,
+        said = s.look(time.time(), v.get("room_temp"), v.get("setpoint"), e.device.valve()["heating"],
                       window=v.get("open_window") == 1, off=mode == trv.OFF, boost=mode == 2)
-        heat, idle = s.want()
         try:
-            e.device.set_valve(heat, idle, valve.SPIELRAUM)
+            e.device.set_valve(valve.FULL, s.opening(), valve.SPIELRAUM)
         except ValueError as exc:
             raise ActionError(str(exc)) from None
         except (DeviceError, coap.CoapError) as exc:
@@ -863,26 +869,23 @@ class Service:
         s.changed = False
         with self._steady_lock:
             self._steady[e.id] = s
-        why = f" – {said}" if said else f" (Öffnung für {_deg10(s.setpoint)}: {s.p()} %)"
-        log.info("Thermostat %s regelt jetzt gleichmäßig: Ventil %d %%, in den Pausen %d %%%s", self._who(e), heat, idle,
-                 why)
-        self._step(e, "app", f"Regelt jetzt gleichmäßig: Ventil {heat} %, in den Pausen {idle} %{why}")
+        e.device.warming = s.warming()
+        words = f"regelt jetzt gleichmäßig, etwa {s.p()} % offen" + (f". {said}" if said else "")
+        log.info("Thermostat %s %s", self._who(e), words)
+        self._step(e, "app", _first_up(words))
         self.refresh(e, full=True)
-        words = (f"heizt erst auf (ganz auf) und hält das Ventil dann bei etwa {s.p()} %" if s.phase == "auf"
+        words = (f"heizt erst auf (ganz offen) und hält das Ventil dann bei etwa {s.p()} %" if s.phase == "auf"
                  else f"hält das Ventil bei etwa {s.p()} %")
         return {"message": f"{self._name(e)} regelt jetzt gleichmäßig: es {words}. Die Öffnung steht im Verlauf."}
 
     def _steady_start(self, e: HeaterState) -> int:
-        """The opening „Gleichmäßig“ starts with: as far as the valve was open on average in the last three hours
-        (from the Verlauf and the positions it has now) – valve.START with „sanft“ or less than an hour of values."""
-        v = e.device.valve()
-        if v["smart"] != "OFF":
-            return valve.START
+        """The opening „Gleichmäßig“ starts with: as far as the valve was open on average in the last three hours, as the
+        Verlauf has it – valve.START with less than an hour of that (with „sanft“ nobody knows it)."""
         since = time.time() - 3 * 3600
         rows = (self.history.day_rows(self.now().date(), {e.id}, files=False) or {}).get(e.id, {})
-        recent = [r for t, r in rows.items() if t >= since]
-        answered, heated = sum(r["da"] or 0 for r in recent), sum(r["heizt"] or 0 for r in recent)
-        return valve.start_from(heated / answered if answered >= 3600 else None, v["heat"], v["idle"])
+        recent = [(r["ventil"], r["da"] or 0) for t, r in rows.items() if t >= since and r.get("ventil") is not None]
+        answered = sum(da for _, da in recent)
+        return valve.snap(sum(x * da for x, da in recent) / answered) if answered >= 3600 else valve.START
 
     def _steady_switch(self, e: HeaterState, on: bool) -> bool:
         """„Gleichmäßig“ on or off in data.json – what was learned stays. Returns whether it was on."""
@@ -894,11 +897,12 @@ class Service:
         if not on:
             with self._steady_lock:
                 self._steady.pop(e.id, None)
+            e.device.warming = False
         return was
 
     def _steady_tick(self, now: float | None = None) -> None:
-        """„Gleichmäßig“: a look at every thermostat the app regulates – at every poll. New positions go out in the pool;
-        while a firmware update runs or its settings come back, they wait."""
+        """„Gleichmäßig“: a look at every thermostat the app regulates – at every poll. A new opening goes out in the pool;
+        while a firmware update runs or its settings come back, it waits."""
         now = time.time() if now is None else now
         heaters = self.store.data["heaters"]
         for e in [x for x in self.entries if x.zigbee and not x.w600]:   # the W600 regulates itself
@@ -921,11 +925,19 @@ class Service:
                 log.info("Thermostat %s regelt sanft – „Gleichmäßig“ ist damit aus", self._who(e))
                 self._step(e, "meldet", "Regelt sanft – „Gleichmäßig“ ist damit aus")
                 continue
+            if s.phase == "gleich":
+                if time.time() - s.asked >= STEADY_ASK:
+                    s.asked = time.time()
+                    e.device.ask_temperature()
+                if time.time() - have["heard"] > STEADY_SILENT:
+                    continue   # no answer: its opening stays – and its own values keep the room warm
             v, mode = e.values, e.values.get("operating_mode")
-            said = s.look(now, v.get("room_temp"), v.get("setpoint"), v.get("heater_state") == 1,
+            said = s.look(now, v.get("room_temp"), v.get("setpoint"), have["heating"] and have["heat"] == valve.FULL,
                           window=v.get("open_window") == 1, off=mode == trv.OFF, boost=mode == 2)
+            e.device.warming = s.warming()
             if said:
-                s.said = said   # said with the new positions, once the thermostat has them
+                log.info("Thermostat %s gleichmäßig: %s", self._who(e), said)
+                self._step(e, "meldet" if s.phase == "auf" else "app", said)   # „heizt auf“: the thermostat itself
             if s.changed or s.kept() != g.get("zustand"):
                 s.changed = False
                 with self.store.edit() as d:
@@ -936,39 +948,39 @@ class Service:
                             kept["zustand"] = s.kept()
                         else:
                             kept.pop("zustand", None)
-            want = s.want()
-            if want == (have["heat"], have["idle"]) and have["spielraum"] == valve.SPIELRAUM:
-                s.said = None
-                continue
-            if s.busy or now < s.retry:
+            safe = have["heat"] == valve.FULL and have["spielraum"] == valve.SPIELRAUM   # until 0.5.22 it had others
+            if (safe and have["idle"] == s.opening()) or s.busy or now < s.retry \
+                    or (have["heating"] and have["heat"] != valve.FULL and s.may_wait(now)):
                 continue
             s.busy = True
-            self._pool.submit(self._steady_write, e, s, want)
+            self._pool.submit(self._steady_write, e, s, s.opening(), safe)
 
-    def _steady_write(self, e: HeaterState, s: valve.Steady, want: tuple[int, int]) -> None:
-        """New positions of „Gleichmäßig“ to the thermostat – in the pool: it may take 20 seconds. Not once the app has
-        stopped it (the page chose another way meanwhile)."""
-        heat, idle = want
+    def _steady_write(self, e: HeaterState, s: valve.Steady, opening: int, safe: bool = True) -> None:
+        """A new opening of „Gleichmäßig“ to the thermostat – in the pool: it may take 20 seconds. Not once the app has
+        stopped it (the page chose another way meanwhile). safe: it already has the values with which it keeps the room
+        warm without the app; if not, they go out with it – that is said, the small steps only in the detailed log."""
         try:
             with e.valve_lock:
                 with self._steady_lock:
                     active = self._steady.get(e.id) is s
                 if active:
-                    e.device.set_valve(heat, idle, valve.SPIELRAUM)
+                    e.device.set_valve(valve.FULL, opening, valve.SPIELRAUM)
             if active:
-                s.failed, said, s.said = False, s.said, None
-                log.info("Thermostat %s gleichmäßig: Ventil %d %%, in den Pausen %d %%%s", self._who(e), heat, idle,
-                         f" – {said}" if said else "")
-                self._step(e, "app", f"Ventil {heat} %, in den Pausen {idle} %" + (f" – {said}" if said else ""))
+                s.failed = 0
+                (log.debug if safe else log.info)("Thermostat %s gleichmäßig: Ventil %d %% offen%s", self._who(e), opening,
+                                                  "" if safe else f" – {STEADY_SAFE}")
+                if not safe:
+                    self._step(e, "app", _first_up(STEADY_SAFE))
         except Exception as exc:   # not confirmed (or something unexpected): again in 5 minutes
-            s.retry = time.time() + STEADY_RETRY
-            if not s.failed:
-                s.failed = True
-                reason = str(exc) if isinstance(exc, (DeviceError, coap.CoapError)) else f"{type(exc).__name__}: {exc}"
-                log.warning("Thermostat %s gleichmäßig: Ventil %d %%, in den Pausen %d %% nicht übernommen (%s) – "
-                            "nächster Versuch in %d Minuten", self._who(e), heat, idle, reason, STEADY_RETRY // 60)
-                self._step(e, "fehler", f"Ventil {heat} %, in den Pausen {idle} % nicht übernommen ({reason}) – "
-                                        f"nächster Versuch in {STEADY_RETRY // 60} Minuten")
+            s.retry, s.failed = time.time() + STEADY_RETRY, s.failed + 1
+            reason = str(exc) if isinstance(exc, (DeviceError, coap.CoapError)) else f"{type(exc).__name__}: {exc}"
+            if s.failed == (2 if safe else 1):   # a small step that did not arrive once is not worth a word
+                log.warning("Thermostat %s gleichmäßig: Ventil %d %% nicht übernommen (%s) – nächster Versuch in %d "
+                            "Minuten", self._who(e), opening, reason, STEADY_RETRY // 60)
+                self._step(e, "fehler", f"Ventil {opening} % nicht übernommen ({reason}) – nächster Versuch in "
+                                        f"{STEADY_RETRY // 60} Minuten")
+            else:
+                log.debug("Thermostat %s gleichmäßig: Ventil %d %% nicht übernommen (%s)", self._who(e), opening, reason)
         finally:
             s.busy = False   # after the log line: whoever waits for the write sees it said
 

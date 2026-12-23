@@ -320,6 +320,8 @@ dd { margin: 0; word-break: break-word; }
 .tile-devices .dname small { display: block; font-size: 15px; color: var(--muted); }
 .tile-devices .ddev { grid-column: 2 / -1; justify-self: start; margin-top: -2px; font-size: 15px; }   /* own line */
 .tile-devices .dnone { grid-column: span 2; text-align: right; font-size: 15px; color: var(--muted); }
+/* the only thermostat of its room: how far its valve is open */
+.tile-valve { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 17px; color: var(--muted); }
 /* the plugs of the room: on or off – with „Strom auf der Startseite“ also what they draw */
 .tile-plugs { list-style: none; margin: 0; padding: 10px 14px; border-radius: 14px; background: var(--inset);
               box-shadow: var(--inset-edge); display: grid; gap: 8px; font-size: 17px; }

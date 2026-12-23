@@ -792,8 +792,8 @@ einem Thermostat auslesen und ein Raumfühler für die SONOFF-Thermostate (beim 
   danach in der App nachsehen (gelernt am 21.12.2026 an einem echten SONOFF).
 - Die Uhr der Thermostate stellt Zigbee2MQTT.
 - **Regelung** (*Einrichtung › Geräte*, Zeile „Regelung“ mit den Knöpfen „Ab Werk“, „Sanft“, „Stufen“ und
-  „Gleichmäßig“). Hat das
-  Thermostat noch nicht gesagt, wie es regelt, fragt die App es danach (höchstens alle 30 Minuten).
+  „Gleichmäßig“). Hat das Thermostat noch nicht gesagt, wie es regelt, fragt die App es danach (höchstens alle 30
+  Minuten).
   - **Ab Werk:** Das Thermostat öffnet das Ventil ganz, bis die Temperatur erreicht ist, und schließt es dann ganz.
   - **Sanft** (ab 0.4.9) schaltet seine eigene „smarte Regelung“ ein: Es öffnet das Ventil nur so weit wie nötig – wie
     ein normaler Thermostatkopf.
@@ -805,29 +805,34 @@ einem Thermostat auslesen und ein Raumfühler für die SONOFF-Thermostate (beim 
     besten passen, muss man ausprobieren. Mit „Sanft“ gelten die Stufen nicht; wer danach wieder „Stufen“ drückt,
     bekommt die zuletzt eingestellten Werte. „Ab Werk“ stellt 100 %, zu und 1 °C wieder her.
   - **Gleichmäßig** (ab 0.5.7): wie ein normaler Thermostatkopf, der sein Ventil fast gleich weit offen hält. Die App
-    stellt beide Werte dicht beieinander – zum Beispiel 25 % beim Heizen und 20 % in den Pausen, Spielraum 0,2 °C –,
-    damit der Heizkörper gleichmäßig warm bleibt, statt zwischen weit auf und fast zu zu wechseln. Nach jeder ruhigen
-    Stunde schaut sie nach: War es im Schnitt zu kühl, geht das Ventil 5 % weiter auf, war es zu warm, 5 % weiter zu.
-    Liegt die Temperatur 1 °C daneben, stellt die App sofort 5 % nach und alle 30 Minuten wieder, solange es so
-    bleibt – auch gleich nach einem Neustart der App (ab 0.5.10). Ganz auf geht das Ventil beim Heizen nur, wenn es
-    2 °C zu kalt ist (etwa morgens, wenn der Plan hochschaltet), bis es fast warm ist; in den Pausen ganz zu nur, wenn
-    es 2 °C zu warm ist (etwa abends), ausgeschaltet oder das Fenster offen. Ab 0.5.14 merkt sich die App das auch
-    über einen Neustart (in `data.json`): Am 20.12.2026 ging das Ventil nach dem Update in den Pausen wieder auf,
-    obwohl das Thermostat noch 0,7 °C zu warm war. Bis 0.5.9 galt beides schon ab 1 °C. Am
-    echten Thermostat ging das Ventil am 19.12.2026 dadurch etwa alle 30 bis 45 Minuten zu und wieder auf: Selbst
-    15–20 % waren ihm zu viel, bei 1 °C zu warm machte die App zu, bei 0,3 °C wieder auf, und nach zwei Updates an
-    dem Tag lernte sie zweimal nicht dazu. Die passende Öffnung merkt sich die App je eingestellter
-    Temperatur (bis zu 12) und nimmt für eine neue die der nächsten. Beim ersten Mal beginnt sie mit der Öffnung, die
-    das Thermostat in den letzten drei Stunden im Schnitt hatte, sonst mit 25 %. Unter „Ventil“ und „Gelernt“ steht,
-    was das Ventil gerade bekommt und was die App gelernt hat; das Protokoll nennt jede Änderung mit ihrem Grund.
-    Fällt der Pi aus, behält das Thermostat die zuletzt gesendeten Werte und regelt in diesem engen Bereich weiter.
-    Eine andere Regelung beendet „Gleichmäßig“ (auch „sanft“ auf der Seite von Zigbee2MQTT); das Gelernte bleibt für
-    das nächste Mal. Während eines Firmware-Updates und solange die App danach zurückstellt, schickt sie nichts.
-    Geprüft ist das nur mit einem gerechneten Raum und dem nachgespielten Thermostat – welche Werte am echten
-    Heizkörper passen, zeigt erst der Betrieb.
-- **Ventil** (ab 0.5.7, Zeile „Ventil“ und im [Verlauf](#verlauf-und-kosten)): wie weit das Ventil gerade offen ist.
-  Das Thermostat meldet das nicht selbst; die App nimmt die Werte, die es bekommen hat: beim Heizen die Öffnung fürs
-  Heizen, sonst die für die Pausen. Bei „Sanft“ findet das Thermostat die Öffnung selbst – dann steht dort nichts.
+    stellt die Öffnung in kleinen Schritten von 5 %, zum Beispiel zwischen 20 und 25 %, damit der Heizkörper gleichmäßig
+    warm bleibt, statt zwischen weit auf und fast zu zu wechseln. Alle 5 Minuten fragt sie das Thermostat nach der
+    Temperatur: Ist es warm genug, stellt sie 5 % weniger, bei 0,2 °C zu kalt wieder 5 % mehr, bei 0,5 und 0,8 °C zu
+    kalt je noch einmal 5 %. Nach jeder ruhigen Stunde schaut sie nach: War es im Schnitt zu kühl, geht das Ventil von
+    da an 5 % weiter auf, war es zu warm, 5 % weiter zu. Ist es 1 °C zu warm, stellt sie sofort 5 % weniger und alle 30
+    Minuten wieder, solange es so bleibt.
+    Ganz auf geht das Ventil nur, wenn es 1 °C zu kalt ist (etwa morgens, wenn der Plan hochschaltet), bis es warm ist;
+    ganz zu nur, wenn es 2 °C zu warm ist (etwa abends), ausgeschaltet oder das Fenster offen. Das merkt sich die App
+    auch über einen Neustart. Die passende Öffnung merkt sie sich je eingestellter Temperatur (bis zu 12) und nimmt für
+    eine neue die der nächsten. Beim ersten Mal beginnt sie mit der Öffnung, die das Thermostat in den letzten drei
+    Stunden im Schnitt hatte, sonst mit 25 %. Unter „Ventil“ und „Gelernt“ steht, wie weit es gerade offen ist und was
+    die App gelernt hat; das Protokoll nennt jede Änderung mit ihrem Grund, nur nicht die kleinen Schritte.
+    **Fällt der Pi aus** (oder der Stick, oder der Funk), hält das Thermostat die Temperatur ab 0.5.23 allein. Beim
+    Heizen hat es dafür immer 100 % und 1 °C Spielraum wie ab Werk; die App stellt nur, wie weit es in seinen Pausen
+    offen ist. Ohne sie bleibt es dort, wo es zuletzt war; wird es 1 °C zu kalt, macht das Thermostat ganz auf, bis es
+    warm ist. Sein Heizplan und seine Uhr laufen weiter. Man hört dann wieder öfter, wie es auf- und zugeht, bis der Pi
+    wieder da ist. Bis 0.5.22 behielt das Thermostat die zuletzt gesendeten kleinen Öffnungen, zum Beispiel 5 und 0 % –
+    damit wäre es morgens und bei Frost womöglich nicht mehr warm geworden. Nach dem Update auf 0.5.23 stellt die App
+    die neuen Werte von selbst ein, in der nächsten Pause des Thermostats, spätestens nach einer Stunde.
+    Eine andere Regelung beendet „Gleichmäßig“ (auch „sanft“ auf der Seite von Zigbee2MQTT); das Gelernte bleibt für das
+    nächste Mal. Während eines Firmware-Updates und solange die App danach zurückstellt, schickt sie nichts. Am echten
+    Thermostat ausprobiert (23.12.2026): Mit 100 % und 1 °C Spielraum bekam es fünfmal eine neue Öffnung für die Pausen,
+    bei 23,7 bis 24,3 °C und 24 °C Sollwert, und blieb jedes Mal in seiner Pause. Die neue Steuerung selbst und der
+    Ausfall des Pi sind nur simuliert geprüft.
+- **Ventil** (ab 0.5.7, Zeile „Ventil“ und im [Verlauf](#verlauf-und-kosten), ab 0.5.23 auch auf der Startseite und
+  beim Raum): wie weit das Ventil gerade offen ist. Das Thermostat meldet das nicht selbst; die App nimmt die Werte,
+  die es bekommen hat: beim Heizen die Öffnung fürs Heizen, sonst die für die Pausen. Bei „Sanft“ findet das
+  Thermostat die Öffnung selbst – dann steht dort nichts.
 - **Firmware einspielen** (ab 0.4.9, Zeile „Firmware“): Liegt bei Zigbee2MQTT eine neue Firmware bereit, spielt der
   Knopf sie über Funk ein. Das dauert 10 bis 100 Minuten; das Thermostat heizt dabei weiter und startet am Ende kurz
   neu. Die Seite zeigt, wie weit es ist. Es geht immer nur ein Thermostat zur Zeit und nur mit mindestens 70 %
@@ -843,18 +848,25 @@ einem Thermostat auslesen und ein Raumfühler für die SONOFF-Thermostate (beim 
 mit diesen Unterschieden:
 
 - **Auf Zigbee umstellen:** Ab Werk funkt der W600 über Matter (Thread). Darüber meldet er nicht, wie weit sein Ventil
-  offen ist, und er nimmt keinen Raumfühler an. Deshalb kommt er über Zigbee an den Pi: einmal in der Aqara-App auf
-  Zigbee umstellen (dafür braucht es ein Handy mit Bluetooth und ein Aqara-Konto). Danach sucht er ein Zigbee-Netz und
-  wird angelernt wie ein SONOFF (*+ Gerät hinzufügen › Thermostat*); sonst die mittlere Taste 10 Sekunden halten. Den
-  Thread-Stick braucht er nicht.
+  offen ist, und er nimmt keinen Raumfühler an. Deshalb kommt er über Zigbee an den Pi. Dafür muss er **zuerst** in der
+  Aqara-App umgestellt werden: dort als neues Gerät hinzufügen und „Zigbee“ wählen (dafür braucht es ein Handy mit
+  Bluetooth und ein Aqara-Konto). Vorher findet der Pi ihn nicht – auch nicht, wenn man die mittlere Taste 10 Sekunden
+  hält: Das löscht nur sein Netz. Danach sucht er ein Zigbee-Netz und wird angelernt wie ein SONOFF (*+ Gerät hinzufügen
+  › Thermostat*); wenn nicht, die mittlere Taste 10 Sekunden halten, bis das Verbindungszeichen blinkt. Zeigt er „F1“,
+  kennt er sein Ventil noch nicht: an den Heizkörper schrauben und die Taste 3-mal drücken. Den Thread-Stick braucht er
+  nicht.
 - **Heizplan:** Den Plan führt die App selbst. „Heizplan senden“ im Raum gibt ihn der App für den W600 und stellt ihn
-  auf „Automatik“ (ab 0.5.12); dann stellt sie zu jeder Wechselzeit die Temperatur ein (zwischen den Zeitfenstern
-  den Frostschutz). Was jemand dazwischen ändert – am Rad oder in der App –, gilt bis zum nächsten Wechsel. Volle Kraft (Boost) stellt 30 °C ein
-  und nach der Boost-Zeit wieder die Temperatur von vorher (war er aus, wieder Aus). Ist der Pi aus, bleibt der W600
-  auf der zuletzt eingestellten Temperatur. Seinen eigenen Wochenplan nutzt die App nicht.
-- **Ventil:** Der W600 meldet seine Ventilöffnung nicht von selbst. Die App fragt ihn alle 5 Minuten danach; die
-  Antwort steht unter „Ventil“ mit der Uhrzeit der Messung und im [Verlauf](#verlauf-und-kosten). Ein Wert gilt 15
-  Minuten.
+  auf „Automatik“ (ab 0.5.12); dann stellt sie zu jeder Wechselzeit die Temperatur ein (zwischen den Zeitfenstern den
+  Frostschutz). Was jemand dazwischen ändert – am Rad oder in der App –, gilt bis zum nächsten Wechsel. Volle Kraft
+  (Boost) stellt 30 °C ein und nach der Boost-Zeit wieder die Temperatur von vorher (war er aus, wieder Aus). Ist der Pi
+  aus, bleibt der W600 auf der zuletzt eingestellten Temperatur.
+- **Sein eigener Wochenplan** läuft ab Werk schon. Solange er läuft, gilt eine Temperatur aus der App nur zwei Stunden,
+  dann übernimmt der Wochenplan wieder. Ab 0.5.23 schaltet die App ihn deshalb eine Minute nach dem Anlernen aus; bis
+  der Heizplan der App kommt, hält der W600 seine Temperatur. Schaltet jemand den Wochenplan danach auf der Seite von
+  Zigbee2MQTT wieder ein, bleibt er an, und beim W600 steht „Sein eigener Wochenplan ist eingeschaltet“.
+- **Ventil:** Der W600 sagt, wie weit sein Ventil offen ist. Die App fragt ihn alle 5 Minuten danach; die Antwort
+  steht auf der Startseite und beim Raum („Ventil 35 % offen“, ab 0.5.23), unter „Ventil“ mit der Uhrzeit der Messung
+  und im [Verlauf](#verlauf-und-kosten). Ein Wert gilt 15 Minuten.
 - **Regelung:** Sein Ventil regelt der W600 selbst – „Ab Werk“, „Sanft“, „Stufen“ und „Gleichmäßig“ gibt es bei ihm
   nicht.
 - **Regelt nach** („eigenem Fühler“ oder „Raumfühler“): Liegt im selben Raum ein Raumfühler (Shelly Pill oder Zigbee),
@@ -871,8 +883,13 @@ mit diesen Unterschieden:
   geantwortet hat. Einen Wechsel des Plans, der nicht ankam, versucht sie nach 2 Minuten noch einmal.
 - **Nach einem Firmware-Update** stellt die App Korrektur, Frostschutz, Kindersicherung, Fenster-Erkennung, Ein/Aus
   und die Temperatur wieder ein – wie bei den SONOFF.
-- **Nur simuliert geprüft** (`tests/test_w600.py`): Der echte W600 ist noch nicht da. Ob das Umstellen auf Zigbee so
-  klappt, wie schnell er antwortet und wie oft Befehle verloren gehen, zeigt erst das echte Gerät.
+- **Am echten W600 gesehen** (23.12.2026): Nach dem Umstellen mit der Aqara-App war er in 16 Sekunden angelernt. Auf die
+  Frage nach dem Ventil antwortet er, und nach einer neuen Temperatur kam die neue Öffnung auch ohne Frage. Beim ersten
+  Heizplan ging ein Befehl verloren; der zweite Versuch der App kam nach 24 Sekunden an. Ab Werk lief sein eigener
+  Wochenplan, und der erste Heizplan der App schaltete ihn aus. Solange er nach seinem eigenen Fühler regelt, meldet er
+  dessen Wert zusätzlich als 0 °C; die App zeigt ab 0.5.23 den richtigen.
+- **Nur simuliert geprüft** (`tests/test_w600.py`): dass die App seinen eigenen Wochenplan nach dem Anlernen von selbst
+  ausschaltet, Regeln nach dem Raumfühler, „Ventil einmessen“, Boost, Kalibrieren und das Firmware-Update.
 
 ## Zigbee-Funknetz prüfen und gezielt anlernen
 
@@ -1448,8 +1465,8 @@ Heizungen werden dafür nicht öfter gefragt.
   des Geräts oder einen Tipp auf seinen Namen in der Geräteliste des Raums. Er zeigt die Temperatur, die das Gerät
   selbst misst („am Thermostat“, „an der Heizung“), daneben grün die Fühler seines Raums („Raumfühler“) zum Vergleich,
   das Eingestellte, die Heizzeit und beim Thermostat das Ventil. Dazu kommen die **Schritte**: was die App am Gerät
-  eingestellt hat (Temperatur, Modus, Heizplan, Uhr, Regelung, jede neue Ventilstellung von „Gleichmäßig“ mit ihrem
-  Grund, Einstellungen nach einem Update), was das Gerät selbst gemeldet hat (etwa „Soll 17,0 °C → 21,0 °C“ durch
+  eingestellt hat (Temperatur, Modus, Heizplan, Uhr, Regelung, jede neue passende Öffnung von „Gleichmäßig“ mit
+  ihrem Grund, Einstellungen nach einem Update), was das Gerät selbst gemeldet hat (etwa „Soll 17,0 °C → 21,0 °C“ durch
   seinen Heizplan, „Modus Manuell → Automatik“, „Fenster zu → offen“, „Antwortet wieder“) und was nicht geklappt hat
   (rot: „Antwortet nicht“, ein Befehl, der nicht ankam). Sie stehen als Liste unter der Kurve, als kleine Striche
   über den Heiz-Balken, beim Tipp auf die Kurve und als Spalte in „Stunde für Stunde“. Gespeichert werden sie in
@@ -1682,29 +1699,30 @@ das Entfernen; `tests/test_matter_app.py` Steckdosen und Lampen in der App neben
 und „Licht bei Bewegung“; `tests/test_matter_setup.py` das Einrichten, Aktualisieren und Entfernen auf einem nachgebauten Pi
 ohne Download, ab 0.5.21 auch die Einstellung für den Weg zu den Thread-Geräten eines Apple TV. Ein echtes Matter-Gerät,
 Bluetooth und Funk prüfen die Tests nicht.
-„Gleichmäßig“ (ab 0.5.7) prüft `tests/test_valve.py`: die
-Regeln mit erfundenen Temperaturen, dazu ein gerechneter Raum (Heizkörper, Wände, Nacht und Morgen), in dem die
-Öffnung gleichmäßig bleibt statt zwischen 5 und 60 % zu springen, auch mit einem zu starken Heizkörper; in der App
-mit dem nachgespielten Thermostat – Ein und Aus, ein Thermostat, das nicht antwortet, „sanft“ von anderswo, die Zeit
-nach einem Update, ein Neustart und der Verlauf. Ab 0.5.10 dazu die Schritte von 5 % bei 1 °C daneben (auch, wann sie
-noch nichts sagen: nach dem Aufheizen, nach dem Zumachen, bei einem neuen Sollwert, im Boost), ein Neustart, der
-keinen Schritt kostet, und ein Thermostat, das die Wärme seines Heizkörpers mitmisst: Dort bleibt das Ventil am Tag
-offen, und nachts pendelt es nicht zwischen gleichmäßig und zu. Ab 0.5.14 dazu ein Neustart, während das Ventil zu
-ist oder aufheizt: Es bleibt so, bis es auch ohne Neustart wieder gleichmäßig würde. Das Auf und Zu vom 19.12.2026 entstand im gerechneten
-Raum allerdings auch mit der alten Regel nicht. Wie sich ein echter Raum mit echtem Heizkörper verhält, prüfen die
-Tests nicht. Den Aqara W600 (ab 0.5.9) prüft `tests/test_w600.py` mit einem W600, den `tests/fake_mqtt.py` nach seiner
+„Gleichmäßig“ (ab 0.5.7) prüft `tests/test_valve.py`: die Regeln mit erfundenen Temperaturen, dazu ein gerechneter Raum
+(Heizkörper, Wände, Nacht und Morgen), in dem die Öffnung gleichmäßig bleibt statt zwischen 5 und 60 % zu springen, auch
+mit einem zu starken Heizkörper und mit einem Thermostat, das die Wärme seines Heizkörpers mitmisst; in der App mit dem
+nachgespielten Thermostat – Ein und Aus, ein Thermostat, das nicht antwortet, „sanft“ von anderswo, die Zeit nach einem
+Update, der Verlauf und Neustarts, auch während das Ventil zu ist oder aufheizt. Ab 0.5.23 dazu der Ausfall: Im
+gerechneten Raum fällt der Pi in der Nacht aus, und draußen wird es 10 °C kälter – das Thermostat hält den Raum allein
+auf gut 1 °C genau, und sein Heizplan geht weiter; mit den Werten von früher würde es dort mehr als 3 °C zu kalt.
+Außerdem, dass es die sicheren Werte in jedem Augenblick hat und wie die App nach dem Update auf sie umstellt. Das Auf
+und Zu vom 19.12.2026 entstand im gerechneten Raum allerdings auch mit der alten Regel nicht. Wie sich ein echter Raum
+mit echtem Heizkörper verhält, prüfen die Tests nicht.
+Den Aqara W600 (ab 0.5.9) prüft `tests/test_w600.py` mit einem W600, den `tests/fake_mqtt.py` nach seiner
 Gerätedefinition in Zigbee2MQTT nachbaut – auch einem, der Befehle verliert: der Plan, den die App führt (ein Wechsel,
-eine Änderung von Hand bis zum nächsten Wechsel, ein Wechsel, der erst beim zweiten Versuch ankommt), Aus und Ein,
-Boost und zurück, das Nachfragen nach dem Ventil (auch eine alte Antwort, die nicht zählt) und der Verlauf, der
-Raumfühler (wann die App seinen Wert schickt, ein alter Wert, der W600, der zu seinem eigenen Fühler zurückgeht), das
-Einmessen, Störungen, die Korrektur in 0,1 °C, die Einstellungen nach einem Update, ein Neustart der App, ein Raum mit
-SONOFF und W600 und ein bekanntes Thermostat, das sich als W600 zeigt. Wie schnell der echte W600 antwortet und wie oft
-er Befehle verliert, prüfen die Tests nicht. Das Aussehen (ab 0.5.22) prüft `tests/test_looks.py`: Die Wahl gilt für
-alle, übersteht einen Neustart, braucht die PIN, und ein unbekanntes Schema wird nicht genommen. Dazu liest er
-`web/looks.css` und rechnet für jedes Schema, hell und dunkel, den Kontrast von Schrift, Symbolen und Rändern auf jedem
-Grund, auf dem sie stehen können – auch durch die durchscheinenden Kacheln von „Glas“ – und wie weit die Farben der
-Diagramme für farbenblinde Augen auseinanderliegen. Wie die Seite auf einem echten Handy oder einem alten Tablet
-aussieht, prüfen die Tests nicht.
+eine Änderung von Hand bis zum nächsten Wechsel, ein Wechsel, der erst beim zweiten Versuch ankommt), Aus und Ein, Boost
+und zurück, das Nachfragen nach dem Ventil (auch eine alte Antwort, die nicht zählt) und der Verlauf, der Raumfühler
+(wann die App seinen Wert schickt, ein alter Wert, der W600, der zu seinem eigenen Fühler zurückgeht), das Einmessen,
+Störungen, die Korrektur in 0,1 °C, die Einstellungen nach einem Update, ein Neustart der App, ein Raum mit SONOFF und
+W600 und ein bekanntes Thermostat, das sich als W600 zeigt. Ab 0.5.23 auch einen neuen W600, der ab Werk seinem eigenen
+Wochenplan folgt: wann die App ihn ausschaltet, wenn er nicht antwortet, wenn jemand dazwischen „Aus“ drückt, und nach
+einem neuen Anlernen. Wie schnell der echte W600 antwortet und wie oft er Befehle verliert, prüfen die Tests nicht. Das
+Aussehen (ab 0.5.22) prüft `tests/test_looks.py`: Die Wahl gilt für alle, übersteht einen Neustart, braucht die PIN, und
+ein unbekanntes Schema wird nicht genommen. Dazu liest er `web/looks.css` und rechnet für jedes Schema, hell und dunkel,
+den Kontrast von Schrift, Symbolen und Rändern auf jedem Grund, auf dem sie stehen können – auch durch die
+durchscheinenden Kacheln von „Glas“ – und wie weit die Farben der Diagramme für farbenblinde Augen auseinanderliegen.
+Wie die Seite auf einem echten Handy oder einem alten Tablet aussieht, prüfen die Tests nicht.
 
 ## Ideen für später
 
