@@ -7,6 +7,7 @@ import json
 import logging
 import mimetypes
 import re
+import socket
 import socketserver
 import time
 from http.cookies import CookieError, SimpleCookie
@@ -16,6 +17,7 @@ from urllib.parse import urlparse
 
 from . import APP_NAME, COPYRIGHT, LICENSE, REPO_URL, __version__
 from .access import COOKIE, SetupAccess
+from .kamera import Cameras, Live
 from .remote import Remote
 from .service import ActionError, Service
 from .support import Download, Support
@@ -27,13 +29,14 @@ log = logging.getLogger(__name__)
 WEB_DIR = (Path(__file__).resolve().parent.parent / "web").resolve()
 mimetypes.add_type("font/woff2", ".woff2")   # the font in web/fonts – older Pythons and slim images do not know it
 MAX_BODY = 256 * 1024
+VIEWER_PATIENCE = 10.0   # seconds a browser may take nothing of a live picture before the app ends it (a phone gone to sleep)
 PUBLIC, SETUP = True, False   # PUBLIC: usable from the simple view without PIN
 # When someone switches the light is none of the protocol's business: these requests go to the detailed log only
 # (failures are logged as always)
 QUIET = re.compile(r"/api/(rooms/[\w\-]+/light(/dim)?|lights/(0x[0-9a-f]{16}|matter-\d+-\d+)/(switch|set))")
 
 
-def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support):
+def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c: Cameras):
     h = r"([\w:.\-]+)"  # heater id (serial number or host:<ip>)
     i = r"([\w\-]+)"    # room / plan id
     x = r"(0x[0-9a-f]{16})"   # a Zigbee device: its IEEE address
@@ -57,6 +60,7 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support):
          lambda m, b, r: s.history_view("room", m[1], m[2]), PUBLIC),
         ("GET", rf"/api/heaters/{h}/history/(\d{{4}}-\d{{2}}-\d{{2}})",
          lambda m, b, r: s.history_view("heater", m[1], m[2]), PUBLIC),
+        ("GET", rf"/api/cameras/{i}/live", lambda m, b, r: c.live(m[1], r.local_ip(), r.client_ip()), PUBLIC),   # a camera
         ("POST", r"/api/setup/unlock", lambda m, b, r: r.unlock(b.get("pin")), PUBLIC),
         ("POST", r"/api/setup/lock", lambda m, b, r: r.lock(), PUBLIC),
         # „Protokoll speichern“ – residents send it to their helper when something goes wrong
@@ -109,6 +113,10 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support):
         ("PUT", rf"/api/detectors/{x}/room", lambda m, b, r: s.set_detector_room(m[1], b), SETUP),
         ("PUT", rf"/api/detectors/{x}/settings", lambda m, b, r: s.set_detector(m[1], b), SETUP),   # Empfindlichkeit, Licht
         ("PUT", rf"/api/rooms/{i}/motion", lambda m, b, r: s.set_motion(m[1], b), SETUP),   # „Licht bei Bewegung“
+        ("POST", r"/api/cameras", lambda m, b, r: c.add(b), SETUP),   # „+ Gerät hinzufügen“ › Kamera
+        ("PATCH", rf"/api/cameras/{i}", lambda m, b, r: c.change(m[1], b), SETUP),   # name, room
+        ("PUT", rf"/api/cameras/{i}/address", lambda m, b, r: c.move(m[1], b), SETUP),
+        ("DELETE", rf"/api/cameras/{i}", lambda m, b, r: c.remove(m[1]), SETUP),
         ("GET", rf"/api/plugs/{i}/energy/(\d{{4}}-\d{{2}}-\d{{2}})",   # „Strom“: one day in quarter hours
          lambda m, b, r: s.energy_view(m[1], m[2]), SETUP),
         ("GET", r"/api/energy/(\d{4}-\d{2}-\d{2})/(\d{4}-\d{2}-\d{2})",   # „Als Tabelle“: all plugs, for Excel
@@ -160,6 +168,9 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support):
         ("POST", r"/api/matter/pair", lambda m, b, r: z.pair_matter(b.get("code")), SETUP),
         ("POST", r"/api/matter/devices/(\d{1,18})/remove",
          lambda m, b, r: s.forget_matter(*z.remove_matter_device(m[1])), SETUP),
+        ("POST", r"/api/camera/setup", lambda m, b, r: z.set_up_camera(), SETUP),   # the camera program on the Pi
+        ("POST", r"/api/camera/service", lambda m, b, r: z.camera_service(b.get("on")), SETUP),
+        ("POST", r"/api/camera/remove", lambda m, b, r: z.remove_camera(), SETUP),
         ("PUT", r"/api/logs/settings", lambda m, b, r: p.change(b), SETUP),
         # Fernhilfe in the residents' view, without PIN: allowing works only in the home network, ending everywhere
         ("POST", r"/api/remote/help", lambda m, b, r: t.help(r.local_ip()), PUBLIC),
@@ -175,7 +186,9 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
     remote = remote or Remote(None)      # without it: no remote maintenance
     zigbee = zigbee or Zigbee(None)      # without it: no Zigbee programs
     support = support or Support(service, updater, wifi, remote, zigbee, password=bool(password))   # without system logs
-    routes = _routes(service, updater, wifi, remote, zigbee, support)
+    if service.cameras is None:          # without them: no cameras
+        service.attach_cameras(Cameras(service.store, remote=remote))
+    routes = _routes(service, updater, wifi, remote, zigbee, support, service.cameras)
     access = access or SetupAccess(service.store)
     expected_auth = ("Basic " + base64.b64encode(f"heizung:{password}".encode()).decode()) if password else None
 
@@ -186,9 +199,9 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
             pass
 
         def log_error(self, fmt, *args):  # a request that could not be read (or timed out)
-            log.warning("Anfrage von %s nicht lesbar: %s", self._client(), fmt % args)
+            log.warning("Anfrage von %s nicht lesbar: %s", self.client_ip(), fmt % args)
 
-        def _client(self) -> str:
+        def client_ip(self) -> str:
             try:
                 return str(self.client_address[0]).removeprefix("::ffff:")
             except (AttributeError, IndexError, TypeError):
@@ -208,6 +221,24 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(body)
+
+        def _stream(self, live: Live) -> None:
+            """A live picture, sent on as it comes – without a length: it is over when the connection is."""
+            self._status = 200
+            try:
+                self.connection.settimeout(VIEWER_PATIENCE)
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)   # every picture at once
+                self.send_response(200)
+                for name, value in (("Content-Type", live.ctype), ("Cache-Control", "no-store"),
+                                    ("X-Content-Type-Options", "nosniff")):
+                    self.send_header(name, value)
+                self.end_headers()
+                for piece in live:
+                    self.wfile.write(piece)
+            except OSError:   # the viewer has left
+                pass
+            finally:
+                live.close()
 
         def _json(self, status: int, obj) -> None:
             self._send(status, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8")
@@ -237,6 +268,7 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
                              "installed": updater.installed["installed"], "updates": updater.supported,
                              "wifi": wifi.supported, "remote": remote.supported, "zigbee": zigbee.supported,
                              "matter": zigbee.supported and zigbee.matter.folder is not None,
+                             "camera": service.cameras.supported,
                              "device": remote.device}
             result["update"] = updater.status()   # also shown to residents: "the app restarts in a moment"
             result["remote"] = remote.summary(self.local_ip())   # residents see when remote maintenance is on
@@ -284,7 +316,7 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
                 logging.DEBUG if (method in ("GET", "HEAD") or QUIET.fullmatch(path)) and status < 400 else logging.INFO
             if log.isEnabledFor(level):
                 log.log(level, "%s %s → %s (%d ms, von %s)", method, path, status or "abgebrochen",
-                        round(seconds * 1000), self._client())
+                        round(seconds * 1000), self.client_ip())
 
         def _handle(self, method: str) -> None:
             self._set_cookies = []
@@ -309,7 +341,9 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
                 try:
                     body = self._read_body()
                     result = fn(match, body, self)
-                    if isinstance(result, Download):   # a file to save, e.g. „Protokoll speichern“
+                    if isinstance(result, Live):   # a camera
+                        self._stream(result)
+                    elif isinstance(result, Download):   # a file to save, e.g. „Protokoll speichern“
                         self._send(200, result.data, result.ctype,
                                    {"Content-Disposition": f'attachment; filename="{result.name}"'})
                     else:

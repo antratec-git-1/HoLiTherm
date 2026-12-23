@@ -38,6 +38,10 @@ starten, stoppen und entfernen ihn; ob sein Netz steht, sieht die App selbst nac
 startet es – auch ohne Zigbee und ohne Thread-Stick. matter-start, matter-stop und matter-remove starten, stoppen und
 entfernen es. Mit ihm redet die App selbst (heizapp.matter_net): Anlernen, Entfernen, alle Befehle an die Geräte.
 
+„Kamera-Programm einrichten“ (Aktion camera, ab 0.5.25) lädt das Programm, das das Livebild einer Kamera holt, und startet
+es – unabhängig von allem anderen hier. camera-start, camera-stop und camera-remove starten, stoppen und entfernen es. Mit
+ihm redet die App selbst (heizapp.kamera).
+
 Den Reiter gibt es nur, wenn HoLiTherm mit install.py eingerichtet ist: dessen systemd-Unit setzt
 HEIZAPP_ZIGBEE_DIR.
 """
@@ -54,6 +58,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .funknetz import PI
+from .kamera import Program
 from .matter_net import MatterNet
 from .service import ActionError
 from .thread_router import ThreadRouter
@@ -65,13 +70,15 @@ PARTS = ("node", "pnpm", "zigbee2mqtt")
 PHASES = ("check", "mosquitto", "node", "pnpm", "zigbee2mqtt", "dependencies", "build", "finish", "remove",
           "firmware-load", "firmware-stop", "firmware-enter", "firmware-write", "firmware-check", "firmware-start",
           "router-check", "router-program", "router-start", "router-channel", "router-network", "router-wait",
-          "matter-check", "matter-bluetooth", "matter-node", "matter-program", "matter-start")
+          "matter-check", "matter-bluetooth", "matter-node", "matter-program", "matter-start",
+          "camera-check", "camera-program", "camera-start")
 PICKUP = 15.0              # seconds: by then the root service has taken the request (it starts within a second)
 ANSWER = 90.0              # seconds for „status“
 TIMES = {"install": 65 * 60.0, "remove": 10 * 60.0,   # systemd stops the root service after 60 minutes …
          "firmware": 20 * 60.0, "thread": 20 * 60.0,   # … a stick's firmware takes two to three …
          "router": 10 * 60.0,                           # … the Thread router half a minute …
-         "matter": 45 * 60.0}                           # … the Matter program some minutes, more with a slow line
+         "matter": 45 * 60.0,                           # … the Matter program some minutes, more with a slow line …
+         "camera": 20 * 60.0}                           # … the camera program (5 MB) seconds
 ROUTER_WORK = ("thread", "router", "router-start", "router-stop", "router-remove")   # while one of these goes on, a
                                                                                      # network that does not stand is no drop-out
 RESTART_WAIT = 120.0       # seconds Zigbee2MQTT has after „Zigbee neu starten“ to be back (it sets the stick back first)
@@ -105,15 +112,20 @@ BUSY = {"install": "Die Zigbee-Programme werden gerade installiert – das dauer
         "matter": "Das Matter-Programm wird gerade eingerichtet – das dauert ein paar Minuten.",
         "matter-start": "Das Matter-Programm wird gerade gestartet – einen Moment bitte.",
         "matter-stop": "Das Matter-Programm wird gerade angehalten – einen Moment bitte.",
-        "matter-remove": "Das Matter-Programm wird gerade entfernt – einen Moment bitte."}
+        "matter-remove": "Das Matter-Programm wird gerade entfernt – einen Moment bitte.",
+        "camera": "Das Kamera-Programm wird gerade eingerichtet – das dauert etwa eine Minute.",
+        "camera-start": "Das Kamera-Programm wird gerade gestartet – einen Moment bitte.",
+        "camera-stop": "Das Kamera-Programm wird gerade angehalten – einen Moment bitte.",
+        "camera-remove": "Das Kamera-Programm wird gerade entfernt – einen Moment bitte."}
 FAILED = {"status": "Das Nachsehen hat nicht geklappt.", "setup": "Das Einrichten hat nicht geklappt.",
           "start": "Das Starten hat nicht geklappt.", "stop": "Das Anhalten hat nicht geklappt.",
           "restart": "Der Neustart hat nicht geklappt.", "router-start": "Das Starten hat nicht geklappt.",
           "router-stop": "Das Anhalten hat nicht geklappt.", "router-remove": "Das Entfernen hat nicht geklappt.",
           "matter-start": "Das Starten hat nicht geklappt.", "matter-stop": "Das Anhalten hat nicht geklappt.",
-          "matter-remove": "Das Entfernen hat nicht geklappt."}
+          "matter-remove": "Das Entfernen hat nicht geklappt.", "camera-start": "Das Starten hat nicht geklappt.",
+          "camera-stop": "Das Anhalten hat nicht geklappt.", "camera-remove": "Das Entfernen hat nicht geklappt."}
 WHAT = {"install": "Installation", "remove": "Entfernen", "firmware": "Stick-Firmware",   # the jobs, for the log
-        "thread": "Thread-Stick", "router": "Thread-Router", "matter": "Matter-Programm"}
+        "thread": "Thread-Stick", "router": "Thread-Router", "matter": "Matter-Programm", "camera": "Kamera-Programm"}
 INTERRUPTED = {   # a job that was still running when the Pi started anew (or the power was gone)
     "install": "Die Installation wurde unterbrochen (Neustart oder Strom weg?). Bitte noch einmal „Installieren“ "
                "drücken.",
@@ -125,7 +137,9 @@ INTERRUPTED = {   # a job that was still running when the Pi started anew (or th
     "router": "Das Einrichten des Thread-Routers wurde unterbrochen (Neustart oder Strom weg?). Bitte noch einmal "
               "„Thread-Router einrichten“ drücken.",
     "matter": "Das Einrichten des Matter-Programms wurde unterbrochen (Neustart oder Strom weg?). Bitte noch einmal "
-              "„Matter-Programm einrichten“ drücken."}
+              "„Matter-Programm einrichten“ drücken.",
+    "camera": "Das Einrichten des Kamera-Programms wurde unterbrochen (Neustart oder Strom weg?). Bitte noch einmal "
+              "„Kamera-Programm einrichten“ drücken."}
 VERSION = re.compile(r"[0-9][0-9A-Za-z.+~:-]{0,40}")
 PORT = re.compile(r"[\w.:+-]{1,200}")
 # the stick's name under /dev/serial/by-id, e.g. usb-SONOFF_SONOFF_Dongle_Plus_MG24_…-if00-port0
@@ -207,7 +221,8 @@ def _programs(value) -> dict | None:
             "stick_firmware": {"model": _text(stick.get("model"), 80), "version": _version(stick.get("version")),
                                "checked": _text(stick.get("checked"), 40), "error": _text(stick.get("error"), 300)}
             if _text(stick.get("model"), 80) else None,
-            "thread": _thread(thread) if thread else None, "matter": _matter(value.get("matter"))}
+            "thread": _thread(thread) if thread else None, "matter": _matter(value.get("matter")),
+            "camera": _camera(value.get("camera"))}
 
 
 def _thread(value: dict) -> dict | None:
@@ -242,23 +257,30 @@ def _router(value) -> dict | None:
                          for key in ("timeouts", "resets", "restored", "errors")} if isinstance(counters, dict) else None}
 
 
-def _matter(value) -> dict | None:
-    """The Matter program as the root service reported it: whether this Pi can have it ("arch_ok"), its service, its
-    version, whether HoLiTherm brings a newer one ("outdated"), what setting it up loads and needs, and whether the Pi has
-    Bluetooth. None: an install.py before 0.5.20 answered."""
-    if not isinstance(value, dict):
-        return None
-    return {**{key: value.get(key) is True for key in ("arch_ok", "present", "enabled", "active", "failed", "outdated",
-                                                       "bluetooth")},
+def _extra(value: dict) -> dict:
+    """A program set up on its own (Matter, cameras) as the root service reported it: whether this Pi can have it
+    ("arch_ok"), its service, its version, whether HoLiTherm brings a newer one ("outdated"), what setting it up loads and
+    needs."""
+    return {**{key: value.get(key) is True for key in ("arch_ok", "present", "enabled", "active", "failed", "outdated")},
             "restarts": _number(value.get("restarts"), 0, 1 << 30) or 0, "log": _text(value.get("log"), 4000),
             "version": _version(value.get("version")), "wanted": _version(value.get("wanted")),
             "load_mb": _number(value.get("load_mb"), 0, 1 << 20), "free_mb": _number(value.get("free_mb"), 0, 1 << 40),
             "need_mb": _number(value.get("need_mb"), 0, 1 << 20)}
 
 
+def _matter(value) -> dict | None:
+    """The Matter program, and whether the Pi has Bluetooth. None: an install.py before 0.5.20 answered."""
+    return {**_extra(value), "bluetooth": value.get("bluetooth") is True} if isinstance(value, dict) else None
+
+
+def _camera(value) -> dict | None:
+    """The camera program. None: an install.py before 0.5.25 answered."""
+    return _extra(value) if isinstance(value, dict) else None
+
+
 class Zigbee:
     def __init__(self, folder: str | os.PathLike | None, poll: float = 0.25, router: ThreadRouter | None = None,
-                 matter: MatterNet | None = None):
+                 matter: MatterNet | None = None, camera: Program | None = None):
         self.folder = Path(folder) if folder else None
         self.poll, self.pickup, self.answer, self.times = poll, PICKUP, ANSWER, dict(TIMES)
         self._lock = threading.Lock()                 # guards the fields below
@@ -286,6 +308,7 @@ class Zigbee:
         self.router = router or ThreadRouter(None)   # does the Thread router's network stand?
         self.router.meant = self._router_meant
         self.matter = matter or MatterNet(None)      # the Matter program itself, over its socket
+        self.camera = camera or Program(None)        # the camera program itself, over its socket
         if self.folder:
             status = self._read_status()
             if status:
@@ -334,6 +357,7 @@ class Zigbee:
                       "job": dict(self._job) if self._job else None, "busy": self._doing, "error": self._error,
                       "restarted": dict(self._restarted) if self._restarted else None}
         result["net"], result["router"], result["matter"] = self.net.view(), self.router.view(), self.matter.view()
+        result["camera"] = self.camera.view()
         return result
 
     # ------------------------------------------------------------------ the actions
@@ -657,6 +681,21 @@ class Zigbee:
         """„Entfernen“ of the Matter program; the root service keeps the paired devices in case it is set up again."""
         self._no_pairing()
         return self._quick("matter-remove")
+
+    def set_up_camera(self) -> dict:
+        """„Kamera-Programm einrichten“ and „aktualisieren“ (Einrichtung › Verbindungen › Kameras, from 0.5.25): the root
+        service loads what is missing and starts the program. Answers at once, the page follows the job."""
+        return self._start("camera")
+
+    def camera_service(self, on) -> dict:
+        """„Starten“ and „Anhalten“ of the camera program."""
+        if not isinstance(on, bool):
+            raise ActionError("Ungültige Anfrage.", 400)
+        return self._quick("camera-start" if on else "camera-stop")
+
+    def remove_camera(self) -> dict:
+        """„Entfernen“ of the camera program; the cameras stay in the app in case it is set up again."""
+        return self._quick("camera-remove")
 
     def _no_pairing(self) -> None:
         busy = self.matter.busy()

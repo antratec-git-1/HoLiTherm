@@ -8,12 +8,14 @@ einmal. WLAN einrichten: Einrichtung › WLAN (der Pi kann also mit Netzwerkkabe
 Fernwartung: Einrichtung › Fernwartung – Tailscale wird erst installiert, wenn man dort darum bittet.
 Zigbee-Thermostate: Einrichtung › Zigbee – auch deren Zusatzprogramme erst, wenn man dort darum bittet.
 Matter-Geräte: Einrichtung › Verbindungen › Matter – das Matter-Programm ebenso.
+Kameras: Einrichtung › Verbindungen › Kameras – das Kamera-Programm ebenso.
 Heizungen, Tokens, Räume, Pläne und PIN liegen getrennt vom Programm in /var/lib/holitherm und
 bleiben bei Updates erhalten.
 
 Dieses Skript ist der einzige Teil von HoLiTherm, der als root läuft – auch für den Update-Knopf
-(--from-app), die WLAN-Einrichtung (--wifi), die Fernwartung (--remote), die Zigbee-Programme, das Matter-Programm, die
-Firmware des Zigbee- und des Thread-Sticks (--zigbee) und die Systemprotokolle für „Protokoll speichern“ (--logs).
+(--from-app), die WLAN-Einrichtung (--wifi), die Fernwartung (--remote), die Zigbee-Programme, das Matter-Programm, das
+Kamera-Programm, die Firmware des Zigbee- und des Thread-Sticks (--zigbee) und die Systemprotokolle für „Protokoll
+speichern“ (--logs).
 Die App selbst hat keine Rechte am System.
 
 Optionen hinter „python3 -“ anhängen, z. B. „… | sudo python3 - --port 8080“:
@@ -94,7 +96,8 @@ ZIGBEE_REQUEST = "zigbee-request.json"   # in DATA_DIR: placed by the app (Einri
                                          # „setup“ also the radio channel and the stick
 ZIGBEE_STATUS = "zigbee-status.json"     # in DATA_DIR: progress, result and what is installed, for the app
 ZIGBEE_ACTIONS = ("status", "install", "remove", "setup", "start", "stop", "restart", "firmware", "thread", "router",
-                  "router-start", "router-stop", "router-remove", "matter", "matter-start", "matter-stop", "matter-remove")
+                  "router-start", "router-stop", "router-remove", "matter", "matter-start", "matter-stop", "matter-remove",
+                  "camera", "camera-start", "camera-stop", "camera-remove")
 ZIGBEE_DIR = f"/opt/{NAME}-zigbee"       # Node.js, pnpm and Zigbee2MQTT – belongs to root
 ZIGBEE_DATA = f"/var/lib/{NAME}-zigbee"  # Zigbee2MQTT's own data (network key, paired devices) – kept on removal
 ZIGBEE_USER = f"{NAME}-zigbee"           # builds and runs Zigbee2MQTT, may use the USB stick (group dialout)
@@ -132,6 +135,14 @@ MATTER_BIN = "node_modules/matter-server/dist/esm/bin.js"   # the program in its
 MATTER_SYSCTL = f"/etc/sysctl.d/60-{NAME}-matter.conf"   # the Pi takes the way to another Thread router's devices
 MATTER_FREE_MB = 700                     # Node.js (205 MB), the program (211 MB) and what is only there while it is loaded
 MATTER_STEPS = ("matter-check", "matter-bluetooth", "matter-node", "matter-program", "matter-start")
+CAMERA_SERVICE = f"{NAME}-kamera"        # the camera program (go2rtc) – set up with „Kamera-Programm einrichten“
+CAMERA_SERVICE_UNIT = f"/etc/systemd/system/{CAMERA_SERVICE}.service"
+CAMERA_DIR = f"/opt/{NAME}-kamera"       # the program and its settings – belongs to root
+CAMERA_USER = f"{NAME}-kamera"           # runs it and may write nothing but its socket
+CAMERA_RUN = f"/run/{NAME}-kamera"       # while it runs: its socket – only it, the app and root reach it
+CAMERA_CONFIG = "go2rtc.yaml"            # in CAMERA_DIR: its settings – no camera and no password in it
+CAMERA_FREE_MB = 50                      # the program is one file (18 MB), a newer one stands beside it for a moment
+CAMERA_STEPS = ("camera-check", "camera-program", "camera-start")
 MOSQUITTO_CONF = f"/etc/mosquitto/conf.d/{NAME}.conf"
 MOSQUITTO_PASSWD = f"/etc/mosquitto/{NAME}.passwd"
 MQTT_PORT = 1883
@@ -146,7 +157,7 @@ LOGS_MAX = 6 << 20                       # … in at most this many bytes
 # whose journal goes in, with at most this many of its newest lines
 LOGS_UNITS = ((NAME, 3000), (f"{NAME}-update", 600), (f"{NAME}-wifi", 400), (f"{NAME}-remote", 400),
               (f"{NAME}-zigbee", 800), (f"{NAME}-logs", 100), (ZIGBEE_SERVICE, 1500), (ROUTER_SERVICE, 1500),
-              (MATTER_SERVICE, 1500), ("bluetooth", 200),
+              (MATTER_SERVICE, 1500), (CAMERA_SERVICE, 500), ("bluetooth", 200),
               ("mosquitto", 300), ("NetworkManager", 1000), ("wpa_supplicant", 300), ("tailscaled", 800),
               ("systemd-timesyncd", 100), (f"{NAME}-umzug", 200), (f"{OLD_NAME}-update", 400))   # the move from FlowThermPi: where it ran
 LOGS_KERNEL = 1500
@@ -171,6 +182,8 @@ SECRET_PATTERNS = (
     (re.compile(rf"""(?i)(["'])((?:[A-Za-z0-9]+_)*(?:{SECRET_KEYS}))\1(\s*:\s*)(["'])(?:\\.|(?!\4).)*\4"""),
      rf"\1\2\1\3\4{HIDDEN}\4"),
     (re.compile(r"(?i)\b(Basic|Bearer)\s+[A-Za-z0-9+/=._~-]{8,}"), rf"\1 {HIDDEN}"),
+    # name and password in an address – a camera's (rtsp://…)
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]{1,20}://)[^\s/\"'<>]+@"), rf"\1{HIDDEN}@"),
     (re.compile(r"(https://[A-Za-z0-9.-]+(?::\d{1,5})?/a/)[A-Za-z0-9]+"), rf"\1{HIDDEN}"),   # Tailscale's login link
     (re.compile(r"\btskey-[A-Za-z0-9_-]+"), f"tskey-{HIDDEN}"),
     (re.compile(r"\bMT:[A-Z0-9.-]{12,}"), f"MT:{HIDDEN}"),   # the QR code of a Matter device
@@ -197,6 +210,11 @@ ROUTER_PROGRAM = {"version": "2026.11.0", "arch": "arm64", "file": "thread/otbr-
 # The Matter program: matterjs-server from npmjs.org, the packages and checksums named in matter/package-lock.json – and
 # the same Node.js as Zigbee2MQTT's, in a folder of its own
 MATTER_PROGRAM = {"version": "1.6.2", "files": ("matter/package.json", "matter/package-lock.json")}
+# The camera program: go2rtc (MIT), one file from its releases on GitHub – the checksums are the ones GitHub names there
+CAMERA_PROGRAM = {"version": "1.11.0", "load_mb": {"arm64": 5, "amd64": 6},
+                  "sha256": {"arm64": "876cb62cd9140e8bb21db02b4539d44aed5b565bc24996cb94f8b9e87ea035f0",
+                             "amd64": "1929e3f41bbb9dae76e0180a25271f019c66e291aef316e225fd044fbb51686c"}}
+CAMERA_URL = "https://github.com/AlexxIT/go2rtc/releases/download/v{version}/go2rtc_linux_{arch}"
 NODE_ARCH = {"arm64": "arm64", "amd64": "x64"}   # Debian's name of the system -> the one in Node.js's file names
 NODE_URL = "https://nodejs.org/dist/v{version}/node-v{version}-linux-{arch}.tar.gz"
 PNPM_URL = "https://registry.npmjs.org/pnpm/-/pnpm-{version}.tgz"
@@ -254,6 +272,7 @@ Environment=HEIZAPP_REMOTE_DIR={data}
 Environment=HEIZAPP_ZIGBEE_DIR={data}
 Environment=HEIZAPP_THREAD_DIR={thread}
 Environment=HEIZAPP_MATTER_DIR={matter}
+Environment=HEIZAPP_CAMERA_DIR={camera}
 Environment=HEIZAPP_SYSLOG_DIR={data}
 EnvironmentFile=-/etc/default/{name}
 ExecStart={python} {app}/current/run.py
@@ -627,6 +646,70 @@ MATTER_SYSCTL_TEMPLATE = """\
 # überhört das von sich aus; so nimmt der Pi diesen Weg an, und das Matter-Programm erreicht auch diese Geräte.
 """
 MATTER_SYSCTL_LINE = "-net/ipv6/conf/{link}/accept_ra_rt_info_max_plen = 64\n"   # „-“: no error if the connection is not there
+
+# The camera program (go2rtc). Of all it could do, only what the live view needs is there at all: fetching a camera's picture
+# (rtsp) and handing it on as MP4 over its socket – no page of its own, no other programs started, no recording.
+# Nothing it could write to, and of the network only the private addresses at home: neither the internet nor Tailscale.
+CAMERA_UNIT_TEMPLATE = """\
+# Geschrieben von install.py (Einrichtung › Verbindungen › Kameras) – wird bei jedem Update neu geschrieben.
+# Kamera-Programm (go2rtc): holt das Livebild einer Kamera, solange es jemand ansieht, und gibt es nur an die App weiter
+# ({run}/api.sock). Es speichert nichts, läuft unter eigenem Benutzer und erreicht nur Geräte im Heimnetz.
+[Unit]
+Description=HoLiTherm – Kamera-Programm
+StartLimitIntervalSec=0
+
+[Service]
+User={user}
+# the app's group: over the socket in {run} it asks for the picture
+Group={group}
+RuntimeDirectory={run_name}
+RuntimeDirectoryMode=0750
+WorkingDirectory={base}
+ExecStart={base}/go2rtc -config {base}/{config}
+Restart=always
+RestartSec=5
+TimeoutStopSec=10
+SyslogIdentifier=go2rtc
+LogRateLimitIntervalSec=1h
+LogRateLimitBurst=1000
+UMask=0007
+IPAddressDeny=any
+IPAddressAllow=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
+RestrictAddressFamilies=AF_UNIX AF_INET
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+CAMERA_CONFIG_TEMPLATE = """\
+# Geschrieben von install.py – wird bei jedem Update neu geschrieben.
+# Hier steht keine Kamera und kein Passwort: Die App nennt dem Programm eine Kamera erst, wenn jemand ihr Bild ansehen will,
+# und das Programm merkt sie sich nur im Arbeitsspeicher.
+app:
+  modules: [api, rtsp, mp4]
+api:
+  listen: ""
+  unix_listen: {run}/api.sock
+  allow_paths: [/api, /api/streams, /api/stream.mp4]
+rtsp:
+  listen: ""
+log:
+  level: info
+  format: text
+  time: ""
+"""
 
 # Written once, at „Zigbee einrichten“. Zigbee2MQTT rewrites the file at every start (without these comments) and puts
 # a random network key and network numbers in place of GENERATE – its own defaults are the same for everybody.
@@ -1272,7 +1355,7 @@ def write_units(root: Path, port: int, user: str = NAME) -> None:
     Zigbee programs and „Protokoll speichern“. user: the app's user (app_user)."""
     values = {"name": NAME, "user": user, "app": APP_DIR, "data": DATA_DIR, "port": port, "request": UPDATE_REQUEST,
               "wifi_request": WIFI_REQUEST, "remote_request": REMOTE_REQUEST, "zigbee_request": ZIGBEE_REQUEST,
-              "logs_request": LOGS_REQUEST, "thread": ROUTER_RUN, "matter": MATTER_RUN,
+              "logs_request": LOGS_REQUEST, "thread": ROUTER_RUN, "matter": MATTER_RUN, "camera": CAMERA_RUN,
               "python": sys.executable or "/usr/bin/python3"}
     for unit, template in ((UNIT, UNIT_TEMPLATE), (UPDATE_UNIT, UPDATE_UNIT_TEMPLATE), (UPDATE_PATH, UPDATE_PATH_TEMPLATE),
                            (WIFI_UNIT, WIFI_UNIT_TEMPLATE), (WIFI_PATH, WIFI_PATH_TEMPLATE),
@@ -1636,7 +1719,8 @@ def install(args: argparse.Namespace, system: System) -> None:
         write_units(root, port, app_user(system))
         zigbee_changed = refresh_zigbee2mqtt_unit(root)   # Zigbee2MQTT's service, if it is set up …
         router_changed = refresh_router(system, root, release)   # … the Thread router, program and service …
-        matter_changed = refresh_matter(system, root)     # … and the Matter program's service
+        matter_changed = refresh_matter(system, root)     # … the Matter program's service …
+        camera_changed = refresh_camera(root)             # … and the camera program's
         system.run("systemctl", "daemon-reload")
         system.run("systemctl", "enable", NAME)
         system.run("systemctl", "enable", "--now", f"{NAME}-update.path")
@@ -1648,6 +1732,8 @@ def install(args: argparse.Namespace, system: System) -> None:
             system.run("systemctl", "try-restart", "--no-block", ROUTER_SERVICE, check=False)
         if matter_changed:
             system.run("systemctl", "try-restart", "--no-block", MATTER_SERVICE, check=False)
+        if camera_changed:
+            system.run("systemctl", "try-restart", "--no-block", CAMERA_SERVICE, check=False)
         system.run("systemctl", "restart", NAME)
         if moved.get("zigbee"):      # Zigbee2MQTT ran under its old name: now under the new one
             system.run("systemctl", "enable", "--now", ZIGBEE_SERVICE, check=False)
@@ -2524,7 +2610,8 @@ def zigbee_state(system: System, root: Path, folder: int | None = None) -> dict:
                           "active": system.ok("systemctl", "is-active", "--quiet", "mosquitto")},
             "service": zigbee2mqtt_state(system, root, folder), "network": zigbee_network(root),
             "ports": serial_ports(root), "stick_firmware": stick_firmware_view(root),
-            "thread": thread_view(system, root, folder), "matter": matter_view(system, root, folder)}
+            "thread": thread_view(system, root, folder), "matter": matter_view(system, root, folder),
+            "camera": camera_view(system, root, folder)}
 
 
 def zigbee2mqtt_state(system: System, root: Path, folder: int | None) -> dict:
@@ -4792,6 +4879,187 @@ def matter_view(system: System, root: Path, folder: int | None) -> dict:
             "bluetooth": matter_radio(root)}
 
 
+# ---------------------------------------------------------------------- „Kamera-Programm einrichten“
+# go2rtc fetches the live picture of a camera in the home network and hands it to the app over a socket on this Pi
+# (CAMERA_RUN), as the browser takes it, without converting it – and only while someone looks. It is one file from its
+# releases on GitHub, checked against the checksum in CAMERA_PROGRAM. Which cameras there are, only the app knows
+# (heizapp/kamera.py): it names one when its picture is wanted; go2rtc keeps it in memory. There is nothing to keep on
+# removal.
+def camera_set_up(root: Path) -> bool:
+    return (root / CAMERA_SERVICE_UNIT.lstrip("/")).exists()
+
+
+def camera_user(system: System) -> None:
+    """The user that runs the camera program – without login, home and any group of its own."""
+    if not system.user_exists(CAMERA_USER):
+        system.run("useradd", "--system", "--user-group", "--home-dir", "/nonexistent", "--no-create-home", "--shell",
+                   "/usr/sbin/nologin", CAMERA_USER)
+        say(f"• Benutzer „{CAMERA_USER}“ für das Kamera-Programm angelegt")
+
+
+def camera_fetch(base: Path, arch: str, progress) -> Path:
+    """The program of this version of HoLiTherm: base/go2rtc-<version> – loaded and checked, unless it is there."""
+    program = base / f"go2rtc-{CAMERA_PROGRAM['version']}"
+    expected, url = CAMERA_PROGRAM["sha256"][arch], CAMERA_URL.format(version=CAMERA_PROGRAM["version"], arch=arch)
+    if program.is_file():
+        try:
+            check_digest(program, "sha256", expected, url)   # deleted if it is not the right one
+            return program
+        except InstallError:
+            pass
+    new = base / ".download-go2rtc"
+    try:
+        fetch_file(url, new, progress, limit=60 << 20)
+        check_digest(new, "sha256", expected, url)
+        os.chmod(new, 0o755)
+        os.replace(new, program)
+    finally:
+        new.unlink(missing_ok=True)
+    return program
+
+
+def write_camera_unit(root: Path) -> bool:
+    """The program's service and its settings. True if one changed."""
+    changed = False
+    for name, template in ((CAMERA_SERVICE_UNIT, CAMERA_UNIT_TEMPLATE),
+                           (f"{CAMERA_DIR}/{CAMERA_CONFIG}", CAMERA_CONFIG_TEMPLATE)):
+        path = root / name.lstrip("/")
+        text = template.format(user=CAMERA_USER, group=NAME, run=CAMERA_RUN, run_name=os.path.basename(CAMERA_RUN),
+                               base=CAMERA_DIR, config=CAMERA_CONFIG)
+        try:
+            if path.read_text(encoding="utf-8") == text:
+                continue
+        except OSError:
+            pass
+        write_system_file(path, text.encode())
+        changed = True
+    return changed
+
+
+def camera_answers(root: Path) -> bool:
+    """The program answers at its socket and says which version it is."""
+    link = RouterHTTP(root / CAMERA_RUN.lstrip("/") / "api.sock", 5)
+    try:
+        link.request("GET", "/api")
+        answer = link.getresponse()
+        return answer.status == 200 and b'"version"' in answer.read(1 << 16)
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        link.close()
+
+
+def camera_setup(system: System, root: Path, folder: int, status: dict, report) -> str:
+    """„Kamera-Programm einrichten“: the program, its settings and its service – started now and at every start of the Pi.
+    Again – also after an update of HoLiTherm that brings a newer one – only what is missing. A first setup that fails
+    leaves nothing behind, a later one the program as it was."""
+    def phase(name: str) -> None:
+        status.update(phase=name, step=CAMERA_STEPS.index(name) + 1, steps=len(CAMERA_STEPS), progress=None)
+        report()
+
+    def progress(percent: int) -> None:
+        status["progress"] = percent
+        report()
+
+    phase("camera-check")
+    base, arch, first = root / CAMERA_DIR.lstrip("/"), debian_arch(system), not camera_set_up(root)
+    if arch not in CAMERA_PROGRAM["sha256"]:
+        raise InstallError("Für Kameras braucht der Pi ein 64-Bit-System (Raspberry Pi OS 64-bit)"
+                           + (f" – hier läuft „{arch}“." if arch else "."))
+    free = free_mb(base)
+    if free is not None and free < CAMERA_FREE_MB:
+        raise InstallError(f"Auf der Speicherkarte sind nur noch {free} MB frei – das Kamera-Programm braucht etwa "
+                           f"{CAMERA_FREE_MB} MB.")
+    base.mkdir(parents=True, exist_ok=True)
+    os.chmod(base, 0o755)
+    link = base / "go2rtc"
+    before = link.resolve() if link.is_symlink() else None
+    try:
+        camera_user(system)
+        phase("camera-program")
+        say(f"• Kamera-Programm (go2rtc {CAMERA_PROGRAM['version']}) …")
+        switch_link(link, camera_fetch(base, arch, progress))
+        phase("camera-start")
+        write_camera_unit(root)
+        system.run("systemctl", "daemon-reload")
+        system.run("systemctl", "enable", CAMERA_SERVICE)
+        try:
+            system.run("systemctl", "restart", CAMERA_SERVICE)
+        except CommandError as exc:
+            raise InstallError(f"Das Kamera-Programm startet nicht ({first_line(exc.detail) or 'ohne Meldung'}).") from None
+        if not router_wait(system, lambda: camera_answers(root), 30):
+            raise InstallError("Das Kamera-Programm meldet sich nach einer halben Minute noch nicht.")
+    except (InstallError, OSError) as exc:
+        details = service_log(system, root, folder, CAMERA_SERVICE) if status.get("phase") == "camera-start" else ""
+        if first:   # nothing half set up stays behind
+            camera_remove(system, root)
+        elif before is not None and before.is_file() and link.resolve() != before:   # back to the one that ran
+            switch_link(link, before)
+            system.run("systemctl", "restart", CAMERA_SERVICE, check=False)
+        raise StepFailed(str(exc), details) from None
+    for path in base.glob("go2rtc-*"):   # older ones
+        if path != link.resolve():
+            path.unlink(missing_ok=True)
+    write_zigbee_info(base, {"go2rtc": CAMERA_PROGRAM["version"], "installed": now_text()})
+    return "Das Kamera-Programm läuft."
+
+
+def camera_switch(system: System, root: Path, on: bool) -> str:
+    """„Starten“ and „Anhalten“ of the camera program – also for the next start of the Pi."""
+    if not camera_set_up(root):
+        raise InstallError("Das Kamera-Programm ist noch nicht eingerichtet.")
+    if on:
+        system.run("systemctl", "reset-failed", CAMERA_SERVICE, check=False)
+        system.run("systemctl", "enable", "--now", CAMERA_SERVICE)
+        return "Das Kamera-Programm startet."
+    system.run("systemctl", "disable", "--now", CAMERA_SERVICE)
+    return "Das Kamera-Programm ist angehalten."
+
+
+def camera_remove(system: System, root: Path) -> str:
+    """„Entfernen“: the program, its settings, its service and its user – it has nothing of its own to keep."""
+    system.run("systemctl", "disable", "--now", CAMERA_SERVICE, check=False)
+    unit = root / CAMERA_SERVICE_UNIT.lstrip("/")
+    if unit.exists():
+        unit.unlink()
+        system.run("systemctl", "daemon-reload", check=False)
+    shutil.rmtree(root / CAMERA_DIR.lstrip("/"), ignore_errors=True)
+    if system.user_exists(CAMERA_USER):
+        system.run("userdel", CAMERA_USER, check=False)
+    return "Das Kamera-Programm ist entfernt."
+
+
+def refresh_camera(root: Path) -> bool:
+    """At an update of HoLiTherm: the camera program's service and settings – if it is set up – from this version's
+    templates. True if something changed for which it has to restart. A newer program is loaded only when the app asks for
+    it. Whatever is wrong, the update goes on."""
+    try:
+        return camera_set_up(root) and write_camera_unit(root)
+    except OSError as exc:
+        say(f"⚠ Das Kamera-Programm bleibt, wie es ist: {exc}")
+        return False
+
+
+def camera_text(system: System, root: Path) -> str:
+    """The camera program in one line, for „Protokoll speichern“."""
+    if not camera_set_up(root):
+        return "nicht eingerichtet"
+    active = system.run("systemctl", "is-active", CAMERA_SERVICE, check=False) or "?"
+    return f"go2rtc {zigbee_info(root / CAMERA_DIR.lstrip('/')).get('go2rtc') or '?'}, Dienst {active}"
+
+
+def camera_view(system: System, root: Path, folder: int | None) -> dict:
+    """For the app: whether this Pi can have the camera program, its service and version, whether HoLiTherm brings a newer
+    one („outdated“) and how much setting it up would load."""
+    base, state = root / CAMERA_DIR.lstrip("/"), service_state(system, root, folder, CAMERA_SERVICE, CAMERA_SERVICE_UNIT)
+    version, arch = zigbee_info(base).get("go2rtc") if state["present"] else None, debian_arch(system)
+    if state["active"] and state["log"] is None and not camera_answers(root):
+        state["log"] = service_log(system, root, folder, CAMERA_SERVICE) or None
+    return {**state, "arch_ok": arch in CAMERA_PROGRAM["sha256"], "version": version, "wanted": CAMERA_PROGRAM["version"],
+            "outdated": state["present"] and version != CAMERA_PROGRAM["version"],
+            "load_mb": CAMERA_PROGRAM["load_mb"].get(arch), "free_mb": free_mb(base), "need_mb": CAMERA_FREE_MB}
+
+
 def zigbee_from_app(args: argparse.Namespace, system: System) -> None:
     """Run by holitherm-zigbee.service when the app has placed a request. Progress and result go to
     zigbee-status.json – at the end always with the state of the programs."""
@@ -4851,6 +5119,12 @@ def zigbee_from_app(args: argparse.Namespace, system: System) -> None:
                         status["message"] = matter_remove(system, root)
                     elif action in ("matter-start", "matter-stop"):
                         status["message"] = matter_switch(system, root, action == "matter-start")
+                    elif action == "camera":
+                        status["message"] = camera_setup(system, root, folder, status, report)
+                    elif action == "camera-remove":
+                        status["message"] = camera_remove(system, root)
+                    elif action in ("camera-start", "camera-stop"):
+                        status["message"] = camera_switch(system, root, action == "camera-start")
                     else:
                         status["message"] = zigbee_switch(system, root, action == "start")
                 say(f"✓ {status['message']}")
@@ -5003,6 +5277,7 @@ def system_overview(system: System, root: Path) -> list[str]:
     lines.append(f"Mosquitto:        {package_version(system, 'mosquitto') or 'nicht installiert'}")
     lines.append(f"Thread-Router:    {router_text(root)}")
     lines.append(f"Matter-Programm:  {matter_text(system, root)}")
+    lines.append(f"Kamera-Programm:  {camera_text(system, root)}")
     lines.append(f"Tailscale:        {first_line(call('tailscale', 'version')) or 'nicht installiert'}")
     lines.append(f"Python:           {platform.python_version()}")
     return lines
@@ -5092,7 +5367,8 @@ def system_report(system: System, root: Path, folder: int) -> str:
     command("Dienste", "systemctl", "show", "--no-pager", "-p",
             "Id,LoadState,ActiveState,SubState,Result,NRestarts,ActiveEnterTimestamp,ExecMainStatus",
             NAME, *(f"{NAME}-{kind}.path" for kind in ("update", "wifi", "remote", "zigbee", "logs")), ZIGBEE_SERVICE,
-            ROUTER_SERVICE, MATTER_SERVICE, "bluetooth", "mosquitto", "tailscaled", "NetworkManager", "systemd-timesyncd")
+            ROUTER_SERVICE, MATTER_SERVICE, CAMERA_SERVICE, "bluetooth", "mosquitto", "tailscaled", "NetworkManager",
+            "systemd-timesyncd")
     command("Fehlgeschlagene Dienste", "systemctl", "--failed", "--no-pager", "--no-legend", "--plain")
     command("Netz: Adressen", "ip", "-brief", "address")
     command("Netz: Wege", "ip", "route")
@@ -5189,6 +5465,9 @@ def uninstall(args: argparse.Namespace, system: System) -> None:
             matter_remove(system, root, keep_data=not args.purge)
             say(f"✓ Matter-Programm entfernt ({MATTER_DIR})" + ("." if args.purge else
                 f" – die angelernten Geräte bleiben in {MATTER_DATA}."))
+        if camera_set_up(root) or (root / CAMERA_DIR.lstrip("/")).exists() or system.user_exists(CAMERA_USER):
+            camera_remove(system, root)
+            say(f"✓ Kamera-Programm entfernt ({CAMERA_DIR}).")
         left = [root / name.lstrip("/") for name in (ZIGBEE_DIR, MOSQUITTO_CONF, ZIGBEE_ENV, ZIGBEE_SERVICE_UNIT)]
         if args.purge:   # also what „Entfernen“ in the app kept: the paired thermostats and their user
             left.append(root / ZIGBEE_DATA.lstrip("/"))

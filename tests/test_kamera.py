@@ -1,0 +1,615 @@
+"""Tests for the cameras (0.5.25): the address as the camera's app shows it, taking a camera in, its live picture on the way
+to the browser, who may see it, and that name and password of a camera never leave kameras.json.
+
+The camera program is played by tests/fake_go2rtc.py: no real camera, no video, no network. Setting the program up on the
+Pi: tests/test_kamera_setup.py.
+"""
+from __future__ import annotations
+
+import http.client
+import io
+import json
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+import zipfile
+from datetime import datetime
+from itertools import islice
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from fake_go2rtc import HEAD, Camera, FakeGo2rtc, picture  # noqa: E402
+from heizapp import kamera, logs, server  # noqa: E402
+from heizapp.kamera import EXAMPLE, LOGINS, NO_MORE, NO_PICTURE, Address, Cameras, Program, parse_address  # noqa: E402
+from heizapp.remote import Remote  # noqa: E402
+from heizapp.server import make_server  # noqa: E402
+from heizapp.service import ActionError, Service  # noqa: E402
+from heizapp.support import Support  # noqa: E402
+
+PLACE, OTHER = "192.168.1.60:8554", "192.168.1.61:554"      # a camera like the Aqara G100 and one of another maker
+SECRET = "Geheim-7f"                                         # the other one's password
+FIRST = f"rtsp://123:456@{PLACE}/ch1"                        # as the Aqara app shows it
+SECOND = f"rtsp://{OTHER}/live/main"
+AFAR = "100.101.102.103"                                     # the Pi's address at Tailscale
+
+
+def until(check, seconds=5.0):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        result = check()
+        if result:
+            return result
+        time.sleep(0.005)
+    raise AssertionError("timed out")
+
+
+class AddressTest(unittest.TestCase):
+    def test_from_the_aqara_app(self):
+        """Whichever of its three pictures is entered: the middle one."""
+        for path in ("/ch1", "/ch2", "/ch3", "/CH1", "/ch1/", "/", ""):
+            self.assertEqual(parse_address(f"  rtsp://123:456@{PLACE}{path}\n"),
+                             Address("192.168.1.60", 8554, "ch2", "123", "456"), path)
+        self.assertEqual(parse_address(f"RTSP://{PLACE}/ch4").path, "ch4")
+        self.assertEqual(parse_address("rtsp://192.168.1.60/ch1").path, "ch1")   # at another port it is another maker
+
+    def test_other_makers(self):
+        self.assertEqual(parse_address("192.168.1.61/live/main?channel=1&subtype=1"),
+                         Address("192.168.1.61", 554, "live/main?channel=1&subtype=1"))
+        self.assertEqual(parse_address("rtsp://Kamera-Garten.fritz.box:8080/x"), Address("kamera-garten.fritz.box", 8080, "x"))
+
+    def test_name_and_password(self):
+        """In the address – some apps write special characters as they are, others as %40 – or in fields of their own."""
+        for text, user, password, login in (
+                ("rtsp://eva:a%40b%3Ac@192.168.1.61/x", None, None, ("eva", "a@b:c")),
+                ("rtsp://eva:a@b:c@192.168.1.61/x", "", " ", ("eva", "a@b:c")),
+                ("rtsp://192.168.1.61/x", " eva ", "a@b:c", ("eva", "a@b:c")),
+                ("rtsp://alt:falsch@192.168.1.61/x", "eva", "neu", ("eva", "neu")),
+                ("rtsp://eva@192.168.1.61/x", None, "nur hier", ("eva", "nur hier")),
+                ("rtsp://192.168.1.61/x", None, None, ("", ""))):
+            where = parse_address(text, user, password)
+            self.assertEqual((where.host, where.path, where.user, where.password), ("192.168.1.61", "x", *login), text)
+        self.assertEqual(Address("x", 8554, "ch2", "eva", "a@b:c/ü").source("192.168.1.61"),
+                         "rtsp://eva:a%40b%3Ac%2F%C3%BC@192.168.1.61:8554/ch2#media=video#backchannel=0")
+        self.assertEqual(Address("x", 554, "y").source("192.168.1.61"),
+                         "rtsp://192.168.1.61:554/y#media=video#backchannel=0")
+
+    def test_never_shown(self):
+        where = parse_address(f"rtsp://eva:{SECRET}@{OTHER}/x")
+        for text in (repr(where), str(where), f"{where}", "%s" % where):
+            self.assertNotIn(SECRET, text)
+            self.assertNotIn("eva", text)
+
+    def test_what_is_none(self):
+        wrong = f"Diese Adresse kann HoLiTherm nicht lesen. So sieht sie aus: {EXAMPLE}"
+        for text, words in (
+                ("", "Bitte die Adresse der Kamera eingeben."), (None, "Bitte die Adresse der Kamera eingeben."),
+                ("  \n", "Bitte die Adresse der Kamera eingeben."),
+                ("http://192.168.1.60/ch1", f"Die Adresse muss mit rtsp:// beginnen, zum Beispiel {EXAMPLE}"),
+                ("rtsps://192.168.1.60/ch1", f"Die Adresse muss mit rtsp:// beginnen, zum Beispiel {EXAMPLE}"),
+                ("rtsp://", wrong), ("rtsp:///ch1", wrong), ("rtsp://192.168.1.60:0/x", wrong),
+                ("rtsp://192.168.1.60:70000/x", wrong), ("rtsp://192.168.1.60:x/ch1", wrong), ("rtsp://eine Kamera/x", wrong),
+                ("rtsp://192.168.1.60/x y", wrong), ("rtsp://192.168.1.60/x#audio", wrong), ("rtsp://[fe80::1]/x", wrong),
+                ("rtsp://192.168.1.60/x\nHost: y", wrong), ("rtsp://192.168.1.60/" + "x" * 500, wrong),
+                ("rtsp://a:b%0Ac@192.168.1.60/x", "Name oder Passwort der Kamera enthält Zeichen, die es dort nicht gibt.")):
+            with self.assertRaises(ActionError) as caught:
+                parse_address(text)
+            self.assertEqual((str(caught.exception), caught.exception.status), (words, 400), text)
+        for values in ((1,), (["x"],), (FIRST, 5), (FIRST, None, {"a": 1})):
+            with self.assertRaises(ActionError) as caught:
+                parse_address(*values)
+            self.assertEqual(str(caught.exception), "Ungültige Anfrage.")
+
+
+class Base(unittest.TestCase):
+    """An app with a Diele and a Keller, the camera program – and two cameras in the home network, none of them in the app."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(dir="/tmp")).resolve()   # a socket's name may have about 100 characters
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.program = FakeGo2rtc(self.tmp / "run")
+        self.first, self.second = Camera(), Camera(login=("eva", SECRET))
+        self.program.cameras = {f"{PLACE}/ch2": self.first, f"{OTHER}/live/main": self.second}
+        self.program.start()
+        self.addCleanup(self.program.stop)
+        conf = self.tmp / "heizungen.conf"
+        conf.write_text("")
+        self.service = Service(str(conf), str(self.tmp / "data.json"), poll_interval=3600)
+        self.diele = self.service.create_room({"name": "Diele"})["id"]
+        self.keller = self.service.create_room({"name": "Keller"})["id"]
+        self.remote = Remote(None)
+        self.cameras = self.make_cameras()
+        self.service.attach_cameras(self.cameras)
+
+    def make_cameras(self) -> Cameras:
+        """As at a start of the app."""
+        cameras = Cameras(self.service.store, Program(self.tmp / "run"), self.remote)
+        cameras.first_picture, cameras.silence = 0.3, 0.3
+        return cameras
+
+    def add(self, address=FIRST, user=None, password=None) -> str:
+        return self.cameras.add({"address": address, "user": user, "password": password})["camera"]
+
+    def refused(self, words, status, call, *args):
+        with self.assertRaises(ActionError) as caught:
+            call(*args)
+        self.assertEqual((str(caught.exception), caught.exception.status), (words, status))
+
+    def shown(self):
+        return self.service.state()["cameras"]
+
+    def kept(self):
+        return json.loads((self.tmp / LOGINS).read_text())["cameras"]
+
+
+class SetupTest(Base):
+    """Geräte › Kameras and „+ Gerät hinzufügen“ › Kamera."""
+
+    def test_taken_in(self):
+        with self.assertLogs("heizapp", "DEBUG") as said:
+            answer = self.cameras.add({"address": FIRST})
+            second = self.cameras.add({"address": SECOND, "user": "eva", "password": SECRET})
+        self.assertEqual({k: v for k, v in answer.items() if k != "camera"},
+                         {"name": "Kamera", "message": "Das Bild der Kamera kommt an."})
+        self.assertEqual(self.shown(), [
+            {"id": answer["camera"], "name": "Kamera", "host": "192.168.1.60", "room": None, "problem": None},
+            {"id": second["camera"], "name": "Kamera 2", "host": "192.168.1.61", "room": None, "problem": None}])
+        # only the picture was asked for, of the middle channel; what it was asked for goes at once
+        self.assertEqual([source for _name, source in self.program.told],
+                         [f"rtsp://123:456@{PLACE}/ch2#media=video#backchannel=0",
+                          f"rtsp://eva:{SECRET}@{OTHER}/live/main#media=video#backchannel=0"])
+        self.assertEqual((self.program.streams, self.program.agents), ({}, {"HoLiTherm"}))
+        until(lambda: self.program.viewers == 0)
+        # the login is in one file, for the app alone
+        self.assertEqual((self.tmp / LOGINS).stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.kept()[second["camera"]],
+                         {"host": "192.168.1.61", "port": 554, "path": "live/main", "user": "eva", "password": SECRET})
+        for text in ((self.tmp / "data.json").read_text(), json.dumps(self.service.state()), "\n".join(said.output)):
+            for secret in (SECRET, "123:456", "eva"):
+                self.assertNotIn(secret, text)
+        self.assertEqual(sorted(p.name for p in self.tmp.glob("*kameras*")), [LOGINS])   # no half-written one left
+
+    def test_only_one_with_a_picture(self):
+        """What the program says becomes a sentence that helps – and the camera is not taken in."""
+        place = "192.168.1.60:8554/ch2"
+        for camera, words in (
+                (Camera(login=("123", "999")), "Die Kamera nimmt Name und Passwort nicht an. Beides steht in der App der Kamera, "
+                                               "meist bei der RTSP-Adresse."),
+                (Camera(error="codecs not matched: video:H265 => video:H264"),
+                 "Die Kamera schickt ihr Bild in H.265 – HoLiTherm braucht H.264. Oft lässt sich das in der App der Kamera "
+                 "umstellen, oder ihr zweites, kleineres Bild ist in H.264."),
+                (Camera(error="codecs not matched: video:JPEG => video:H264"),
+                 "Unter dieser Adresse kommt kein Bild, das HoLiTherm zeigen kann (H.264)."),
+                (Camera(error="dial tcp {place}: i/o timeout"),
+                 "Unter dieser Adresse antwortet nichts. Ist die Kamera eingesteckt und im WLAN – "
+                 "und hat sie noch diese Adresse?"),
+                (Camera(error="streams: reconnecting"),
+                 "Die Verbindung zur Kamera ist gerade abgerissen. Bitte in einer Minute noch einmal."),
+                (Camera(pictures=0), NO_PICTURE), (Camera(error="something new"), NO_PICTURE)):
+            self.program.cameras[place] = camera
+            with self.assertLogs("heizapp", "WARNING") as said:
+                self.refused(words, 502, self.cameras.add, {"address": FIRST})
+            self.assertNotIn("123", "\n".join(said.output))
+            until(lambda: self.program.viewers == 0)
+        self.assertIn("unbekannte Meldung „streams: something new“", "\n".join(said.output))   # for the protocol
+        with self.assertLogs("heizapp", "WARNING"):
+            self.refused("Die Kamera nimmt Name und Passwort nicht an. Beides steht in der App der Kamera, meist bei der "
+                         "RTSP-Adresse.", 502, self.cameras.add, {"address": SECOND})
+            self.refused("Die Kamera kennt den hinteren Teil der Adresse nicht. Bitte noch einmal mit der App der Kamera "
+                         "vergleichen.", 502, self.cameras.add, {"address": f"rtsp://eva:{SECRET}@{OTHER}/live"})
+            self.refused("Das Gerät mit dieser Adresse gibt kein Kamerabild heraus. Ist „RTSP“ in der App der Kamera "
+                         "eingeschaltet?", 502, self.cameras.add, {"address": "rtsp://1:2@192.168.1.62:8554/ch1"})
+            self.program.gone.add("192.168.1.62")
+            self.refused("Unter dieser Adresse antwortet nichts. Ist die Kamera eingesteckt und im WLAN – und hat sie noch diese "
+                         "Adresse?", 502, self.cameras.add, {"address": "rtsp://1:2@192.168.1.62:8554/ch1"})
+        self.assertEqual((self.shown(), self.program.streams, (self.tmp / LOGINS).exists()), ([], {}, False))
+
+    def test_only_at_home(self):
+        """Nothing outside the home network is ever asked for a picture – and nothing on the Pi itself."""
+        outside = "Das ist keine Adresse im Heimnetz. HoLiTherm zeigt nur Kameras, die zu Hause im selben Netz sind."
+        for host in ("8.8.8.8", "127.0.0.1", "169.254.1.5", "100.64.0.7", "0.0.0.0"):
+            self.refused(outside, 400, self.cameras.add, {"address": f"rtsp://{host}/x"})
+        with mock.patch.object(kamera.socket, "gethostbyname", side_effect=OSError("unbekannt")):
+            self.refused("„kamera.fritz.box“ ist im Heimnetz nicht zu finden. Ist die Kamera eingesteckt und im WLAN?", 502,
+                         self.cameras.add, {"address": "rtsp://kamera.fritz.box/x"})
+        with mock.patch.object(kamera.socket, "gethostbyname", return_value="93.184.215.14"):
+            self.refused(outside, 400, self.cameras.add, {"address": "rtsp://kamera.example/x"})
+        self.assertEqual(self.program.told, [])
+        with mock.patch.object(kamera.socket, "gethostbyname", return_value="192.168.1.60"):   # by its name at home
+            camera_id = self.add("rtsp://123:456@aqara-kamera:8554/ch1")
+        self.assertEqual(self.program.told[-1][1], f"rtsp://123:456@{PLACE}/ch2#media=video#backchannel=0")
+        self.assertEqual((self.shown()[0]["host"], self.kept()[camera_id]["host"]), ("aqara-kamera", "aqara-kamera"))
+
+    def test_the_same_one_again(self):
+        self.cameras.change(self.add(), {"name": "Eingang vorn"})
+        for path in ("ch1", "ch2", "ch3"):
+            self.refused("Diese Kamera ist schon in der App: Eingang vorn.", 409, self.cameras.add,
+                         {"address": f"rtsp://9:9@{PLACE}/{path}"})
+        self.assertEqual(self.first.seen, 1)
+        self.program.cameras[f"{PLACE}/ch4"] = Camera()   # a second lens
+        self.add(f"rtsp://123:456@{PLACE}/ch4")
+
+    def test_without_the_program(self):
+        self.program.stop()
+        with self.assertLogs("heizapp", "WARNING"):
+            self.refused("Das Kamera-Programm läuft gerade nicht. Bitte unter Einrichtung › Verbindungen › Kameras nachsehen.",
+                         503, self.cameras.add, {"address": FIRST})
+        self.assertEqual(self.cameras.program.view(), {"supported": True, "answers": False})
+        self.program.start()
+        self.assertEqual(self.cameras.program.view(), {"supported": True, "answers": True})
+        nowhere = Cameras(self.service.store)   # HoLiTherm without install.py
+        self.assertFalse(nowhere.supported)
+        self.assertEqual(nowhere.program.view(), {"supported": False, "answers": False})
+        self.refused("Kameras gibt es nur, wenn HoLiTherm mit dem Installationsbefehl auf dem Raspberry Pi eingerichtet ist.",
+                     409, nowhere.add, {"address": FIRST})
+
+    def test_name_and_room(self):
+        camera_id = self.add()
+        self.assertEqual(self.cameras.change(camera_id, {"name": "  Eingang \n vorn ", "room": self.diele}),
+                         {"message": "Gespeichert."})
+        self.assertEqual([(c["name"], c["room"]) for c in self.shown()], [("Eingang vorn", self.diele)])
+        self.cameras.change(camera_id, {"room": None})
+        self.cameras.change(camera_id, {"name": "x" * 60})
+        self.assertEqual([(c["name"], c["room"]) for c in self.shown()], [("x" * 40, None)])
+        self.refused("Bitte einen Namen für die Kamera eingeben.", 400, self.cameras.change, camera_id, {"name": "  "})
+        self.refused("Raum nicht gefunden", 404, self.cameras.change, camera_id, {"room": "r-gibtsnicht"})
+        for body in ({"name": 5}, {"room": ["x"]}, {"name": None}):
+            self.refused("Ungültige Anfrage.", 400, self.cameras.change, camera_id, body)
+        self.refused("Diese Kamera kennt die App nicht (mehr).", 404, self.cameras.change, "cam-gibtsnicht", {"name": "x"})
+        self.cameras.change(camera_id, {"room": self.keller})   # the room goes, the camera stays
+        self.service.delete_room(self.keller)
+        self.assertEqual([(c["id"], c["room"]) for c in self.shown()], [(camera_id, None)])
+        self.assertIsNone(self.service.store.data["cameras"][camera_id]["room"])
+
+    def test_a_new_address(self):
+        """The router gave the camera another one, or it has a new password. Name and room stay."""
+        camera_id = self.add()
+        self.cameras.change(camera_id, {"name": "Eingang", "room": self.diele})
+        self.first.login = ("123", "789")
+        with self.assertLogs("heizapp", "WARNING"):
+            self.refused("Die Kamera nimmt Name und Passwort nicht an. Beides steht in der App der Kamera, meist bei der "
+                         "RTSP-Adresse.", 502, self.cameras.live, camera_id, None)
+            self.refused("Die Kamera nimmt Name und Passwort nicht an. Beides steht in der App der Kamera, meist bei der "
+                         "RTSP-Adresse.", 502, self.cameras.move, camera_id, {"address": f"rtsp://123:777@{PLACE}/ch1"})
+        self.assertEqual(self.kept()[camera_id]["password"], "456")
+        self.assertIn("nimmt Name und Passwort nicht an", self.shown()[0]["problem"]["text"])
+        self.assertLess(abs(datetime.now().astimezone() - datetime.fromisoformat(self.shown()[0]["problem"]["at"])).seconds, 5)
+        self.assertEqual(self.cameras.move(camera_id, {"address": f"rtsp://{PLACE}/ch1", "user": "123", "password": "789"}),
+                         {"message": "Gespeichert – das Bild kommt an."})
+        self.assertEqual(self.shown(), [{"id": camera_id, "name": "Eingang", "host": "192.168.1.60", "room": self.diele,
+                                         "problem": None}])
+        self.assertEqual(self.kept()[camera_id]["password"], "789")
+        self.program.cameras["192.168.1.77:8554/ch2"] = Camera()
+        self.cameras.move(camera_id, {"address": "rtsp://123:456@192.168.1.77:8554/ch1"})
+        self.assertEqual((self.shown()[0]["host"], self.kept()[camera_id]["host"]), ("192.168.1.77", "192.168.1.77"))
+        self.add(SECOND, "eva", SECRET)
+        self.refused("Diese Kamera ist schon in der App: Kamera.", 409, self.cameras.move, camera_id, {"address": SECOND})
+        self.refused("Diese Kamera kennt die App nicht (mehr).", 404, self.cameras.move, "cam-gibtsnicht", {"address": FIRST})
+
+    def test_removed(self):
+        """Also while somebody is watching. Of the address and the login nothing is left."""
+        camera_id, other = self.add(), self.add(SECOND, "eva", SECRET)
+        live, stays = self.cameras.live(camera_id, None), self.cameras.live(other, None)
+        pieces = iter(live)
+        next(pieces)
+        self.assertEqual(self.cameras.remove(camera_id)["message"], "Die Kamera ist aus der App entfernt. In ihrer eigenen App "
+                                                                    "bleibt sie, wie sie ist.")
+        self.assertLess(len(list(islice(pieces, 100))), 100)   # it ends
+        self.assertEqual(self.cameras._problems, {})
+        until(lambda: self.first.viewers == 0)
+        self.assertEqual((self.second.viewers, list(self.program.streams)), (1, [other]))
+        stays.close()
+        self.assertEqual([c["id"] for c in self.shown()], [other])
+        self.assertEqual(list(self.kept()), [other])
+        for call in (lambda: self.cameras.live(camera_id, None), lambda: self.cameras.remove(camera_id)):
+            self.refused("Diese Kamera kennt die App nicht (mehr).", 404, call)
+        self.add()   # and in again
+        self.assertEqual({c["name"] for c in self.shown()}, {"Kamera", "Kamera 2"})
+
+    def test_after_a_restart(self):
+        with mock.patch.object(logs, "keep_secret") as told:
+            camera_id = self.add(SECOND, "eva", SECRET)
+            self.assertIn(mock.call(SECRET), told.mock_calls)   # never in the log, whatever writes it
+            told.reset_mock()
+            self.cameras = self.make_cameras()
+            told.assert_called_once_with(SECRET)
+        live = self.cameras.live(camera_id, None)
+        self.assertTrue(next(iter(live)).startswith(HEAD))
+        live.close()
+
+    def test_the_file_with_the_addresses(self):
+        """Lost or broken: the cameras are still there, and the page says what to do."""
+        camera_id = self.add()
+        for text in (None, "kaputt", "[]", '{"cameras": {"x": {"host": 1, "nochwas": 2}}}', '{"cameras": []}'):
+            if text is None:
+                (self.tmp / LOGINS).unlink()
+                self.cameras = self.make_cameras()
+            else:
+                (self.tmp / LOGINS).write_text(text)
+                with self.assertLogs("heizapp", "WARNING") as said:
+                    self.cameras = self.make_cameras()
+                self.assertIn("Die Adressen der Kameras sind nicht lesbar", said.output[0])
+            self.refused("Die Adresse dieser Kamera fehlt. Bitte unter Einrichtung › Geräte › Kameras neu eingeben.", 409,
+                         self.cameras.live, camera_id, None)
+        self.cameras.move(camera_id, {"address": FIRST})
+        self.cameras.live(camera_id, None).close()
+
+    def test_the_file_cannot_be_written(self):
+        with mock.patch.object(kamera.os, "replace", side_effect=OSError(28, "No space left on device")):
+            self.refused("Die Adresse der Kamera ließ sich nicht speichern (No space left on device).", 500, self.cameras.add,
+                         {"address": FIRST})
+        self.assertEqual((self.shown(), sorted(p.name for p in self.tmp.glob("*kameras*"))), ([], []))
+
+
+class LiveTest(Base):
+    """The picture on its way through the app."""
+
+    def setUp(self):
+        super().setUp()
+        self.camera = self.add()
+        self.program.told.clear()
+        until(lambda: self.program.viewers == 0)
+
+    def test_the_picture(self):
+        with self.cameras_watching(1) as (live,):
+            self.assertEqual(live.ctype, 'video/mp4; codecs="avc1.4D401F"')
+            self.assertEqual(self.program.told, [(self.camera, f"rtsp://123:456@{PLACE}/ch2#media=video#backchannel=0")])
+            got, pieces = b"", iter(live)
+            while b"Bild 20" not in got:
+                got += next(pieces)
+            wanted = HEAD + b"".join(picture(n) for n in range(1, 21))
+            self.assertEqual(got[:len(wanted)], wanted)   # nothing missing, nothing changed
+            self.assertEqual(self.first.viewers, 1)
+        until(lambda: self.program.viewers == 0)   # nobody watches: nobody is connected to the camera
+        self.assertIsNone(self.shown()[0]["problem"])
+
+    def cameras_watching(self, count):
+        """So many live pictures of the first camera, all closed at the end."""
+        class Watching:
+            def __enter__(me):
+                me.lives = [self.cameras.live(self.camera, None) for _ in range(count)]
+                return me.lives
+
+            def __exit__(me, *_):
+                for live in me.lives:
+                    live.close()
+        return Watching()
+
+    def test_its_end(self):
+        self.cameras.live_time = 0.2
+        with self.cameras_watching(1) as (live,):
+            started = time.monotonic()
+            self.assertIn(len(list(islice(live, 400))), range(4, 400))
+            self.assertLess(time.monotonic() - started, 2)
+        self.assertIsNone(self.shown()[0]["problem"])   # the time was over, nothing is wrong with the camera
+
+    def test_the_camera_falls_silent(self):
+        self.first.pictures = 3
+        with self.cameras_watching(1) as (live,):
+            started = time.monotonic()
+            self.assertIn(b"Bild 3", b"".join(live))
+            self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(self.shown()[0]["problem"]["text"], NO_MORE)
+        self.first.pictures = None
+        with self.cameras_watching(1):
+            self.assertIsNone(self.shown()[0]["problem"])   # it is back
+
+    def test_the_program_ends_and_comes_back(self):
+        with self.cameras_watching(1) as (live,):
+            pieces = iter(live)
+            next(pieces)
+            self.program.stop()
+            list(pieces)
+        self.assertEqual(self.shown()[0]["problem"]["text"], NO_MORE)
+        with self.assertLogs("heizapp", "WARNING"):
+            self.refused("Das Kamera-Programm läuft gerade nicht. Bitte unter Einrichtung › Verbindungen › Kameras nachsehen.",
+                         503, self.cameras.live, self.camera, None)
+        self.program.start()   # it knows no camera any more
+        with self.cameras_watching(1) as (live,):
+            self.assertTrue(next(iter(live)).startswith(HEAD))
+
+    def test_an_answer_nobody_understands(self):
+        stopped = "Das Kamera-Programm läuft gerade nicht. Bitte unter Einrichtung › Verbindungen › Kameras nachsehen."
+        for answer, words, status in (
+                (b"\x00\x01kein HTTP\r\n\r\n", stopped, 503), (b"", stopped, 503),
+                (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n", NO_PICTURE, 502)):   # it ended just then
+            with self.odd_program(answer), self.assertLogs("heizapp", "WARNING"):
+                self.refused(words, status, self.cameras.live, self.camera, None)
+
+    def odd_program(self, answer):
+        """Another program at the socket that takes addresses and then says this."""
+        class Odd(kamera._Link):
+            def getresponse(me):
+                if me.asked == "PATCH":
+                    return super().getresponse()
+                left, right = kamera.socket.socketpair()
+                right.sendall(answer)
+                right.close()
+                me.sock.close()
+                self.addCleanup(left.close)
+                me.sock = me.raw = left
+                return super().getresponse()
+
+            def request(me, method, *args, **kwargs):
+                me.asked = method
+                return super().request(method, *args, **kwargs)
+        return mock.patch.object(kamera, "_Link", Odd)
+
+    def test_many_at_once(self):
+        with self.cameras_watching(kamera.MAX_VIEWERS):
+            self.refused("Es sehen gerade schon viele Geräte ein Kamerabild an. Bitte gleich noch einmal.", 503,
+                         self.cameras.live, self.camera, None)
+        with self.cameras_watching(1):
+            pass
+
+    def test_what_the_page_gets_as_its_kind(self):
+        """The page asks its browser whether it can play that. Anything odd in it is not passed on."""
+        for ctype, passed in (('video/mp4; codecs="avc1.640029"', True), ('video/mp4; codecs="hvc1.1.6.L93.B0"', False),
+                              ("text/html", False)):
+            self.first.ctype = ctype
+            with self.cameras_watching(1) as (live,):
+                self.assertEqual(live.ctype, ctype if passed else "video/mp4")
+
+    def test_never_over_the_fernhilfe(self):
+        """The browser's address and the one of the Pi it talks to: neither may be Tailscale's."""
+        sentence = "Über die Fernhilfe gibt es kein Kamerabild – nur zu Hause, im Heimnetz."
+        for addresses in ((AFAR, "100.64.0.9"), (AFAR, None), (None, AFAR), ("192.168.1.20", "100.64.0.9"),
+                          ("fd7a:115c:a1e0::5", "fd7a:115c:a1e0::9")):
+            self.refused(sentence, 403, self.cameras.live, self.camera, *addresses)
+        self.assertEqual(self.program.told, [])   # the camera was not even asked
+        for addresses in (("192.168.1.20", "192.168.1.30"), ("fe80::1%wlan0", "fe80::2"), (None, None), ("", "?")):
+            self.cameras.live(self.camera, *addresses).close()
+
+
+class ServerTest(Base):
+    """Over the web page."""
+
+    def setUp(self):
+        super().setUp()
+        self.server = make_server(self.service, "127.0.0.1", 0, remote=self.remote)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
+        self.address = self.server.server_address
+
+    def call(self, method, path, body=None, expect=200):
+        data = json.dumps(body if body is not None else {}).encode() if method != "GET" else None
+        req = urllib.request.Request(f"http://127.0.0.1:{self.address[1]}{path}", data=data, method=method,
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as res:
+                self.assertEqual(res.status, expect)   # before reading: a live picture has no end
+                return json.loads(res.read() or b"{}")
+        except urllib.error.HTTPError as err:
+            with err:
+                raw = err.read()
+                self.assertEqual(err.code, expect, raw)
+                return json.loads(raw or b"{}")
+
+    def watch(self, camera_id):
+        link = http.client.HTTPConnection(*self.address, timeout=5)
+        self.addCleanup(link.close)
+        link.request("GET", f"/api/cameras/{camera_id}/live")
+        return link, link.getresponse()
+
+    def test_from_adding_to_removing(self):
+        with self.assertLogs("heizapp", "DEBUG") as said:
+            camera_id = self.call("POST", "/api/cameras", {"address": SECOND, "user": "eva", "password": SECRET})["camera"]
+            self.call("PATCH", f"/api/cameras/{camera_id}", {"name": "Garten", "room": self.diele})
+            state = self.call("GET", "/api/state")
+            self.assertIs(state["app"]["camera"], True)
+            self.assertEqual(state["cameras"], [{"id": camera_id, "name": "Garten", "host": "192.168.1.61", "room": self.diele,
+                                                 "problem": None}])
+            link, answer = self.watch(camera_id)
+            self.assertEqual((answer.status, answer.getheader("Content-Type"), answer.getheader("Cache-Control"),
+                              answer.getheader("X-Content-Type-Options"), answer.getheader("Content-Length")),
+                             (200, 'video/mp4; codecs="avc1.4D401F"', "no-store", "nosniff", None))
+            self.assertEqual(answer.read(len(HEAD)), HEAD)
+            self.assertEqual(self.second.viewers, 1)
+            answer.close()
+            link.close()
+            until(lambda: self.program.viewers == 0)   # closing the picture ends everything behind it
+            until(lambda: not self.cameras._lives)
+            self.second.error = "wrong user/pass"
+            link, answer = self.watch(camera_id)
+            self.assertEqual(answer.status, 502)
+            self.assertIn("nimmt Name und Passwort nicht an", json.loads(answer.read())["error"])
+            self.second.error = None
+            self.call("PUT", f"/api/cameras/{camera_id}/address", {"address": SECOND, "user": "eva", "password": SECRET})
+            self.call("DELETE", f"/api/cameras/{camera_id}")
+        self.assertEqual(self.call("GET", "/api/state")["cameras"], [])
+        self.call("GET", f"/api/cameras/{camera_id}/live", expect=404)
+        text = "\n".join(said.output)
+        self.assertNotIn(SECRET, text)
+        self.assertIn(f"GET /api/cameras/{camera_id}/live → 200", text)
+
+    def test_what_needs_the_pin(self):
+        """Seeing the picture does not, everything else does."""
+        camera_id = self.add()
+        self.call("PUT", "/api/setup/pin", {"pin": "1234"})
+        link, answer = self.watch(camera_id)
+        self.assertEqual(answer.status, 200)
+        for method, path, body in (("POST", "", {"address": SECOND}), ("PATCH", f"/{camera_id}", {"name": "x"}),
+                                   ("PUT", f"/{camera_id}/address", {"address": SECOND}), ("DELETE", f"/{camera_id}", {})):
+            self.call(method, "/api/cameras" + path, body, expect=403)
+        for path, body in (("setup", {}), ("service", {"on": False}), ("remove", {})):
+            self.call("POST", f"/api/camera/{path}", body, expect=403)
+        self.assertEqual([c["name"] for c in self.shown()], ["Kamera"])
+
+    def test_over_the_fernhilfe(self):
+        """The helper sees that there is a camera and can set it up – but never its picture."""
+        camera_id = self.add()
+        self.program.told.clear()
+        with mock.patch.object(self.server.RequestHandlerClass, "client_ip", lambda me: "100.64.0.9"):
+            self.assertEqual(self.call("GET", f"/api/cameras/{camera_id}/live", expect=403)["error"],
+                             "Über die Fernhilfe gibt es kein Kamerabild – nur zu Hause, im Heimnetz.")
+            self.assertEqual(self.program.told, [])
+            self.call("PATCH", f"/api/cameras/{camera_id}", {"name": "Eingang"})
+            self.assertEqual(self.call("GET", "/api/state")["cameras"][0]["name"], "Eingang")
+        with mock.patch.object(self.server.RequestHandlerClass, "local_ip", lambda me: AFAR):
+            self.call("GET", f"/api/cameras/{camera_id}/live", expect=403)
+
+    def test_a_viewer_that_takes_nothing(self):
+        """A phone that went to sleep: after a while the app lets go of the camera."""
+        self.first.size = 1 << 18
+        camera_id = self.add()
+        with mock.patch.object(server, "VIEWER_PATIENCE", 0.2):
+            link, answer = self.watch(camera_id)
+            until(lambda: self.first.viewers == 1)
+            until(lambda: self.program.viewers == 0 and not self.cameras._lives)
+
+    def test_without_the_program(self):
+        """HoLiTherm on a computer, without install.py."""
+        plain = make_server(Service(str(self.tmp / "heizungen.conf"), str(self.tmp / "andere.json"), poll_interval=3600),
+                            "127.0.0.1", 0)
+        self.addCleanup(plain.server_close)
+        self.addCleanup(plain.shutdown)
+        threading.Thread(target=plain.serve_forever, args=(0.02,), daemon=True).start()
+        self.address = plain.server_address
+        state = self.call("GET", "/api/state")
+        self.assertEqual((state["app"]["camera"], state["cameras"]), (False, []))
+        self.call("POST", "/api/cameras", {"address": FIRST}, expect=409)
+
+    def test_odd_requests(self):
+        for body in ({}, {"address": 5}, {"address": FIRST, "password": ["456"]}):
+            self.call("POST", "/api/cameras", body, expect=400)
+        self.call("GET", "/api/cameras/gibtsnicht/live", expect=404)
+        self.call("GET", "/api/cameras/x%2Fy/live", expect=404)
+        self.call("PUT", "/api/cameras/gibtsnicht/address", {"address": FIRST}, expect=404)
+
+
+class ProtocolTest(Base):
+    """„Protokoll speichern“: which cameras there are and what is wrong with them – never a login, never a picture."""
+
+    def test_an_address_in_the_log(self):
+        for text, shown in ((f"error=EOF url=rtsp://eva:{SECRET}@{OTHER}/x", f"error=EOF url=rtsp://•••@{OTHER}/x"),
+                            ("rtsp://eva@192.168.1.61/x", "rtsp://•••@192.168.1.61/x"),
+                            ("rtsp://eva:a@b:c@192.168.1.61/x", "rtsp://•••@192.168.1.61/x"),
+                            ("mqtt://127.0.0.1:1883 an tb@example.org", "mqtt://127.0.0.1:1883 an tb@example.org")):
+            self.assertEqual(logs.redact(text), shown)
+
+    def test_the_file_of_the_protocol(self):
+        support = Support(self.service)
+        self.assertNotIn("Kameras (", support._overview(datetime.now().astimezone(), None))
+        camera_id = self.add(SECOND, "eva", SECRET)
+        self.cameras.change(camera_id, {"name": "Garten", "room": self.keller})
+        self.second.error = "wrong response on DESCRIBE"
+        with self.assertLogs("heizapp", "WARNING"), self.assertRaises(ActionError):
+            self.cameras.live(camera_id, None)
+        text = support._overview(datetime.now().astimezone(), None)
+        self.assertRegex(text, r"Kameras \(1\)\n- Garten · 192\.168\.1\.61 · Raum Keller · zuletzt kein Bild \(.*\): Die Kamera "
+                               r"kennt den hinteren Teil der Adresse nicht\.")
+        self.assertIn("- Kameras:      nicht eingerichtet", text)   # the program, as far as this test's Pi knows
+        self.assertNotIn(SECRET, text)
+        with zipfile.ZipFile(io.BytesIO(support.download(support.prepare()["id"]).data)) as file:
+            whole = "\n".join(file.read(name).decode("utf-8", "replace") for name in file.namelist())
+        self.assertIn("Garten", whole)
+        for secret in (SECRET, "live/main", "eva"):
+            self.assertNotIn(secret, whole)

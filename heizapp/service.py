@@ -316,6 +316,7 @@ class Service:
         self.store = DataStore(data_path)
         self.zigbee = None   # heizapp.zigbee_net.ZigbeeNet, from attach_zigbee(): brings the thermostats
         self.matter = None   # heizapp.matter_net.MatterNet, from attach_matter(): plugs and lamps too
+        self.cameras = None  # heizapp.kamera.Cameras, from attach_cameras()
         self.poll_interval = poll_interval
         self.tz = _local_tz()
         # Verlauf: five-minute entries of every device in history/ next to data.json (heizapp.history)
@@ -505,6 +506,10 @@ class Service:
         """The connection to the Matter program (heizapp.matter_net.MatterNet): its plugs and lamps are the app's too. It
         answers the same questions as Zigbee2MQTT's and takes the same commands."""
         self.matter = net
+
+    def attach_cameras(self, cameras) -> None:
+        """The cameras (heizapp.kamera.Cameras) look after themselves – here they only show up beside everything else."""
+        self.cameras = cameras
 
     def _nets(self) -> list:
         """Zigbee2MQTT's connection and the Matter program's – as far as there is one."""
@@ -2474,7 +2479,7 @@ class Service:
         log.info("Raum gelöscht: %s", self._room(room_id)["name"])
         with self.store.edit() as d:
             d["rooms"].pop(room_id)
-            for meta in list(d["heaters"].values()) + list(d["sensors"].values()):
+            for meta in [*d["heaters"].values(), *d["sensors"].values(), *(d.get("cameras") or {}).values()]:
                 if meta.get("room") == room_id:
                     meta["room"] = None
             for key in ("plug_rooms", "light_rooms", "button_rooms", "detector_rooms"):
@@ -5192,6 +5197,7 @@ class Service:
                 "power_today": self._power_today(data, plugs),
                 "notices": self._notice_views(data, plugs, buttons, detectors, sensors),
                 "lights": self._light_list(data, ask=True), "buttons": buttons, "detectors": detectors,
+                "cameras": self.cameras.views(data) if self.cameras else [],
                 "history": {"recording": self.history.active,
                             "first_day": (first := self.history.first_day()) and first.isoformat()},
                 "calib_rules": {"settle_minutes": self.CALIB_SETTLE // 60, "min_minutes": self.CALIB_MIN_MINUTES,

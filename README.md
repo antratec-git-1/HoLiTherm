@@ -5,10 +5,10 @@
 Kleine Web-App, die Licht und Heizung direkt im Heimnetz steuert und zeigt, wie viel Strom die Geräte verbrauchen:
 Thermotec-Elektroheizungen mit **FlexiSmart-Pro-Regler**, Heizkörper-Thermostate, Raumfühler, Lampen, Schalter,
 Bewegungsmelder und Steckdosen mit Strommessung – ohne Cloud, ohne Konto, ohne Zusatzpakete (nur
-Python-Standardbibliothek). Nur die
+Python-Standardbibliothek). Ab 0.5.25 zeigt sie auch das Livebild von [Kameras](#kameras). Nur die
 freiwillige [Fernwartung](#fernwartung-tailscale) nutzt Tailscale, und die
-[Zigbee-Thermostate](#zigbee-thermostate-in-arbeit) (in Arbeit) und [Matter-Geräte](#matter-geräte) (in Arbeit) brauchen
-Zusatzprogramme, die die App auf Knopfdruck installiert.
+[Zigbee-Thermostate](#zigbee-thermostate-in-arbeit) (in Arbeit), [Matter-Geräte](#matter-geräte) (in Arbeit) und Kameras
+brauchen Zusatzprogramme, die die App auf Knopfdruck installiert.
 
 Inoffizielles Projekt – kein Produkt von Thermotec, SONOFF, Shelly, IKEA, Philips Hue, Raspberry Pi oder anderen
 Herstellern, deren Geräte es nutzt, und von keinem dieser Hersteller unterstützt. Die genannten Marken gehören ihren
@@ -83,6 +83,9 @@ Zustand in Worten, z. B. „Nach Plan: 21 °C bis 22 Uhr, danach 17 °C“.
   „Bewegung gerade“ oder „Bewegung vor 5 Min.“ und beim Licht „An durch Bewegung · aus um 21:45 Uhr“ oder „Geht bei
   Bewegung an“. Ist die Batterie eines Melders fast leer, steht oben „Die Batterie im Bewegungsmelder „Flur“ ist fast
   leer (12 %) – bitte bald wechseln.“ mit **OK**.
+- **Kamera** (ab 0.5.25): Hat ein Raum eine [Kamera](#kameras), steht unten auf seiner Kachel ihr Name mit **Bild
+  ansehen ›**. Erst ein Tipp darauf holt das Livebild, und beim Schließen geht es wieder aus. Alles ohne PIN – aber nur
+  zu Hause, nie über die Fernhilfe. Ein Raum, der nur eine Kamera hat, bekommt eine eigene Kachel.
 - **Steckdose aus** (ab 0.4.14): Hängt eine AeroFlow an einer Steckdose mit Strommessung
   ([Zigbee](#zigbee-steckdosen-mit-strommessung) oder [WLAN](#wlan-steckdosen-mit-strommessung)) und hat jemand die
   Steckdose an ihrer Taste ausgeschaltet, sagt die Kachel „Die Steckdose ist aus – die Heizung hat
@@ -111,9 +114,9 @@ App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener 
   - oben „‹ Alle Räume“ (auch die Zurück-Taste des Handys führt zur Liste), der Name mit **Bearbeiten** (Name, Farbe,
     die Heizungen des Raums ankreuzen – eine Heizung aus einem anderen Raum wechselt dabei –, „Raum löschen“) und
     **+ Gerät hinzufügen**: Bei „Wohin?“ ist der Raum schon gewählt, nach „Fertig“ geht es zurück in den Raum;
-  - die Abschnitte **Heizen**, **Raumfühler**, **Steckdosen** und **Licht** – jeder mit seiner Anzahl, nur wenn der
-    Raum so ein Gerät hat, und zum Zuklappen (das Handy merkt es sich). Darin stehen dieselben Karten wie unter
-    *Geräte*;
+  - die Abschnitte **Heizen**, **Raumfühler**, **Steckdosen**, **Licht** und (ab 0.5.25) **Kameras** – jeder mit seiner
+    Anzahl, nur wenn der Raum so ein Gerät hat, und zum Zuklappen (das Handy merkt es sich). Darin stehen dieselben
+    Karten wie unter *Geräte*;
   - unter Heizen: Solltemperatur, Modus, Heizplan mit **Senden**, die Liste der Geräte mit **Ist** und **Soll**
     (Heizungen und Thermostate mit Hinweisen wie Automatik, Boost, „Fenster offen“ oder „Batterie schwach“ und der
     Abweichung zum Fühler, dann die Fühler mit ihrer letzten Messung) und **Verlauf**. Ab 0.5.13 öffnet ein Tipp auf
@@ -126,8 +129,8 @@ App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener 
   Wählt man an einem Gerät einen anderen Raum, verschwindet es aus der Ansicht, und eine Meldung sagt, wo es jetzt
   ist. Ein Raum ohne Heizung bekommt keine Heizknöpfe. Der Tab *Geräte* bleibt: alle Geräte nach Art – ab 0.5.0 in
   den Reitern **Heizungen**, **Sensoren** (Raumfühler und Bewegungsmelder), **Steckdosen**, **Licht** (nur die Lampen)
-  und **Schalter**. Bis 0.4.30 standen Schalter und Bewegungsmelder unter „Licht“. Nur in der Raum-Ansicht steht alles
-  Licht zusammen.
+  und **Schalter**, ab 0.5.25 auch **Kameras**. Bis 0.4.30 standen Schalter und Bewegungsmelder unter „Licht“. Nur in
+  der Raum-Ansicht steht alles Licht zusammen.
 - **Farbe je Raum** (ab 0.4.25): unter **Bearbeiten** eine von 24 Farben oder mit **Eigene Farbe …** jede andere. Sie
   steht als Streifen in der Raumliste, als Punkt vor dem Namen in der Raum-Ansicht und als schmaler Streifen links an
   der Kachel des Raums auf der Startseite. Ab Werk hat kein Raum eine Farbe (`data.json`: `rooms.<id>.color`;
@@ -175,8 +178,9 @@ App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener 
   einem Zigbee-Gerät mit Batterie wählen, über welche Steckdose oder Lampe es funken soll (**Anlernen über**, siehe
   [Funknetz](#zigbee-funknetz-prüfen-und-gezielt-anlernen)). Eine AeroFlow lässt sich weiter von Hand mit
   Adresse und Token eintragen. Ab 0.5.20 steht dort auch **Matter-Gerät** – statt zu suchen, trägt man den Code des Geräts
-  ein (siehe [Matter-Geräte](#matter-geräte)). Jedes Gerät trägt das Schild „WLAN“, „Zigbee“ oder „Matter“; Raum, Heizung,
-  Firmware und **Entfernen …** stehen direkt beim Gerät.
+  ein (siehe [Matter-Geräte](#matter-geräte)), und ab 0.5.25 **Kamera** – mit der Adresse, die ihre eigene App zeigt
+  (siehe [Kameras](#kameras)). Jedes Gerät trägt das Schild „WLAN“, „Zigbee“ oder „Matter“; Raum, Heizung, Firmware und
+  **Entfernen …** stehen direkt beim Gerät.
 - **Geräte-Liste filtern:** Im Tab „Geräte“ nach Raum filtern (Alle / je Raum / Nicht zugeordnet,
   jeweils mit Anzahl); die Auswahl merkt sich die App.
 - **Heizplan aus Heizung auslesen** (Tab „Geräte“): liest alle drei Planplätze einer Heizung
@@ -186,7 +190,8 @@ App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener 
 - **Uhren:** werden automatisch gestellt (beim Start, bei > 1 min Abweichung, täglich 3 Uhr –
   deckt Sommer-/Winterzeit ab). Ohne Internet stellt der Regler sie nicht selbst um.
 - **Verbindungen** (Tab, nur auf dem Raspberry Pi, ab 0.4.15): **Heimnetz**, **Zigbee-Funk** und **Fernwartung** an
-  einem Ort – bis 0.4.14 waren das die drei Tabs „WLAN“, „Zigbee“ und „Fernwartung“. Ab 0.5.20 dazu **Matter**.
+  einem Ort – bis 0.4.14 waren das die drei Tabs „WLAN“, „Zigbee“ und „Fernwartung“. Ab 0.5.20 dazu **Matter**, ab
+  0.5.25 **Kameras**.
 - **WLAN** („Verbindungen“ → „Heimnetz“): Netze in der Nähe suchen, mit Passwort verbinden, gespeicherte
   WLANs vergessen – siehe [WLAN einrichten](#wlan-einrichten).
 - **Fernwartung** („Verbindungen“ → „Fernwartung“): den Pi mit Tailscale aus der Ferne erreichbar machen, um einem
@@ -202,6 +207,9 @@ App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener 
 - **Matter** (ab 0.5.20, in Arbeit): unter „Verbindungen“ → „Matter“ das Matter-Programm einrichten, anhalten und
   entfernen, dazu der Thread-Stick und der Thread-Router; Steckdosen und Lampen mit Matter unter „Geräte“ anlernen – siehe
   [Matter-Geräte](#matter-geräte).
+- **Kameras** (ab 0.5.25): unter „Verbindungen“ → „Kameras“ das Kamera-Programm einrichten, anhalten und entfernen;
+  Kameras mit RTSP unter „Geräte“ hinzufügen, umbenennen, einem Raum zuordnen und wieder entfernen – siehe
+  [Kameras](#kameras).
 - **Aussehen** (Tab „Über“, ab 0.5.22): eines von sieben Farbschemas für alle, die die App öffnen, und hell oder dunkel
   für das eigene Gerät – siehe [Farbschemas](#aussehen-farbschemas).
 - **Protokoll** (Tab „Über“): die E-Mail-Adresse des Helfers eintragen, das ausführliche Protokoll für 24 Stunden
@@ -439,6 +447,8 @@ getaggte Geräte; aktuelle Bedingungen auf [tailscale.com/pricing](https://tails
   (`tailscale down`); angemeldet bleibt er. **Einschalten** geht ohne neue Anmeldung, aber nur im Heimnetz – bei „Nur
   nach Freigabe“ als Fernhilfe für zwei Stunden. **Abmelden** (`tailscale logout`) nimmt ihn ganz heraus; danach
   lässt er sich in der Tailscale-Verwaltung löschen.
+- **Kamerabilder** gibt es über die Fernwartung nie, auch nicht in der Einrichtung und nicht bei „Immer“ (ab 0.5.25,
+  siehe [Kameras](#kameras)).
 - **Updates:** Tailscale hält sich selbst aktuell (`tailscale set --auto-update`).
 - Der Pi übernimmt keine DNS-Einstellungen aus dem Tailscale-Netz (`--accept-dns=false`), damit Heizungen mit
   FRITZ!Box-Namen erreichbar bleiben. Er gibt nur sich selbst frei, nicht das Heimnetz (keine Subnet-Routen).
@@ -909,10 +919,11 @@ mit diesen Unterschieden:
   öffnet, der Heizkörper wird warm (Firmware 0.0.0_3452). Beim ersten Heizplan ging ein Befehl verloren; der zweite
   Versuch der App kam nach 24 Sekunden an. Ab Werk lief sein eigener Wochenplan, und der erste Heizplan der App
   schaltete ihn aus. Solange er nach seinem eigenen Fühler regelt, meldet er dessen Wert zusätzlich als 0 °C; die App
-  zeigt ab 0.5.23 den richtigen.
-- **Nur simuliert geprüft** (`tests/test_w600.py`): dass der Heizplan auf ihm ankommt und er selbst danach umschaltet,
-  das Nachsehen und der Boost ohne den Pi, die tägliche Frage nach neuer Firmware und das Einspielen, dass die App den
-  Wochenplan ab Werk von selbst ausschaltet, Regeln nach dem Raumfühler, „Ventil einmessen“ und Kalibrieren.
+  zeigt ab 0.5.23 den richtigen. Mit 0.5.24 kam der Heizplan beim ersten Versuch in 3 Sekunden auf ihm an, und er führt
+  ihn seitdem selbst. Auf die Frage nach neuer Firmware kam „keine da“.
+- **Nur simuliert geprüft** (`tests/test_w600.py`): dass er zur Wechselzeit selbst umschaltet, das Nachsehen und der
+  Boost ohne den Pi, das Einspielen einer Firmware, dass die App den Wochenplan ab Werk von selbst ausschaltet, Regeln
+  nach dem Raumfühler, „Ventil einmessen“ und Kalibrieren.
 
 ## Zigbee-Funknetz prüfen und gezielt anlernen
 
@@ -1166,6 +1177,55 @@ HomePod.
     dass ein Rechner im Heimnetz ein Gerät im Funknetz findet und erreicht. **Mit dem echten Stick** läuft er auf einem
     Pi 4 seit dem 22.12.2026 (eingerichtet in 14 Sekunden, Funkkanal 20). Ein Matter-Gerät hing noch nicht daran, und wie
     zuverlässig der Stick auf Dauer funkt, muss sich erst zeigen.
+
+## Kameras
+
+Ab 0.5.25. HoLiTherm zeigt das **Livebild** von Kameras, die es im Heimnetz als RTSP herausgeben, zum Beispiel der Aqara
+G100. Das Bild geht von der Kamera zum Pi und von dort zu dem Gerät, das es gerade zeigt – nicht über eine Cloud. In
+ihrer eigenen App und in Apple Home bleibt die Kamera, wie sie ist.
+
+- **Nur ansehen:** Ton, Aufnahmen, Schwenken und Meldungen bei Bewegung gibt es nicht. HoLiTherm speichert kein Bild,
+  auch kein einzelnes.
+- **Nur beim Antippen:** Das Livebild kommt erst, wenn jemand auf der Startseite **Bild ansehen ›** antippt (oder in der
+  Einrichtung unter *Geräte › Kameras*). Es geht aus, wenn man es schließt oder die Seite verlässt, und spätestens nach
+  5 Minuten; **Weiter ansehen** holt es wieder. Sieht niemand zu, ist der Pi nicht mit der Kamera verbunden.
+- **Wer es sieht:** jeder, der HoLiTherm zu Hause öffnet, auch ohne PIN. **Über die
+  [Fernhilfe](#fernhilfe-nur-wenn-die-bewohner-es-erlauben) gibt es nie ein Bild**, auch nicht in der Einrichtung;
+  hinzufügen und entfernen lässt sich eine Kamera auch von dort. Eine Kamera nur mit Einverständnis aller aufnehmen, die
+  dort wohnen.
+- **Kamera-Programm einrichten:** *Einrichtung › Verbindungen › Kameras*, **Kamera-Programm einrichten …** (mit PIN,
+  `POST /api/camera/setup`) – oder gleich beim Hinzufügen der ersten Kamera. Das Programm ist go2rtc 1.11.0. Der Pi lädt
+  es von GitHub (etwa 5 MB) und nimmt es nur, wenn die Prüfsumme stimmt. Er braucht ein 64-Bit-System und 50 MB Platz;
+  das dauert meist unter einer Minute. Klappt das erste Einrichten nicht, räumt der Pi alles wieder weg. Bringt
+  HoLiTherm später eine neuere Version mit, bietet die Seite sie an; startet die neue nicht, läuft die alte weiter.
+- **Kamera hinzufügen:** zuerst in der App der Kamera **RTSP** einschalten. Bei der Aqara G100 heißt der Punkt „RTSP“
+  oder „RTSP LAN Preview“; fehlt er, dort die Firmware der Kamera aktualisieren. Dann in HoLiTherm *Einrichtung ›
+  Geräte* › **+ Gerät hinzufügen** › „Kamera“ und die Adresse einfügen, die die App der Kamera zeigt, zum Beispiel
+  `rtsp://NAME:PASSWORT@192.168.178.50:8554/ch2`. Stehen Name und Passwort nicht in der Adresse, gibt es eigene Felder
+  dafür. HoLiTherm holt zur Probe ein Bild und nimmt die Kamera erst auf, wenn eines kommt; sonst sagt es, woran es
+  liegt.
+- **Feste Adresse:** In der FRITZ!Box bei der Kamera „Diesem Netzwerkgerät immer die gleiche IPv4-Adresse zuweisen“
+  ankreuzen, sonst findet HoLiTherm sie eines Tages nicht mehr. Hat sie doch eine neue Adresse oder ein neues Passwort:
+  **Ändern …** neben der Adresse unter *Geräte › Kameras*.
+- **Aqara G100:** Sie bietet drei Bilder an (`ch1` mit 1080p, `ch2` mit 720p, `ch3` mit 360p). HoLiTherm nimmt immer das
+  mittlere, egal welche der drei Adressen man einfügt. Nutzer berichten nämlich, dass das große bei manchen G100 nach
+  einer Weile nicht mehr kommt und dass die Kamera drei Bilder zugleich nicht schafft (Stand Dezember 2026).
+- **Womit man es sieht:** mit einem aktuellen Browser, auf dem iPhone ab iOS 17.1. Die Kamera muss ihr Bild in H.264
+  schicken; H.265 geht nicht. Der Pi rechnet das Bild nicht um, er reicht es nur weiter.
+- **Wie es abgesichert ist:** Adresse, Name und Passwort stehen nur auf dem Pi, in `kameras.json` neben `data.json`,
+  lesbar nur für die App. Die Seite zeigt davon nur die IP-Adresse, und in „Protokoll speichern“ stehen Name und
+  Passwort nie. Das Kamera-Programm läuft als Dienst `holitherm-kamera` unter einem eigenen Benutzer. Es kann nichts
+  speichern, erreicht nur Adressen im Heimnetz und ist selbst nicht im Netz: Mit ihm spricht nur die App, über einen
+  Socket auf dem Pi.
+- **Nicht verschlüsselt:** RTSP schickt das Bild offen durchs Heimnetz, und auch HoLiTherm selbst läuft dort ohne
+  Verschlüsselung. Davor schützt nur das WLAN-Passwort – Gäste gehören ins Gastnetz.
+- **Anhalten und Entfernen:** das Programm unter *Verbindungen › Kameras*; die Kameras bleiben dabei in der App
+  gespeichert. Eine einzelne Kamera nimmt **Entfernen …** unter *Geräte › Kameras* heraus, dann vergisst HoLiTherm ihre
+  Adresse und ihr Passwort. Meldungen: `journalctl -u holitherm-kamera`.
+- **Geprüft** am 23.12.2026 in einem Linux wie auf dem Pi (Debian 13, 64-Bit-ARM) mit dem echten Kamera-Programm, aber
+  mit einer nachgebauten Kamera: Einrichten, Hinzufügen, das Livebild in Chromium und in WebKit (der Technik von
+  Safari), zwei Zuschauer, ein falsches Passwort, eine Kamera ohne Strom, ein Neustart der App mitten im Bild, Anhalten
+  und Entfernen. **Noch nicht geprüft: eine echte Kamera, ein echter Pi und ein echtes iPhone.**
 
 ## Strom der Steckdosen in Viertelstunden
 
@@ -1549,7 +1609,8 @@ sauber beendet wurde oder etwa der Strom weg war.
   Fernwartung, Zigbee, die letzten Warnungen); `app.log` (das Protokoll der App, ältester Eintrag zuerst);
   `system.txt` (nur auf dem Pi: das Journal seiner Dienste aus den letzten 7 Tagen, Kernel, Neustarts, Netz,
   USB-Geräte, Speicherkarte, Temperatur und Unterspannung); `daten.json` (Räume, Pläne, Namen – ohne PIN).
-- **Nicht in der Datei:** Tokens der Heizungen, Passwörter (WLAN, App, Mosquitto) und der Anmelde-Link von Tailscale.
+- **Nicht in der Datei:** Tokens der Heizungen, Passwörter (WLAN, App, Mosquitto, Kameras) und der Anmelde-Link von
+  Tailscale.
   Sie werden schon beim Schreiben jeder Zeile durch `•••` ersetzt und beim Zusammenstellen noch einmal. **Wohl aber**
   Namen von Räumen und Geräten, Adressen im Heimnetz und WLAN-Namen – darauf weist der Dialog hin.
 - **Ausführliches Protokoll** (*Einrichtung › Über*), für Fehler, die nur ab und zu auftreten: schreibt 24 Stunden
@@ -1722,6 +1783,12 @@ das Entfernen; `tests/test_matter_app.py` Steckdosen und Lampen in der App neben
 und „Licht bei Bewegung“; `tests/test_matter_setup.py` das Einrichten, Aktualisieren und Entfernen auf einem nachgebauten Pi
 ohne Download, ab 0.5.21 auch die Einstellung für den Weg zu den Thread-Geräten eines Apple TV. Ein echtes Matter-Gerät,
 Bluetooth und Funk prüfen die Tests nicht.
+Kameras (ab 0.5.25): `tests/fake_go2rtc.py` spielt das Kamera-Programm mit den Antworten, die das echte in einem
+Test-Linux gab. `tests/test_kamera.py` prüft, was die App aus einer Adresse macht, die Probe beim Hinzufügen mit allen
+Gründen, aus denen kein Bild kommt, das Livebild und sein Ende, mehrere Zuschauer, dass über die Fernhilfe keines kommt
+und dass Name und Passwort nirgends auftauchen; `tests/test_kamera_setup.py` das Einrichten, Aktualisieren, Anhalten und
+Entfernen auf einem nachgebauten Pi ohne Download. Das Abspielen im Browser und eine echte Kamera prüfen die Tests
+nicht.
 „Gleichmäßig“ (ab 0.5.7) prüft `tests/test_valve.py`: die Regeln mit erfundenen Temperaturen, dazu ein gerechneter Raum
 (Heizkörper, Wände, Nacht und Morgen), in dem die Öffnung gleichmäßig bleibt statt zwischen 5 und 60 % zu springen, auch
 mit einem zu starken Heizkörper und mit einem Thermostat, das die Wärme seines Heizkörpers mitmisst; in der App mit dem
@@ -1764,6 +1831,7 @@ Wie die Seite auf einem echten Handy oder einem alten Tablet aussieht, prüfen d
 - Strom, Teil 3: ein Wächter für Kühlschrank und Gefriergerät; später die Spülmaschine (Durchgänge wie bei
   Waschmaschine und Trockner) und der Stromzähler des Hauses.
 - Heizungen zusätzlich in Apple Home einbinden.
+- Kameras, Teil 2: auch solche, die ihr Bild nur an Apple Home geben (über HomeKit, zum Beispiel die Aqara E1).
 - Matter, Teil 2: Thermostate als Heizungen, Raumfühler, Schalter und Bewegungsmelder (ab 0.5.20 Steckdosen und Lampen).
 
 ## Lizenz
@@ -1784,3 +1852,6 @@ Lizenzen, und dort steht auch, wo der Quelltext liegt (siehe [thread/LIZENZEN.tx
 Das Matter-Programm (matter-server und matter.js, Apache License 2.0) gehört nicht zu HoLiTherm: Der Pi lädt es mit seinen
 Bausteinen erst beim Einrichten von npmjs.org. In `matter/` steht nur, welche Bausteine das sind, mit ihren Prüfsummen und
 Lizenzen.
+
+Das Kamera-Programm (go2rtc, MIT-Lizenz) gehört ebenfalls nicht zu HoLiTherm: Der Pi lädt es erst beim Einrichten von
+GitHub.

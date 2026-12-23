@@ -3,8 +3,8 @@
 Der Knopf steht unten in der Heizungsansicht (ohne PIN, damit die Bewohner ihn drücken können) und in der
 Einrichtung › Über. Die Datei enthält:
     LIESMICH.txt     was drin ist
-    uebersicht.txt   Zustand beim Speichern: Version, Heizungen, Räume, Fühler, WLAN, Fernwartung, Zigbee und die
-                     letzten Warnungen
+    uebersicht.txt   Zustand beim Speichern: Version, Heizungen, Räume, Fühler, Kameras (nie ein Bild), WLAN,
+                     Fernwartung, Zigbee und die letzten Warnungen
     app.log          das Protokoll der App (logs.py), ältester Eintrag zuerst
     system.txt       Systemprotokolle des Pi: Journal der Dienste, Kernel, Netz, Spannung, Temperatur, Neustarts
     daten.json       Räume, Heizpläne, Namen und Fühler aus data.json – ohne die PIN
@@ -413,8 +413,8 @@ class Support:
         return (f"{APP_NAME} – Protokoll vom {now:%d.%m.%Y %H:%M} Uhr (Gerätenummer {self._device()})\n\n"
                 "Erstellt mit „Protokoll speichern“ in der Heizungs-App, damit der Helfer sehen kann, was passiert\n"
                 "ist. Darin:\n\n"
-                "  uebersicht.txt  Zustand beim Speichern: Version, Heizungen, Räume, Fühler, WLAN, Fernwartung,\n"
-                "                  Zigbee und die letzten Warnungen\n"
+                "  uebersicht.txt  Zustand beim Speichern: Version, Heizungen, Räume, Fühler, Kameras, WLAN,\n"
+                "                  Fernwartung, Zigbee und die letzten Warnungen – nie ein Kamerabild\n"
                 f"  app.log         Protokoll der App, ältester Eintrag zuerst{since}\n"
                 "  system.txt      Systemprotokolle des Raspberry Pi: Dienste, Netz, Spannung, Temperatur, Neustarts"
                 + ("" if system else " (fehlen diesmal – warum, steht darin)") + "\n"
@@ -520,6 +520,14 @@ class Support:
                 + (f" · Raum {room}" if room else "") + (f" · Fehler: {s['error']}" if s["error"] else "")
                 + (" · Kalibrierung läuft" if (s.get("calibration") or {}).get("running") else ""))
 
+        if state["cameras"]:
+            add("")
+            add(f"Kameras ({len(state['cameras'])})")
+            for c in state["cameras"]:
+                room, problem = rooms.get(c["room"] or "", {}).get("name"), c["problem"]
+                add(f"- {c['name']} · {c['host'] or '?'}" + (f" · Raum {room}" if room else " · ohne Raum")
+                    + (f" · zuletzt kein Bild ({_when(problem['at'])}): {problem['text']}" if problem else ""))
+
         add("")
         add("Zusatzfunktionen")
         add(f"- Update:       {self._update_text()}")
@@ -527,6 +535,7 @@ class Support:
         add(f"- Fernwartung:  {self._remote_text(local)}")
         add(f"- Zigbee:       {self._zigbee_text()}")
         add(f"- Matter:       {self._matter_text()}")
+        add(f"- Kameras:      {self._camera_text()}")
         add(f"- Systemprotokolle: {'werden vom Pi gesammelt' if self.syslog.supported else 'nicht eingerichtet'}")
 
         warnings = logs.recent()
@@ -568,18 +577,26 @@ class Support:
         return (f"{'an' if r.get('on') else 'aus'} · {'eingerichtet' if r.get('ready') else 'nicht angemeldet'} · {mode}"
                 + (f" · Fernhilfe bis {_when(r['until'])}" if r.get("until") else ""))
 
-    def _matter_text(self) -> str:
-        """The Matter program as the root service reported it last – and what the app hears from it (never a device's
-        code, never the access to the Thread network)."""
+    def _program_text(self, part: str, runs) -> str | None:
+        """The Matter or the camera program as the root service reported it last – None: not set up. runs(): the app itself
+        hears from it (the report may be of a moment it was away)."""
         if not getattr(self.zigbee, "supported", False):
-            return "nicht eingerichtet"
-        report = ((self.zigbee.view().get("programs") or {}).get("matter")) or {}
+            return None
+        report = ((self.zigbee.view().get("programs") or {}).get(part)) or {}
         if not report.get("present"):
-            return "nicht eingerichtet"
-        runs = report["active"] or self.zigbee.matter.problem() is None   # the report may be of a moment it was away
-        return (f"{report['version'] or '?'}, {'an' if report['enabled'] else 'aus'}, {'läuft' if runs else 'läuft nicht'}"
+            return None
+        return (f"{report['version'] or '?'}, {'an' if report['enabled'] else 'aus'}, "
+                f"{'läuft' if report['active'] or runs() else 'läuft nicht'}"
                 + (f", {report['restarts']} Neustart(s)" if report["restarts"] else "")
-                + (" · neue Version verfügbar" if report["outdated"] else "") + f" · {self.zigbee.matter.summary()}")
+                + (" · neue Version verfügbar" if report["outdated"] else ""))
+
+    def _matter_text(self) -> str:
+        """… and what the app hears from it (never a device's code, never the access to the Thread network)."""
+        text = self._program_text("matter", lambda: self.zigbee.matter.problem() is None)
+        return f"{text} · {self.zigbee.matter.summary()}" if text else "nicht eingerichtet"
+
+    def _camera_text(self) -> str:
+        return self._program_text("camera", lambda: self.zigbee.camera.answers()) or "nicht eingerichtet"
 
     def _zigbee_text(self) -> str:
         if not getattr(self.zigbee, "supported", False):

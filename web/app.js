@@ -21,7 +21,7 @@ let pinPromise = null;   // a PIN dialog that is already open
 let setupIdleTimer = null;
 let tab = localStorage.getItem("heizung.tab") || "rooms";
 let connTab = localStorage.getItem("heizung.connTab") || "wifi";   // sub-tab of "Verbindungen": "wifi" | "zigbee" |
-                                                                  // "matter" | "remote"
+                                                                  // "matter" | "camera" | "remote"
 if (["wifi", "remote", "zigbee"].includes(tab)) {   // until 0.4.14 each had a tab of its own
   connTab = tab;
   tab = "connections";
@@ -33,7 +33,7 @@ let editing = null;      // plan in the editor: {id|null, name, days}
 let roomForm = null;     // room form in "Räume": {mode: "new"|"edit", id, name, heaters: [ids]}
 let roomView = roomFromHash();   // "Räume": the room on its own page – a room id, "none" (the devices without a room) or
                                  // null (the list); in the address as #raum=<id>, so the back button and a reload keep it
-let roomSections = (() => {      // the parts of the room view that are closed: {heat|sensors|plugs|light: false}
+let roomSections = (() => {      // the parts of the room view that are closed: {heat|sensors|plugs|light|cameras: false}
   try { const v = JSON.parse(localStorage.getItem("heizung.roomSections") || "{}"); return v && typeof v === "object" ? v : {}; }
   catch (e) { return {}; }
 })();
@@ -54,7 +54,9 @@ let addFlow = null;      // „+ Gerät hinzufügen“ in "Geräte" or in a room
                          // the app knows, to be paired anew, back: true – then back to „Funknetz“}
 let pillForm = null;     // „Einrichten“ of a Pill: {pill, at: "search"|sensor id, mode}
 const calibHours = {};   // Kalibrierlauf: sensor id -> duration (hours) chosen before „starten“
-let deviceTab = ["sensors", "plugs", "lights", "buttons"].includes(localStorage.getItem("heizung.deviceTab"))   // sub-tab of "Geräte"
+let camSheet = null;     // the live picture that is open: {id, stop: AbortController while it runs}
+let camForm = null;      // „Adresse ändern“ of a camera: {id, address, user, password, sending, problem}
+let deviceTab = ["sensors", "plugs", "lights", "buttons", "cameras"].includes(localStorage.getItem("heizung.deviceTab"))   // sub-tab of "Geräte"
   ? localStorage.getItem("heizung.deviceTab") : "heaters";
 const pillRestart = {};  // Pill id -> true while it restarts after „Einrichten“
 const UPDATE_MAX_MS = 6 * 60 * 1000;   // stop waiting for an update after 6 minutes
@@ -335,7 +337,8 @@ function openTab() {   // what the chosen tab needs fresh from the Pi
 }
 
 // „Verbindungen“: how the Pi itself is connected – each part only on the Pi, set up with the installer
-const CONN_PARTS = [["wifi", "Heimnetz"], ["zigbee", "Zigbee-Funk"], ["matter", "Matter"], ["remote", "Fernwartung"]];
+const CONN_PARTS = [["wifi", "Heimnetz"], ["zigbee", "Zigbee-Funk"], ["matter", "Matter"], ["camera", "Kameras"],
+  ["remote", "Fernwartung"]];
 function connTabs() { return state ? CONN_PARTS.map(([id]) => id).filter(id => state.app[id]) : []; }
 
 function openConnTab() {
@@ -343,7 +346,7 @@ function openConnTab() {
   if (parts.length && !parts.includes(connTab)) connTab = parts[0];
   if (connTab === "wifi") openWifiTab();
   else if (connTab === "remote") openRemoteTab();
-  else if (connTab === "zigbee" || connTab === "matter") openZigbeeTab();   // both come with api/zigbee
+  else if (["zigbee", "matter", "camera"].includes(connTab)) openZigbeeTab();   // all three come with api/zigbee
 }
 
 function setHTML(el, html) {  // only touch the DOM if something changed (keeps open dropdowns and focus)
@@ -358,7 +361,7 @@ function setHTML(el, html) {  // only touch the DOM if something changed (keeps 
 // Every IP address on the page is a link: a tap opens the device's own web page (Shelly, Pill, router …) in a new tab.
 // Not inside buttons, lists to choose from or form fields – and not a network like „192.168.1.0/24“.
 const IP_RE = /(https?:\/\/)?((?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})(:\d{1,5})?/g;
-const NO_LINK = "a, button, select, option, textarea, label, summary, script, style, svg, [contenteditable]";
+const NO_LINK = "a, button, select, option, textarea, label, summary, script, style, svg, [contenteditable], [data-nolink]";
 function ipMatches(text) {   // [start, end, href] of every IP address in a text
   const out = [];
   IP_RE.lastIndex = 0;
@@ -433,13 +436,13 @@ function render() {
   else renderDevices(el);
 }
 
-function renderConnections(el) {   // sub-tabs Heimnetz · Zigbee-Funk · Matter · Fernwartung – the ones this Pi has
+function renderConnections(el) {   // sub-tabs Heimnetz · Zigbee-Funk · Matter · Kameras · Fernwartung – the ones this Pi has
   const parts = connTabs();
   const label = Object.fromEntries(CONN_PARTS);
   const subtabs = parts.length > 1 ? `<div class="subtabs" role="tablist" aria-label="Verbindung">${parts.map(id =>
     `<button data-conntab="${id}" role="tab" aria-selected="${connTab === id}">${label[id]}</button>`).join("")}</div>` : "";
   setHTML(el, subtabs + (connTab === "wifi" ? wifiHTML() : connTab === "remote" ? remoteHTML()
-    : connTab === "matter" ? matterHTML() : zigbeeHTML()));
+    : connTab === "matter" ? matterHTML() : connTab === "camera" ? cameraHTML() : zigbeeHTML()));
   if (connTab === "wifi" && wifiFocus) {
     wifiFocus = false;
     const input = el.querySelector('.wifi-form input[data-wfield="password"]');
@@ -453,8 +456,8 @@ function renderAbout(el) {  // "Über": logo, what the app does, version, licenc
     <img class="about-logo" src="logo.jpg" width="800" height="800" alt="HoLiTherm-Logo">
     <p class="about-lead"><b>${esc(app.name)}</b> steuert Licht und Heizung im eigenen Zuhause und zeigt, wie viel Strom
       die Geräte verbrauchen. Es arbeitet mit Thermotec-Heizungen (AeroFlow mit FlexiSmart-Pro-Regler),
-      Heizkörper-Thermostaten, Raumfühlern, Lampen, Schaltern, Bewegungsmeldern und Steckdosen mit Strommessung. Alles
-      läuft direkt im Heimnetz – ohne Cloud und ohne Konto beim Hersteller. Alle Daten bleiben im Haus.</p>
+      Heizkörper-Thermostaten, Raumfühlern, Lampen, Schaltern, Bewegungsmeldern, Steckdosen mit Strommessung und Kameras.
+      Alles läuft direkt im Heimnetz – ohne Cloud und ohne Konto beim Hersteller. Alle Daten bleiben im Haus.</p>
     <dl class="about-facts">
       <dt>Version</dt><dd>${esc(app.version)}</dd>
       ${app.device ? `<dt>Gerätenummer</dt><dd>${esc(app.device)}</dd>` : ""}
@@ -462,8 +465,8 @@ function renderAbout(el) {  // "Über": logo, what the app does, version, licenc
       <dt>Quellcode</dt><dd><a href="${esc(app.repo)}" target="_blank" rel="noopener">${esc(String(app.repo).replace(/^https:\/\//, ""))}</a></dd>
     </dl>
     <p class="muted">HoLiTherm ist ein unabhängiges Projekt und kein Produkt von Thermotec, SONOFF, Shelly, IKEA,
-      Philips Hue, Raspberry Pi oder anderen Herstellern, deren Geräte es nutzt. Die genannten Marken gehören ihren
-      Inhabern.</p>
+      Philips Hue, Aqara, Raspberry Pi oder anderen Herstellern, deren Geräte es nutzt. Die genannten Marken gehören
+      ihren Inhabern.</p>
   </div>
   ${lookCardHTML()}
   ${updateCardHTML(app)}
@@ -747,7 +750,7 @@ function sensorName(s, list) {  // „Fühler“, „Fühler „Fensterbank“�
     : /Fühler/.test(s.name) ? esc(s.name) : `Fühler ${esc(s.name)}`;   // "pill-1 · Fühler 2" names itself
 }
 
-const ICONS = {   // drawn for this app: a radiator (heaters and thermostats), a thermometer (sensors), a plug, a bulb
+const ICONS = {   // drawn for this app: a radiator (heaters and thermostats), a thermometer (sensors), a plug, a bulb, …
   heater: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="3.4" y="4.5" width="3.2" height="14" rx="1.6"/>' +
     '<rect x="8.1" y="4.5" width="3.2" height="14" rx="1.6"/><rect x="12.8" y="4.5" width="3.2" height="14" rx="1.6"/>' +
     '<rect x="17.5" y="4.5" width="3.2" height="14" rx="1.6"/><path d="M2 7.5h20M2 15.5h20M5 18.5v2M19.1 18.5v2" ' +
@@ -764,6 +767,8 @@ const ICONS = {   // drawn for this app: a radiator (heaters and thermostats), a
   motion: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">' +
     '<circle cx="12" cy="12" r="2.4" fill="currentColor" stroke="none"/><path d="M8.2 8.2a5.4 5.4 0 0 0 0 7.6' +
     'M15.8 8.2a5.4 5.4 0 0 1 0 7.6"/><path d="M5.2 5.2a9.6 9.6 0 0 0 0 13.6M18.8 5.2a9.6 9.6 0 0 1 0 13.6"/></svg>',
+  camera: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" ' +
+    'stroke-linejoin="round"><rect x="2.4" y="6.4" width="13.4" height="11.2" rx="2.6"/><path d="M15.8 10.7l5.8-3v8.6l-5.8-3"/></svg>',
 };
 const CHEVRON = '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9.5l6 6 6-6" fill="none" ' +
   'stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -849,6 +854,16 @@ function roomDetectors(g) {   // the motion sensors of a room
   return g.kind === "room" ? (state.detectors || []).filter(x => x.room === g.id) : [];
 }
 
+function roomCameras(g) {   // the cameras of a room
+  return g.kind === "room" ? (state.cameras || []).filter(c => c.room === g.id) : [];
+}
+
+function tileCamerasHTML(g) {   // a line for each camera of the room – its picture comes only with a tap
+  return roomCameras(g).map(c => `<button class="tile-camera" data-action="cam-open" data-camera="${esc(c.id)}">
+    <span class="dico" aria-hidden="true">${ICONS.camera}</span><span class="dname">${esc(c.name)}</span>
+    <span class="go">Bild ansehen ›</span></button>`).join("");
+}
+
 function clockText(iso) {   // "21:45" – the server's local time
   const t = localTime(iso);
   return t ? t.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) : "";
@@ -900,8 +915,9 @@ let tilesOpen = (() => {
   catch (e) { return {}; }
 })();
 
-function homeGroups() {   // the rooms with a tile: heaters, plugs, light or a motion sensor
-  return groups().filter(g => g.heaters.length || roomPlugs(g).length || roomLights(g).length || roomDetectors(g).length);
+function homeGroups() {   // the rooms with a tile: heaters, plugs, light, a motion sensor or a camera
+  return groups().filter(g => g.heaters.length || roomPlugs(g).length || roomLights(g).length || roomDetectors(g).length
+    || roomCameras(g).length);
 }
 
 function tileOpen(g, count) {
@@ -940,6 +956,11 @@ function lightSumParts(g) {   // the light and the motion of a room for its clos
     : ["Licht aus"];
   const words = motionWords(g, true);
   return [light, words && [words]];
+}
+
+function cameraSumParts(g) {   // … and that it has a camera
+  const n = roomCameras(g).length;
+  return n ? [[n === 1 ? "Kamera" : `${n} Kameras`]] : [];
 }
 
 function plugSumParts(g) {   // the plugs of a room for its closed tile: what runs, what is on
@@ -1000,13 +1021,13 @@ function tileStyle(g, tint) {   // the warmth of the room – and the colour tha
 }
 
 function plainTile(g, open = true) {   // a room without heaters: its name, a fresh sensor's temperature, its plugs, its
-  const felt = roomTemp(g);                // light and its motion
+  const felt = roomTemp(g);                // light, its motion and its cameras
   const start = `<article class="tile cool${open ? "" : " collapsed"}${busy.has("light:" + g.id) ? " busy" : ""}${
     roomColorOf(g) ? " colored" : ""}" data-kind="${g.kind}" data-id="${esc(g.id)}"${
     tileStyle(g, felt != null ? warmColor(felt) : "")}>`;
   if (!open) {
     return `${start}${tileHeadHTML(g, false, felt == null ? "" : `<span class="mini-temp">${degBig(felt)}</span>`)}
-      ${tileSumHTML([...plugSumParts(g), ...lightSumParts(g)])}</article>`;
+      ${tileSumHTML([...plugSumParts(g), ...lightSumParts(g), ...cameraSumParts(g)])}</article>`;
   }
   return `${start}
     ${tileHeadHTML(g, true)}
@@ -1014,6 +1035,7 @@ function plainTile(g, open = true) {   // a room without heaters: its name, a fr
     ${tilePlugsHTML(g)}
     ${tileLightsHTML(g)}
     ${tileMotionHTML(g)}
+    ${tileCamerasHTML(g)}
   </article>`;
 }
 
@@ -1079,7 +1101,7 @@ function homeTile(g, open = true) {
          [unplugged.length ? "Steckdose aus" : "", "warn"], [low.length ? "Batterie bald wechseln" : "", "warn"]];
     return `<article class="${classes}" data-kind="${g.kind}" data-id="${esc(g.id)}"${tileStyle(g, tint)}>
       ${tileHeadHTML(g, false, felt == null ? "" : `<span class="mini-temp">${degBig(felt)}</span>`)}
-      ${tileSumHTML([...heat, ...plugSumParts(g), ...lightSumParts(g)])}</article>`;
+      ${tileSumHTML([...heat, ...plugSumParts(g), ...lightSumParts(g), ...cameraSumParts(g)])}</article>`;
   }
   return `<article class="${classes}" data-kind="${g.kind}" data-id="${esc(g.id)}"${tileStyle(g, tint)}>
     ${tileHeadHTML(g, true, badge)}
@@ -1097,6 +1119,7 @@ function homeTile(g, open = true) {
     ${actions.length ? `<div class="tile-actions">${actions.join("")}</div>` : ""}
     ${tileLightsHTML(g)}
     ${tileMotionHTML(g)}
+    ${tileCamerasHTML(g)}
     ${heating && !isOff ? WAVE : ""}
   </article>`;
 }
@@ -1109,7 +1132,7 @@ function renderHome() {
   if (!state) return;
   renderHelp();
   renderLogFoot();
-  const gs = homeGroups(), opens = gs.map(g => tileOpen(g, gs.length));   // only plugs, light or motion: a tile too
+  const gs = homeGroups(), opens = gs.map(g => tileOpen(g, gs.length));   // only plugs, light, motion or a camera: a tile too
   const tiles = document.getElementById("tiles");
   const html = gs.length ? gs.map((g, i) => g.heaters.length ? homeTile(g, opens[i]) : plainTile(g, opens[i])).join("")
     : '<p class="home-empty">Noch keine Heizung eingerichtet. Das geht über „Einrichtung“ oben rechts.</p>';
@@ -1182,6 +1205,10 @@ function lampSet(id, body) {   // „Einstellen“: the lamp's new value shows a
   });
 }
 
+function holdPage() {   // under an open sheet the page does not scroll
+  document.body.classList.toggle("sheet-open", !!(hist || lightSheet || camSheet));
+}
+
 function openLightSheet(g) {   // „Einstellen ›“ at the light of a room: each of its lamps on its own – anyone may
   if (!g) return;
   lightSheet = { room: g.id };
@@ -1202,7 +1229,7 @@ function renderLightSheet() {
   const g = lightSheet && state ? groups().find(x => x.kind === "room" && x.id === lightSheet.room) : null;
   const lamps = g ? roomLights(g) : [];
   if (lightSheet && !lamps.length) lightSheet = null;   // the room has no lamp (any more)
-  document.body.classList.toggle("sheet-open", !!hist || !!lightSheet);
+  holdPage();
   if (!lightSheet) { el.hidden = true; el.innerHTML = ""; el._html = null; return; }
   const active = document.activeElement;
   if (lampDrag || (el.contains(active) && active.type === "range")) return;   // never redraw under the finger
@@ -1267,6 +1294,155 @@ function lampHueHTML(l) {   // a lamp with colours: eight of them, each by its n
   return `<div class="chip-row" role="group" aria-label="Farbe von ${esc(l.name)}">${LIGHT_HUES.map(([key, word, h]) =>
     `<button class="lamp-chip${l.hue === key ? " active" : ""}" data-action="lamp-hue" data-hue="${key}" aria-pressed="${
       l.hue === key}" ${dis}><span class="swatch" style="--hue:${h}" aria-hidden="true"></span>${word}</button>`).join("")}</div>`;
+}
+
+// ------------------------------------------------------------------ the live picture of a camera (from 0.5.25)
+// It comes only with a tap and is never drawn anew by the refresh. The app passes the camera's picture on as an MP4 without
+// an end (api/cameras/<id>/live: H.264, no sound), and the page hands it to the <video> piece by piece: MediaSource, on the
+// iPhone from iOS 17.1 ManagedMediaSource. The picture ends with „Schließen“, when the page is left – and by itself after
+// five minutes, so that no camera sends for nobody.
+const CAM_MINUTES = 5;
+const CAM_FIRST_MS = 40000;    // the app says after 20 s that no picture came, and it may look for the camera before that
+const CAM_SILENT_MS = 13000;   // … and it ends a picture after 10 s without a new one: longer means the way to the app is cut
+const CAM_NOTE = `Das Livebild wird nicht gespeichert. Nach ${CAM_MINUTES} Minuten geht es von selbst aus.`;
+
+function openCamera(id) {   // „Bild ansehen“ – anyone may try, the app decides
+  const c = (state.cameras || []).find(x => x.id === id);
+  if (!c) return;
+  if (camSheet) closeCamera();
+  camSheet = { id, stop: null };
+  const el = document.getElementById("camsheet");
+  el.innerHTML = `<div class="sheet cam-sheet" role="dialog" aria-modal="true" aria-labelledby="cam-title">
+    <div class="sheet-head"><h2 id="cam-title"><span class="kicker">Kamera</span>${esc(c.name)}</h2>
+      <button class="sheet-close" data-action="cam-close">Schließen</button></div>
+    <div class="cam-view"><video muted playsinline aria-label="Livebild von ${esc(c.name)}"></video>
+      <div class="cam-over" role="status"></div></div>
+    <p class="cam-note muted">${CAM_NOTE}</p>
+  </div>`;
+  el.hidden = false;
+  holdPage();
+  el.querySelector(".sheet-close").focus();
+  playCamera();
+}
+
+function closeCamera() {
+  if (!camSheet) return;
+  stopCamera();
+  camSheet = null;
+  const el = document.getElementById("camsheet");
+  el.hidden = true;
+  el.innerHTML = "";
+  holdPage();
+}
+
+function stopCamera(text = "", button = "") {   // the picture ends at once, for the app and the camera too. text: why
+  const stop = camSheet && camSheet.stop, video = document.querySelector("#camsheet video");
+  if (!stop) return;
+  camSheet.stop = null;
+  stop.abort();
+  video.controls = false;
+  video.removeAttribute("src");
+  video.load();
+  sayCamera(text, button);
+}
+
+function sayCamera(text, button = "") {   // instead of the picture: what is going on – and a button to go on
+  const over = document.querySelector("#camsheet .cam-over");
+  noteCamera();
+  over.innerHTML = `${text ? `<p>${esc(text)}</p>` : ""}${button ? `<button class="big-btn primary" data-action="cam-again">${
+    esc(button)}</button>` : ""}`;
+  over.hidden = !text;
+}
+
+function noteCamera(text = CAM_NOTE) { document.querySelector("#camsheet .cam-note").textContent = text; }   // below the picture
+
+async function playCamera() {   // straight from a tap: in its low power mode an iPhone plays nothing otherwise
+  const sheet = camSheet, stop = sheet.stop = new AbortController(), video = document.querySelector("#camsheet video");
+  sayCamera("Das Bild wird geholt …");
+  let text = "Es kommt kein Bild mehr.", button = "Noch einmal versuchen";
+  try {
+    await feedCamera(video, sheet.id, stop.signal);
+  } catch (e) {
+    if (e.known) text = e.message;
+    else if (sheet.stop === stop) { console.warn(e); text = "Dieses Gerät kann das Bild gerade nicht zeigen."; }
+    if (e.final) button = "";
+  }
+  if (camSheet === sheet && sheet.stop === stop) stopCamera(text, button);   // else: closed or stopped meanwhile
+}
+
+function camError(text, final = false) { return Object.assign(new Error(text), { known: true, final }); }
+
+async function feedCamera(video, id, signal) {   // the picture from the app into the <video>, until it ends
+  const Source = window.ManagedMediaSource || window.MediaSource;
+  if (!Source) throw camError("Dieser Browser kann kein Livebild zeigen. Auf dem iPhone geht es ab iOS 17.1.", true);
+  const media = new Source(), address = URL.createObjectURL(media), started = Date.now();
+  const cut = new AbortController(), end = () => cut.abort();   // ends everything below: closed, or cut off (failed)
+  let last = 0, failed = null;                                  // last: when the last piece came
+  const when = (target, event) => new Promise((done, over) => {
+    target["on" + event] = done;
+    cut.signal.onabort = () => over(failed || camError(OFFLINE));
+  });
+  signal.addEventListener("abort", end);
+  const watch = setInterval(() => {
+    const now = Date.now(), quiet = now - (last || started);
+    if (last && now - started > CAM_MINUTES * 60000)
+      return stopCamera(`Nach ${CAM_MINUTES} Minuten geht das Bild von selbst aus.`, "Weiter ansehen");
+    if (quiet > (last ? CAM_SILENT_MS : CAM_FIRST_MS)) { failed = camError(OFFLINE); return end(); }
+    noteCamera(last && quiet > 3000 ? "Gerade kommt nichts von der Kamera – einen Moment …" : undefined);
+  }, 1000);
+  try {
+    const opened = when(media, "sourceopen");
+    opened.catch(() => {});             // if it ends before anyone waits for that
+    video.disableRemotePlayback = true;   // no AirPlay: an iPhone does not open the source otherwise
+    video.src = address;
+    video.onplaying = () => { if (!signal.aborted) sayCamera(""); };
+    video.play().catch(e => {   // the browser wants a tap on the picture itself
+      if (e.name === "NotAllowedError" && !signal.aborted) { video.controls = true; sayCamera(""); }
+    });
+    let res;
+    try { res = await fetch(`api/cameras/${encodeURIComponent(id)}/live`, { signal: cut.signal, cache: "no-store" }); }
+    catch (_) { throw failed || camError(OFFLINE); }
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw camError(data.error || `Fehler ${res.status}`, res.status === 403);
+    }
+    const type = res.headers.get("Content-Type"), reader = res.body.getReader();
+    if (!Source.isTypeSupported(type)) throw camError("Dieser Browser kann das Bild dieser Kamera nicht zeigen.", true);
+    await opened;
+    const buffer = media.addSourceBuffer(type);
+    for (;;) {
+      let piece;
+      try { piece = await reader.read(); } catch (_) { throw failed || camError(OFFLINE); }
+      if (piece.done) return;
+      last = Date.now();
+      let ready = when(buffer, "updateend");
+      buffer.appendBuffer(piece.value);
+      await ready;
+      if (!buffer.buffered.length) continue;
+      const from = buffer.buffered.start(0);
+      if (video.currentTime - from > 60) {   // forget what was seen – not the last half minute: a picture may build on it
+        ready = when(buffer, "updateend");
+        buffer.remove(from, video.currentTime - 30);
+        await ready;
+      }
+      followCamera(video, buffer.buffered);
+    }
+  } finally {
+    clearInterval(watch);
+    signal.removeEventListener("abort", end);
+    end();
+    URL.revokeObjectURL(address);
+  }
+}
+
+function followCamera(video, ranges) {
+  // stay close behind the camera: a little slower while hardly anything is in store, a little faster when behind – and a
+  // jump when far behind (the device was busy) or when a piece is missing
+  if (!ranges.length) return;
+  const from = ranges.start(ranges.length - 1), to = ranges.end(ranges.length - 1), behind = to - video.currentTime;
+  if (video.currentTime < from || behind > 4) video.currentTime = Math.max(from, to - 1);
+  const rate = behind > 1.5 ? 1.25 : behind < 0.4 ? 0.8 : 1;
+  if (video.playbackRate !== rate) video.playbackRate = rate;
 }
 
 function plugOn(g, id) {   // „Steckdose einschalten“: the plug of an AeroFlow gives it power again
@@ -1464,7 +1640,7 @@ async function loadHistory(day) {
 
 function renderHistory() {
   const el = document.getElementById("history");
-  document.body.classList.toggle("sheet-open", !!hist || !!lightSheet);
+  holdPage();
   if (!hist || !state) { el.hidden = true; el.innerHTML = ""; el._html = null; return; }
   const h = hist, d = h.data && h.data.day === h.day ? h.data : null;
   const today = state.now.slice(0, 10), plug = h.kind === "plug", run = h.kind === "run";
@@ -2390,7 +2566,8 @@ function devicesIn(id) {   // every device of a room – id "none": the ones wit
   const inRoom = x => (id === "none" ? !x.room : x.room === id);
   return { heaters: state.heaters.filter(inRoom), sensors: (state.sensors || []).filter(inRoom),
            plugs: (state.plugs || []).filter(inRoom), lights: (state.lights || []).filter(inRoom),
-           buttons: (state.buttons || []).filter(inRoom), detectors: (state.detectors || []).filter(inRoom) };
+           buttons: (state.buttons || []).filter(inRoom), detectors: (state.detectors || []).filter(inRoom),
+           cameras: (state.cameras || []).filter(inRoom) };
 }
 
 function roomChipParts(d) {   // [text, tone] for a room in the list: what it has – then what needs a look
@@ -2401,8 +2578,10 @@ function roomChipParts(d) {   // [text, tone] for a room in the list: what it ha
     d.plugs.length && [count(d.plugs.length, "1 Steckdose", "Steckdosen")],
     d.lights.length && [`Licht · ${count(d.lights.length, "1 Lampe", "Lampen")}`],
     d.buttons.length && [count(d.buttons.length, "1 Schalter", "Schalter")],
-    d.detectors.length && [count(d.detectors.length, "Bewegungsmelder", "Bewegungsmelder")]].filter(Boolean);
-  const reached = [...d.heaters.map(h => !h.online), ...d.sensors.map(s => s.online === false),   // switches sleep
+    d.detectors.length && [count(d.detectors.length, "Bewegungsmelder", "Bewegungsmelder")],
+    d.cameras.length && [count(d.cameras.length, "Kamera", "Kameras")]].filter(Boolean);
+  const reached = [...d.heaters.map(h => !h.online), ...d.sensors.map(s => s.online === false),   // switches sleep, a
+                                                                                    // camera is asked only when watched
     ...d.plugs.map(p => !p.found || !!p.error), ...d.lights.map(l => !!l.lost), ...d.detectors.map(x => !!x.silent)];
   const lost = reached.filter(Boolean).length;
   if (lost) parts.push([lost === reached.length ? "keine Verbindung" : `${lost} ${lost === 1 ? "Gerät" : "Geräte"} ohne Verbindung`, "bad"]);
@@ -2504,6 +2683,9 @@ function renderRoomView(el) {   // one room with everything in it – or „Ohne
   if (d.plugs.length) secs.push(roomSectionHTML("plugs", "Steckdosen", d.plugs.length, () => card(d.plugs.map(plugTileHTML).join(""))));
   const light = d.lights.length + d.buttons.length + d.detectors.length;
   if (light) secs.push(roomSectionHTML("light", "Licht", light, () => roomLightHTML(r, d)));
+  if (d.cameras.length) {
+    secs.push(roomSectionHTML("cameras", "Kameras", d.cameras.length, () => card(d.cameras.map(cameraTileHTML).join(""))));
+  }
   const empty = secs.length ? "" : `<p class="empty">${none ? "Alle Geräte haben einen Raum."
     : "Noch kein Gerät in diesem Raum. Ein neues kommt über „+ Gerät hinzufügen“ dazu. Eins, das schon in der App ist, " +
       "holst du unter „Geräte“ hierher: bei ihm diesen Raum wählen – eine Heizung auch hier über „Bearbeiten“."}</p>`;
@@ -3367,6 +3549,93 @@ async function removePlug(id) {   // „Entfernen …“: a WLAN plug the app fo
     return refresh();
   }
   act("plug:" + id, async () => toast((await api("DELETE", `api/plugs/${encodeURIComponent(id)}`)).message));
+}
+
+// ------------------------------------------------------------------ Geräte › Kameras
+function cameraFieldsHTML(f, field) {   // the address as the camera's own app shows it, its login in it or in the fields below
+  const input = (name, more) => `<input ${field}="${name}" value="${esc(f[name] || "")}" maxlength="500" autocomplete="off"
+    autocapitalize="none" autocorrect="off" spellcheck="false" ${more}>`;
+  return `<label>Adresse${input("address", 'inputmode="url" placeholder="rtsp://192.168.178.50:8554/ch2"')}</label>
+    <details class="cam-login" data-keep="cam-login"><summary>Name und Passwort stehen nicht in der Adresse?</summary>
+      <label>Name${input("user", "")}</label><label>Passwort${input("password", 'type="password"')}</label></details>`;
+}
+
+function cameraTileHTML(c) {
+  const busyNow = busy.has("camera:" + c.id), f = camForm && camForm.id === c.id ? camForm : null, lost = c.problem;
+  return `<div class="device ${busyNow ? "busy" : ""}" data-camera="${esc(c.id)}">
+    <div class="device-head"><span class="dico${lost ? " offline" : ""}" aria-hidden="true">${ICONS.camera}</span><strong
+      class="dname">${esc(c.name)}</strong>${radioTag("wifi")}
+      <button class="small" data-action="cam-remove">Entfernen …</button></div>
+    <dl>
+      <dt>Name</dt><dd>${esc(c.name)} <button class="small" data-action="cam-rename">Ändern …</button></dd>
+      <dt>Raum</dt><dd><select data-action="camera-room" aria-label="Raum von ${esc(c.name)}">${plugRoomOptions(c.room)}</select>${
+        c.room ? "" : ' <span class="muted">– ohne Raum nicht auf der Startseite</span>'}</dd>
+      <dt>Livebild</dt><dd><button class="small" data-action="cam-open" data-camera="${esc(c.id)}">Bild ansehen</button></dd>
+      <dt>Adresse</dt><dd>${f ? cameraMoveHTML(f) : `<span data-nolink>${esc(c.host || "–")}</span>
+        <button class="small" data-action="cam-move">Ändern …</button>`}</dd>
+      ${lost ? `<dt>Zuletzt</dt><dd><span class="error-text">Kein Bild ${esc(agoText(lost.at))}: ${esc(lost.text)}</span></dd>` : ""}
+    </dl></div>`;
+}
+
+function cameraMoveHTML(f) {   // „Ändern …“ at the address: the camera got a new one, or a new password
+  return `<div class="device-form">${cameraFieldsHTML(f, "data-camfield")}
+      <p class="hint">Bitte die ganze Adresse neu einfügen, mit Name und Passwort. Die gespeicherte zeigt HoLiTherm nicht an.</p>
+      ${f.problem ? `<p class="error-text">${esc(f.problem)}</p>` : ""}
+      <div class="row"><button class="small primary" data-action="cam-move-save" ${f.sending ? "disabled" : ""}>${
+        f.sending ? "hole ein Bild …" : "Prüfen und speichern"}</button>
+      <button class="small" data-action="cam-move-cancel" ${f.sending ? "disabled" : ""}>Abbrechen</button></div></div>`;
+}
+
+function camerasCardHTML() {
+  const cameras = state.cameras || [];
+  return `<article class="card"><div class="card-head"><h2>Kameras</h2></div>
+    <p class="hint">Auf der Startseite steht eine Kamera in ihrem Raum. Ihr Livebild kommt erst, wenn dort jemand „Bild ansehen“
+      antippt. Sehen kann es jeder, der HoLiTherm zu Hause öffnet, auch ohne PIN – über die Fernhilfe niemand. Es wird nichts
+      gespeichert, und Ton gibt es nicht.</p>
+    ${cameras.map(cameraTileHTML).join("")}
+    ${cameras.length ? "" : '<p class="empty">Noch keine Kamera in der App. Eine neue kommt über „+ Gerät hinzufügen“ dazu.</p>'}
+  </article>`;
+}
+
+async function renameCamera(id) {
+  const c = (state.cameras || []).find(x => x.id === id);
+  if (!c) return;
+  const done = await ask({ title: "Kamera umbenennen",
+    fields: [{ id: "name", label: "Name", type: "text", value: c.name }],
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Speichern", value: "submit", cls: "primary" }],
+    onSubmit: async v => {
+      try { toast((await api("PATCH", `api/cameras/${encodeURIComponent(id)}`, { name: v.name })).message); return null; }
+      catch (e) { return e.message; }
+    } });
+  if (done) { invalidate(); await refresh(); }
+}
+
+async function moveCamera() {   // „Prüfen und speichern“: only an address a picture comes from right now
+  const f = camForm;
+  if (!f || f.sending) return;
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  Object.assign(f, { sending: true, problem: null });
+  render();
+  try {
+    toast((await api("PUT", `api/cameras/${encodeURIComponent(f.id)}/address`,
+      { address: f.address || "", user: f.user || "", password: f.password || "" })).message);
+    if (camForm === f) camForm = null;
+  } catch (e) {
+    f.problem = e.message;
+  }
+  f.sending = false;
+  invalidate();
+  await refresh();
+}
+
+async function removeCamera(id) {
+  const c = (state.cameras || []).find(x => x.id === id);
+  if (!c) return;
+  const yes = await ask({ title: "Kamera entfernen?",
+    text: `HoLiTherm vergisst „${c.name}“ mit Adresse und Passwort. Die Kamera selbst bleibt, wie sie ist – auch in ihrer eigenen ` +
+      "App und in Apple Home. Später kannst du sie mit „+ Gerät hinzufügen“ wieder aufnehmen.",
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Entfernen", value: "yes", cls: "danger-solid" }] });
+  if (yes) act("camera:" + id, async () => toast((await api("DELETE", `api/cameras/${encodeURIComponent(id)}`)).message));
 }
 
 // ------------------------------------------------------------------ Geräte › Licht
@@ -4563,21 +4832,25 @@ function renderDevices(el) {   // every device by its kind – new ones come wit
   const zig = !!(state.app && state.app.zigbee);
   const lamps = zig || (state.lights || []).length > 0;   // light needs Zigbee …
   const switches = zig || (state.buttons || []).length > 0;   // … and so do switches
-  if ((deviceTab === "lights" && !lamps) || (deviceTab === "buttons" && !switches)) deviceTab = "heaters";
+  const cameras = !!(state.app && state.app.camera) || (state.cameras || []).length > 0;
+  if ((deviceTab === "lights" && !lamps) || (deviceTab === "buttons" && !switches) || (deviceTab === "cameras" && !cameras))
+    deviceTab = "heaters";
   const bar = `<div class="devices-bar"><div class="subtabs" role="tablist" aria-label="Geräteart">${subtab("heaters", "Heizungen",
       state.heaters.length)}${subtab("sensors", "Sensoren", (state.sensors || []).length + (state.detectors || []).length)}${
       subtab("plugs", "Steckdosen", (state.plugs || []).length)}${lamps ? subtab("lights", "Licht", (state.lights || []).length)
-      : ""}${switches ? subtab("buttons", "Schalter", (state.buttons || []).length) : ""}</div>
+      : ""}${switches ? subtab("buttons", "Schalter", (state.buttons || []).length) : ""}${cameras
+      ? subtab("cameras", "Kameras", (state.cameras || []).length) : ""}</div>
     <button class="primary" data-action="add-open">+ Gerät hinzufügen</button></div>`;
   const list = deviceTab === "plugs" ? plugsCardHTML() : deviceTab === "sensors" ? sensorsCardHTML(roomOptions)
-    : deviceTab === "lights" ? lightsCardHTML() : deviceTab === "buttons" ? buttonsCardHTML() : heatersCardHTML(roomOptions);
+    : deviceTab === "lights" ? lightsCardHTML() : deviceTab === "buttons" ? buttonsCardHTML()
+    : deviceTab === "cameras" ? camerasCardHTML() : heatersCardHTML(roomOptions);
   setHTML(el, bar + list + zigbeeOthersHTML());
 }
 
 // ------------------------------------------------------------------ „+ Gerät hinzufügen“
 // 1 Was? – 2 So geht's: a short guide, and the app searches by itself (in the WLAN, over Zigbee or both) – 3 Gefunden:
-// „Übernehmen“ (a Zigbee device joins by itself) – 4 Wohin?: the room, for a plug its heater. A Matter device is not
-// searched for: its code says which one it is
+// „Übernehmen“ (a Zigbee device joins by itself) – 4 Wohin?: the room, for a plug its heater. A Matter device and a camera
+// are not searched for: a code or an address says which one it is
 const ADD_STEPS = ["Was?", "So geht’s", "Gefunden", "Wohin?"];
 // The guide of a Zigbee device that brings its own battery, and of a lamp: first – {wo}: near which station it is paired –,
 // start: how it begins to look for a network, by maker (modes: [maker as Zigbee2MQTT names it, what to do, what to do with
@@ -4637,6 +4910,11 @@ const MATTER_STEPS = ["Das Gerät einstecken oder einschalten. Ein neues wartet 
   "Hast du es schon in <b>Apple Home, Google Home oder Alexa</b>? Dann schalte dort beim Gerät den Kopplungsmodus ein: Die App " +
   "zeigt einen neuen Code. Der Code auf dem Gerät gilt in dem Fall nicht mehr.",
   "Den Matter-Code eintragen: 11 Ziffern beim QR-Code – auf dem Gerät, in der Anleitung oder auf der Schachtel."];
+const CAMERA_STEPS = ["Die Kamera mit der App des Herstellers ins Heim-WLAN bringen, falls sie dort noch nicht ist.",
+  "In derselben App bei der Kamera <b>RTSP</b> einschalten. Bei der <b>Aqara G100</b> heißt der Punkt „RTSP“ oder „RTSP LAN " +
+  "Preview“. Fehlt er, dort zuerst die Firmware der Kamera aktualisieren.",
+  "Die App zeigt dann eine Adresse, die mit <b>rtsp://</b> beginnt. Diese Adresse kopieren und hier einfügen. Zeigt sie " +
+  "mehrere, geht jede davon."];
 const SHELLY_STEPS = ["Die Steckdose in die Wanddose stecken, an der die Heizung hängt, und den Stecker der Heizung in die Steckdose.",
   "Eine neue Steckdose öffnet ein eigenes WLAN, dessen Name mit „Shelly“ beginnt. Sonst in der ersten Minute nach dem " +
   "Einstecken die Taste 5 Sekunden halten, bis sie blau blinkt.",
@@ -4695,6 +4973,7 @@ function addMatterParts() {   // the plugs and lamps in the Matter device that w
 function addWaiting() {   // … of them those that come after the one asked for now: name and room are still open – not one
                           // that failed or that the app cannot use
   const now = addFlow.where && addFlow.where.id;
+  if (addFlow.kind === "camera") return [];
   if (addFlow.kind === "matter") return addMatterParts().filter(d => d.ieee !== now && !addFlow.asked.has(d.ieee));
   return addNewZigbee().filter(d => d.ieee !== now && !addFlow.asked.has(d.ieee) && d.interview !== "failed"
     && (d.interview !== "done"
@@ -4719,6 +4998,7 @@ function addKinds() {   // what can be added here: a thermostat only on a Pi wit
     .concat(zig ? [["light", "Lampe", "Zigbee-Lampe von Hue, IKEA, Innr und anderen – direkt am Pi, ohne Bridge"],
                    ["button", "Schalter", "Funk-Schalter für das Licht – IKEA RODRET, Hue Smart Button, Hue Dimmschalter"],
                    ["detector", "Bewegungsmelder", "schaltet das Licht bei Bewegung – Hue Bewegungsmelder, IKEA VALLHORN, SONOFF SNZB-03P"]] : [])
+    .concat(state.app && state.app.camera ? [["camera", "Kamera", "zeigt ihr Livebild – eine Kamera im WLAN mit RTSP, zum Beispiel Aqara G100"]] : [])
     .concat(state.app && state.app.matter ? [["matter", "Matter-Gerät", "Steckdose oder Lampe mit dem Matter-Zeichen – im WLAN oder mit Thread"]] : []);
 }
 
@@ -4727,6 +5007,7 @@ function addStep() {   // 0 … 3 for the steps above the guide
   if (f.step === "what") return 0;
   if (f.step === "where" || (sensorForm && sensorForm.mode === "new")) return 3;
   if (f.kind === "matter") return f.node != null ? 2 : 1;
+  if (f.kind === "camera") return 1;   // its address says which one it is
   const found = f.kind === "heater" ? !!(deviceForm && deviceForm.mode === "new") || !!(scan && scan.data && scan.data.heaters.length)
     : addAgainZigbee().length > 0 ? true
     : f.kind === "sensor" ? !!(sensorSearch && sensorSearch.data && sensorSearch.data.pills.length) || addNewZigbee().length > 0
@@ -4798,6 +5079,49 @@ function matterFoundHTML() {   // step 3: the paired device – each part the ap
         <span class="muted zigbee-facts">${asked ? "✓ in der App" : `✓ angelernt · ${MATTER_KINDS[d.kind]}`}</span></span>
         ${thing && !asked ? `<button class="small primary" data-action="add-next" data-type="${thing.type}">Weiter</button>` : ""}</li>`;
     }).join("")}</ul>${n.others.length ? `<p class="hint">Außerdem darin, noch ohne Funktion: ${esc(n.others.join(", "))}.</p>` : ""}`;
+}
+
+function cameraGuideHTML() {   // step 2 of a camera: the guide with the fields for its address – before that the program
+  const f = addFlow, p = zigbee && zigbee.programs && zigbee.programs.camera, j = zigbee && zigbee.job;
+  if (!zigbee) return `<p class="${zigbeeError ? "error-text" : "searching"}">${esc(zigbeeError || "Frage den Pi …")}</p>`;
+  if (!cameraReady()) {
+    if (zigbeeRunning() && j.action === "camera") return zigbeeProgressHTML(j);
+    if (cameraStarting()) return '<p class="searching">Das Kamera-Programm startet gerade – einen Moment …</p>';
+    if (p && p.present) return `<div class="wifi-note"><p><b>Das Kamera-Programm läuft gerade nicht.</b></p>
+      <p>Unter „Verbindungen“ › „Kameras“ kannst du es wieder starten.</p>
+      <button class="small primary" data-action="add-to-camera">Zu „Verbindungen“</button></div>`;
+    return `<div class="wifi-note"><p><b>Dafür braucht der Pi zuerst das Kamera-Programm.</b></p>
+      <p>${CAMERA_WHAT} Das Einrichten dauert meist unter einer Minute, danach geht es hier weiter.</p>
+      <button class="small primary" data-action="camera" ${zigbeeBusy() ? "disabled" : ""}>Kamera-Programm einrichten …</button></div>
+      ${p ? jobNoteHTML(j, "camera", "Kamera-Programm", p) : ""}`;
+  }
+  return `${addHowHTML(CAMERA_STEPS)}
+    <div class="scan"><div class="device-form">${cameraFieldsHTML(f, "data-afield")}</div>
+      ${f.problem ? `<p class="error-text">${esc(f.problem)}</p>` : ""}
+      ${f.sending ? '<p class="searching">Hole ein Bild von der Kamera … <span class="muted">Das kann bis zu einer halben Minute dauern.</span></p>'
+        : `<div class="row"><button class="primary" data-action="cam-add">${f.problem ? "Noch einmal versuchen" : "Kamera prüfen"}</button></div>`}
+      <p class="hint">Adresse, Name und Passwort bleiben auf dem Pi. Damit die Adresse gleich bleibt, am besten in der FRITZ!Box
+        einstellen, dass die Kamera immer die gleiche IPv4-Adresse bekommt. In anderen Routern geht das ähnlich.</p></div>`;
+}
+
+async function addCamera() {   // „Kamera prüfen“: the app takes the camera in once a picture comes from this address
+  const f = addFlow;
+  if (!f || f.kind !== "camera" || f.sending) return;
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  Object.assign(f, { sending: true, problem: null });
+  render();
+  let res = null;
+  try {
+    res = await api("POST", "api/cameras", { address: f.address || "", user: f.user || "", password: f.password || "" });
+  } catch (e) {
+    f.problem = e.message;
+  }
+  f.sending = false;
+  if (res) await refresh();
+  if (addFlow !== f) return res ? toast(`„${res.name}“ ist jetzt unter „Geräte“ › „Kameras“.`) : undefined;   // closed meanwhile
+  if (res) return addWhere("camera", res.camera);
+  invalidate();
+  render();
 }
 
 async function matterPair() {   // „Anlernen“: the Matter program looks for the device with this code and takes it in
@@ -4898,6 +5222,7 @@ function addFindHTML() {   // steps 2 and 3: the guide and what the search found
   if (f.again) return !zigbeeReady() ? zigbeeMissingHTML() : `<p>Name, Raum und Einstellungen bleiben – die App kennt das
     Gerät schon.</p>${addZigbeeHTML(addGuide(f.kind))}`;
   if (f.kind === "matter") return matterGuideHTML();
+  if (f.kind === "camera") return cameraGuideHTML();
   if (f.kind === "heater") {
     if (deviceForm && deviceForm.mode === "new") return `<div class="device">${deviceFormHTML(deviceForm)}</div>`;
     return addHowHTML(["Die Heizung einschalten. Sie muss im selben WLAN sein wie die App – wie sie ins WLAN kommt, steht in ihrer Anleitung.",
@@ -4988,6 +5313,22 @@ function addWhereHTML(roomOptions) {   // step 4: the room – for a plug the he
           }Wie hell, wie lange und ob nachts gedämpft, stellst du danach im Raum bei „Licht bei Bewegung“ ein.</p>
       </div>${done}`;
   }
+  if (w.type === "camera") {
+    const c = (state.cameras || []).find(x => x.id === w.id);
+    return `<p><b>✓ Das Bild der Kamera kommt an.</b> <button class="small" data-action="cam-open" data-camera="${esc(w.id)}">Bild
+        ansehen</button></p>
+      <p>Wie soll sie heißen, und welchen Raum zeigt sie?</p>
+      <div class="device-form">
+        <label>Name<input data-afield="name" value="${esc(f.name)}" placeholder="${esc(c ? c.name : "")}" maxlength="40"
+          autocomplete="off"></label>
+        <label>Raum<select data-afield="room">${roomOptions(f.room)}<option value="+" ${f.room === "+" ? "selected" : ""}>+ Neuer
+          Raum …</option></select></label>
+        ${f.room === "+" ? `<label>Name des neuen Raums<input data-afield="newroom" value="${esc(f.newroom || "")}" maxlength="40"
+          placeholder="zum Beispiel Eingang" autocomplete="off"></label>` : ""}
+        <p class="hint">Mit einem Raum steht die Kamera auf der Startseite: „Bild ansehen“ kann dort jeder antippen, der HoLiTherm
+          zu Hause öffnet, auch ohne PIN. Über die Fernhilfe gibt es kein Bild.</p>
+      </div>${done}`;
+  }
   if (w.type === "plug") {
     const p = (state.plugs || []).find(x => x.id === w.id);
     const named = `<b>${esc(p ? p.name : "Die Steckdose")}</b> ist in der App.`;
@@ -5033,8 +5374,8 @@ function addFlowHTML(roomOptions) {
     : f.step === "where" ? addWhereHTML(roomOptions) : addFindHTML();
   const form = (deviceForm && deviceForm.mode === "new") || (sensorForm && sensorForm.mode === "new");   // has its own „Abbrechen“
   const home = state.rooms.find(r => r.id === f.home);   // opened in a room
-  const taken = f.kind === "matter" && (f.node != null || f.sending || !!f.pairing && (matterPairing() || {}).state === "running");
-  // … a Matter device that is being paired: closing the guide does not stop that
+  const taken = f.kind === "matter" ? f.node != null || f.sending || !!f.pairing && (matterPairing() || {}).state === "running"
+    : f.kind === "camera" && f.sending;   // … a Matter device being paired, a camera being asked: closing does not stop that
   return `<article class="card add-flow">
     <div class="card-head"><h2>${known ? `„${esc(known.name)}“ neu anlernen` : kind ? `${kind[1]} hinzufügen` : "Gerät hinzufügen"}${home
       ? ` <span class="muted">· ${esc(home.name)}</span>` : ""}${all > 1
@@ -5118,6 +5459,7 @@ async function addKind(kind) {   // step 2: the guide – and the search starts 
   if (kind === "heater") return runScan(null);
   if (kind === "sensor") runSensorSearch();   // a Pill in the WLAN – and with Zigbee a Zigbee sensor: both at once
   if (kind === "plug") runPlugSearch();
+  if (kind === "camera") return loadZigbee();   // does the camera program run?
   if (!state.app.zigbee) return;
   if (!zigbee || kind === "matter") await loadZigbee();
   const f = addFlow;
@@ -5219,6 +5561,24 @@ async function addFinish() {   // „Fertig“: save the room (and a thermostat'
       busy.delete("addflow");
     }
     deviceTab = "sensors";
+  } else if (w.type === "camera") {   // its name (if one was typed) and its room – also a new one
+    const body = {}, room = String(f.newroom || "").trim();
+    if (f.room === "+" && !room) return toast("Bitte einen Namen für den neuen Raum eingeben.", true);
+    if (String(f.name || "").trim()) body.name = String(f.name).trim();
+    busy.add("addflow");
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    render();
+    try {
+      if (f.room === "+") f.room = (await api("POST", "api/rooms", { name: room })).id;   // once, also if the next step fails
+      if (f.room) body.room = f.room;
+      if (Object.keys(body).length) await api("PATCH", `api/cameras/${encodeURIComponent(w.id)}`, body);
+    } catch (e) {
+      toast(e.message, true);
+      busy.delete("addflow");
+      invalidate();
+      return refresh();
+    }
+    deviceTab = "cameras";
   } else if (w.type === "climate") {   // a Zigbee room sensor: its name (if one was typed) and its room
     const body = {};
     if (String(f.name || "").trim()) body.name = String(f.name).trim();
@@ -6010,7 +6370,8 @@ let zigbee = null;          // what api/zigbee answered: programs (versions, Mos
 let zigbeeError = null;     // api/zigbee could not be loaded
 let zigbeePending = null;   // a button pressed here whose answer is still out: "refresh" | "install" | "remove" | "setup" |
                             // "start" | "stop" | "firmware" | "thread" | "router" | "router-start" | "router-stop" |
-                            // "router-remove" | "matter" | "matter-start" | "matter-stop" | "matter-remove"
+                            // "router-remove" | "matter" | "matter-start" | "matter-stop" | "matter-remove" | "camera" |
+                            // "camera-start" | "camera-stop" | "camera-remove"
 let matterPending = null;   // the Matter device being removed (its number)
 let zigbeeNetPending = null;   // the same for the network: "search" | "unsearch" | the IEEE address of a device being removed
 let zigbeeSeen = null;      // id of the job whose failure was closed with "OK"
@@ -6026,17 +6387,19 @@ const ZIGBEE_PHASES = { check: "Prüfe den Pi", mosquitto: "Richte Mosquitto ein
   "router-check": "Prüfe den Pi", "router-program": "Lege das Programm bereit", "router-start": "Starte den Thread-Router",
   "router-channel": "Suche einen ruhigen Funkkanal", "router-network": "Lege das Funknetz an",
   "router-wait": "Warte auf das Funknetz", "matter-check": "Prüfe den Pi", "matter-bluetooth": "Bereite Bluetooth vor",
-  "matter-node": "Lade Node.js", "matter-program": "Lade das Matter-Programm", "matter-start": "Starte das Matter-Programm" };
+  "matter-node": "Lade Node.js", "matter-program": "Lade das Matter-Programm", "matter-start": "Starte das Matter-Programm",
+  "camera-check": "Prüfe den Pi", "camera-program": "Lade das Kamera-Programm", "camera-start": "Starte das Kamera-Programm" };
 const ZIGBEE_DOING = { setup: "richte ein …", start: "starte …", stop: "halte an …", firmware: "beginne …",
   thread: "beginne …", router: "beginne …", "router-start": "starte …", "router-stop": "halte an …",
   "router-remove": "entferne …", matter: "beginne …", "matter-start": "starte …", "matter-stop": "halte an …",
-  "matter-remove": "entferne …" };
+  "matter-remove": "entferne …", camera: "beginne …", "camera-start": "starte …", "camera-stop": "halte an …",
+  "camera-remove": "entferne …" };
 const ROUTER_OUT = { network: "Funknetz weg", silent: "keine Antwort", restart: "Programm neu gestartet" };
 
 function zigbeeRunning() { return !!(zigbee && zigbee.job && ["waiting", "running"].includes(zigbee.job.state)); }
-// a job for a stick's firmware – the Zigbee stick's or the Thread stick's –, for the Thread router or the Matter program:
-// shown in its own card, not as an installation of the Zigbee programs
-function ownCard(j) { return !!(j && ["firmware", "thread", "router", "matter"].includes(j.action)); }
+// a job for a stick's firmware – the Zigbee stick's or the Thread stick's –, for the Thread router, the Matter or the camera
+// program: shown in its own card, not as an installation of the Zigbee programs
+function ownCard(j) { return !!(j && ["firmware", "thread", "router", "matter", "camera"].includes(j.action)); }
 function zigbeeBusy() {     // a quick look at the Pi ("status") does not count: the server waits for it
   return !!zigbeePending || !!(zigbee && zigbee.busy && zigbee.busy !== "status") || zigbeeRunning();
 }
@@ -6053,9 +6416,13 @@ function matterStarting() { // the Matter program should run, but the app has no
   const m = zigbee && zigbee.programs && zigbee.programs.matter;
   return !!(m && m.present && m.enabled && !m.failed && zigbee.matter && zigbee.matter.state !== "connected");
 }
+function cameraStarting() { // … and the camera program, but it does not answer (yet)
+  const c = zigbee && zigbee.programs && zigbee.programs.camera;
+  return !!(c && c.present && c.enabled && !c.failed && !cameraReady());
+}
 function matterPairing() { return (zigbee && zigbee.matter && zigbee.matter.pairing) || null; }
 function zigbeeLive() {
-  if (zigbeeRunning() || zigbeeStarting() || routerStarting() || matterStarting()) return true;
+  if (zigbeeRunning() || zigbeeStarting() || routerStarting() || matterStarting() || cameraStarting()) return true;
   if (matterPending != null || (matterPairing() && matterPairing().state === "running")) return true;
   const net = zigbee && zigbee.net;
   return !!(net && ((net.search && net.search.active) || (net.check && net.check.running) ||
@@ -6066,8 +6433,8 @@ async function loadZigbee() {
   try { zigbee = await api("GET", "api/zigbee"); zigbeeError = null; }
   catch (e) { zigbeeError = e.message; }
   // still not running after half a minute: ask the Pi – if it fails, systemd knows and the page shows its messages
-  if ((zigbeeStarting() || routerStarting() || matterStarting()) && !zigbeeBusy() && Date.now() - zigbeeAsked > 30000)
-    zigbeeDo("refresh", { quiet: true });
+  if ((zigbeeStarting() || routerStarting() || matterStarting() || cameraStarting()) && !zigbeeBusy()
+      && Date.now() - zigbeeAsked > 30000) zigbeeDo("refresh", { quiet: true });
   followZigbee();
   render();
   matterPaired();
@@ -6080,10 +6447,10 @@ function followZigbee() {
   zigbeeEvery = every;
 }
 
-function zigbeeInView() {   // „Verbindungen“ › „Zigbee-Funk“ and „Matter“ – and „Geräte“ and a room, which show the Zigbee
-                            // and Matter devices and add new ones
+function zigbeeInView() {   // „Verbindungen“ › „Zigbee-Funk“, „Matter“ and „Kameras“ – and „Geräte“ and a room, which show
+                            // the devices and add new ones
   return view === "setup" && (tab === "devices" || (tab === "rooms" && roomView != null)
-    || (tab === "connections" && (connTab === "zigbee" || connTab === "matter")));
+    || (tab === "connections" && ["zigbee", "matter", "camera"].includes(connTab)));
 }
 
 async function openZigbeeTab() {  // fresh state from the Pi: the stick may have been plugged in since
@@ -6289,6 +6656,7 @@ function zigbeeProgressHTML(j) {
     <p class="muted">${j.step && j.steps ? `Schritt ${j.step} von ${j.steps}` : "Der Pi beginnt gleich"}${j.started ? ` · gestartet ${esc(fmtTime(j.started))}` : ""}.
       ${j.action === "router" ? "Das dauert etwa eine halbe Minute. Zigbee und die Heizungen laufen dabei weiter."
         : j.action === "matter" ? "Das dauert ein paar Minuten. Alles andere läuft dabei weiter, und du kannst diese Seite verlassen."
+        : j.action === "camera" ? "Das dauert meist unter einer Minute. Alles andere läuft dabei weiter."
         : firmware ? "Das dauert etwa zwei bis drei Minuten. Bitte den Stick so lange nicht abziehen und den Pi nicht ausschalten."
         : "Das dauert etwa 10 bis 20 Minuten. Die Heizungen heizen dabei ganz normal weiter."}</p>`;
 }
@@ -6597,55 +6965,66 @@ function matterHTML() {
   return matterProgramHTML(z) + matterDevicesHTML() + threadHTML(z) + threadRouterHTML(z) + matterAboutHTML(z);
 }
 
-function matterProgramHTML(z) {   // the program: set up, start, stop, renew, remove
-  const p = z.programs && z.programs.matter, j = z.job, busy = zigbeeBusy(), mine = j && j.action === "matter";
+function matterProgramHTML(z) {
+  const m = z.matter || {}, up = m.state === "connected", count = matterNodes().length;
+  return programHTML(z, "matter", "Matter-Programm", up,
+    "Das Matter-Programm lernt Matter-Geräte an und schaltet sie – direkt im Heimnetz, ohne Cloud.",
+    p => `${up ? `<dt>Angelernt</dt><dd>${count === 1 ? "1 Gerät" : `${count} Geräte`}</dd>` : ""}
+        <dt>Bluetooth</dt><dd>${(up ? m.bluetooth : p.bluetooth) ? 'da <span class="muted">– damit findet der Pi neue Geräte, die noch in keinem Netz sind</span>'
+          : 'nicht da <span class="muted">– anlernen lassen sich nur Geräte, die schon im Heimnetz sind</span>'}</dd>`,
+    "Ein neues Gerät lernst du unter „Geräte“ mit „+ Gerät hinzufügen“ › „Matter-Gerät“ an.");
+}
+
+// The card of a program the Pi sets up on its own (Matter, cameras): set up, start, stop, renew, remove. up: it answers the app;
+// what: what it is for, while it is not there; facts: more <dt>/<dd> beside its version; hint: how to go on once it runs
+function programHTML(z, name, title, up, what, facts, hint) {
+  const p = z.programs && z.programs[name], j = z.job, busy = zigbeeBusy();
   const b = (action, label, cls = "") => `<button class="${cls}" data-action="${action}" ${busy ? "disabled" : ""}>${
     zigbeePending === action ? ZIGBEE_DOING[action] : label}</button>`;
   let body;
-  if (zigbeeRunning() && mine) {
+  if (zigbeeRunning() && j.action === name) {
     body = zigbeeProgressHTML(j);
   } else if (!p) {
     body = `<p class="${z.error ? "error-text" : "searching"}">${esc(z.error || (z.programs ? "Der Pi antwortet noch mit der Version von vor dem Update – bitte „Neu prüfen“."
       : "Frage den Pi …"))}</p>`;
   } else if (!p.present) {
-    body = `<p>Das Matter-Programm lernt Matter-Geräte an und schaltet sie – direkt im Heimnetz, ohne Cloud.</p>
-      ${p.arch_ok ? `<div class="row">${b("matter", "Matter-Programm einrichten …", "primary")}</div>`
-        : '<p class="error-text">Das Matter-Programm gibt es nur für den Raspberry Pi mit 64-Bit-System.</p>'}`;
+    body = `<p>${what}</p>
+      ${p.arch_ok ? `<div class="row">${b(name, `${title} einrichten …`, "primary")}</div>`
+        : `<p class="error-text">Das ${title} gibt es nur für den Raspberry Pi mit 64-Bit-System.</p>`}`;
   } else {
-    const [dot, words] = matterState(p, z.matter), running = p.enabled || p.active, m = z.matter || {};
-    const count = matterNodes().length, bluetooth = m.state === "connected" ? m.bluetooth : p.bluetooth;
+    const [dot, words] = programState(p, up), running = p.enabled || p.active;
     body = `<ul class="net-list"><li><span class="dot ${dot}"></span><span class="hname"><b>${esc(words)}</b></span></li></ul>
       <dl class="about-facts">
         <dt>Version</dt><dd>${esc(p.version || "–")}${p.outdated && p.wanted ? ` <span class="tag">neu: ${esc(p.wanted)}</span>` : ""}</dd>
-        ${m.state === "connected" ? `<dt>Angelernt</dt><dd>${count === 1 ? "1 Gerät" : `${count} Geräte`}</dd>` : ""}
-        <dt>Bluetooth</dt><dd>${bluetooth ? 'da <span class="muted">– damit findet der Pi neue Geräte, die noch in keinem Netz sind</span>'
-          : 'nicht da <span class="muted">– anlernen lassen sich nur Geräte, die schon im Heimnetz sind</span>'}</dd>
+        ${facts(p)}
       </dl>
-      ${m.state === "connected" ? `<p class="hint">Ein neues Gerät lernst du unter „Geräte“ mit „+ Gerät hinzufügen“ › „Matter-Gerät“
-        an.</p>` : running && !p.failed ? '<p class="hint">Der Start dauert bis zu einer Minute.</p>' : ""}
-      ${p.failed ? '<p class="error-text">Das Matter-Programm startet nicht.</p>' : ""}
-      ${running && m.state !== "connected" && p.log ? `<details data-keep="matter-log"><summary>Meldungen des Matter-Programms</summary>
+      ${up ? `<p class="hint">${hint}</p>` : running && !p.failed ? '<p class="hint">Der Start dauert bis zu einer Minute.</p>' : ""}
+      ${p.failed ? `<p class="error-text">Das ${title} startet nicht.</p>` : ""}
+      ${running && !up && p.log ? `<details data-keep="${name}-log"><summary>Meldungen des ${title}s</summary>
         <pre class="zigbee-log">${esc(p.log)}</pre></details>` : ""}
-      <div class="row">${p.outdated ? b("matter", "Neue Version einrichten …", "primary") : ""}${!running || p.failed
-        ? b("matter-start", p.failed ? "Neu starten" : "Starten", p.outdated ? "" : "primary") : ""}${running
-        ? b("matter-stop", "Anhalten …") : ""}${b("matter-remove", "Entfernen …")}</div>`;
+      <div class="row">${p.outdated ? b(name, "Neue Version einrichten …", "primary") : ""}${!running || p.failed
+        ? b(`${name}-start`, p.failed ? "Neu starten" : "Starten", p.outdated ? "" : "primary") : ""}${running
+        ? b(`${name}-stop`, "Anhalten …") : ""}${b(`${name}-remove`, "Entfernen …")}</div>`;
   }
-  const done = mine && !zigbeeRunning() && p && (j.state === "failed" || (j.state === "done" && p.enabled)) &&   // not once it is held
-    j.id !== zigbeeSeen && j.finished && Date.now() - Date.parse(j.finished) < 60 * 60 * 1000;
-  const note = done ? `<div class="wifi-note ${j.state === "done" ? "ok" : "bad"}"><p><b>${j.state === "done"
-      ? "Matter-Programm eingerichtet." : "Das Einrichten des Matter-Programms hat nicht geklappt."}</b></p>
-      <p>${esc(j.message || "")}</p>
-      ${j.details ? `<details><summary>Meldungen des Pi</summary><pre class="zigbee-log">${esc(j.details)}</pre></details>` : ""}
-      <button class="small" data-action="zigbee-ok">OK</button></div>` : "";
-  return `<div class="card matter-program"><div class="card-head"><h2>Matter-Programm</h2>
+  return `<div class="card ${name}-program"><div class="card-head"><h2>${title}</h2>
       <button class="small" data-action="zigbee-refresh" ${busy ? "disabled" : ""}>${zigbeePending === "refresh" ? "frage …" : "Neu prüfen"}</button></div>
-    ${body}${note}</div>`;
+    ${body}${p ? jobNoteHTML(j, name, title, p) : ""}</div>`;
 }
 
-function matterState(p, m) {   // [dot, words]
+function jobNoteHTML(j, name, title, p) {   // how setting up such a program went – for an hour, until „OK“ or „Anhalten“
+  const done = j && j.action === name && !zigbeeRunning() && (j.state === "failed" || (j.state === "done" && p.enabled)) &&
+    j.id !== zigbeeSeen && j.finished && Date.now() - Date.parse(j.finished) < 60 * 60 * 1000;
+  return !done ? "" : `<div class="wifi-note ${j.state === "done" ? "ok" : "bad"}"><p><b>${j.state === "done"
+      ? `${title} eingerichtet.` : `Das Einrichten des ${title}s hat nicht geklappt.`}</b></p>
+      <p>${esc(j.message || "")}</p>
+      ${j.details ? `<details><summary>Meldungen des Pi</summary><pre class="zigbee-log">${esc(j.details)}</pre></details>` : ""}
+      <button class="small" data-action="zigbee-ok">OK</button></div>`;
+}
+
+function programState(p, up) {   // [dot, words]
   if (p.failed) return ["offline", "Startet nicht"];
   if (!p.enabled && !p.active) return ["", "Angehalten"];
-  if (m && m.state === "connected") return ["ok", "Läuft"];
+  if (up) return ["ok", "Läuft"];
   return p.restarts ? ["offline", "Antwortet nicht – der Pi startet es immer wieder neu"] : ["on", "Startet …"];
 }
 
@@ -6877,6 +7256,75 @@ function outageText(s) {   // how long a drop-out took: "18 Sekunden", "4 Min.",
   return s < 90 ? (s === 1 ? "1 Sekunde" : `${s} Sekunden`) : durText(s);
 }
 
+// ------------------------------------------------------------------ cameras („Verbindungen“ › „Kameras“, from 0.5.25)
+// zigbee.programs.camera: what the root service found of the camera program (service, version), zigbee.camera: does it answer
+// the app
+const CAMERA_WHAT = "Das Kamera-Programm holt das Livebild einer Kamera und reicht es an HoLiTherm weiter – direkt im Heimnetz, ohne Cloud.";
+
+function cameraReady() { return !!(zigbee && zigbee.camera && zigbee.camera.answers); }
+
+function cameraHTML() {
+  const z = zigbee;
+  if (!z) return `<div class="card"><p class="${zigbeeError ? "error-text" : "searching"}">${esc(zigbeeError || "Frage den Pi …")}</p></div>`;
+  if (!z.supported) return `<div class="card"><p>Kameras gibt es nur, wenn HoLiTherm mit dem
+    Installationsbefehl auf dem Raspberry Pi läuft.</p></div>`;
+  const count = (state.cameras || []).length;
+  return programHTML(z, "camera", "Kamera-Programm", cameraReady(), CAMERA_WHAT,
+    () => `<dt>In der App</dt><dd>${count === 1 ? "1 Kamera" : count ? `${count} Kameras` : "noch keine Kamera"}</dd>`,
+    "Eine neue Kamera kommt unter „Geräte“ mit „+ Gerät hinzufügen“ › „Kamera“ dazu.") + cameraAboutHTML();
+}
+
+function cameraAboutHTML() {
+  return `<div class="card">
+    <h2>Wofür ist das?</h2>
+    <p>HoLiTherm zeigt das <b>Livebild</b> von Kameras, die es im Heimnetz als <b>RTSP</b> in H.264 herausgeben – zum Beispiel der
+      Aqara G100. In ihrer eigenen App und in Apple Home bleibt die Kamera dabei, wie sie ist.</p>
+    <ul class="zigbee-parts">
+      <li>Das Bild kommt <b>erst beim Antippen</b> und geht nach ${CAM_MINUTES} Minuten von selbst aus. Sonst ist HoLiTherm nicht mit
+        der Kamera verbunden.</li>
+      <li>Sehen kann es <b>jeder, der HoLiTherm zu Hause öffnet</b>, auch ohne PIN. Über die Fernhilfe gibt es kein Bild.</li>
+      <li><b>Gespeichert wird nichts</b>, und Ton gibt es nicht.</li>
+      <li>Zwischen Kamera und Pi ist das Bild bei RTSP nicht verschlüsselt. Geschützt ist es durch das WLAN-Passwort und die Anmeldung
+        an der Kamera.</li>
+    </ul>
+    <p class="hint">Das Kamera-Programm ist frei (go2rtc). Der Pi lädt genau die Version, die HoLiTherm festlegt, und prüft sie.</p>
+  </div>`;
+}
+
+async function cameraSetup() {
+  const p = zigbee && zigbee.programs && zigbee.programs.camera;
+  if (!p) return;
+  const yes = await ask({ title: p.present ? "Neue Version einrichten?" : "Kamera-Programm einrichten?",
+    text: `Der Pi lädt das freie Kamera-Programm go2rtc (etwa ${p.load_mb || 5} MB, von GitHub) und prüft die Datei. ` +
+      (p.present ? "Deine Kameras bleiben in der App. " : "Es erreicht nur Geräte im Heimnetz und ist selbst nur für diese App da. ") +
+      "Das dauert meist unter einer Minute. Alles andere läuft dabei weiter.",
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Einrichten", value: "yes", cls: "primary" }] });
+  if (!yes) return;
+  zigbeeSeen = null;
+  cameraDo("camera", "setup", null, true);
+}
+
+function cameraDo(action, path, body = null, quiet = false) {   // a button of the program's card
+  return zigbeeDo(action, { base: "api/camera/", path, body: body || undefined, quiet });
+}
+
+async function cameraStop() {
+  const yes = await ask({ title: "Kamera-Programm anhalten?",
+    text: "Solange es angehalten ist, zeigt HoLiTherm kein Kamerabild. Es bleibt auch nach einem Neustart des Pi aus, bis du hier " +
+      "„Starten“ drückst.",
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Anhalten", value: "yes", cls: "danger-solid" }] });
+  if (yes) cameraDo("camera-stop", "service", { on: false });
+}
+
+async function cameraRemove() {
+  const yes = await ask({ title: "Kamera-Programm entfernen?",
+    text: "Das Programm wird vom Pi gelöscht. " + ((state.cameras || []).length ? "Deine Kameras bleiben gespeichert: Richtest du es " +
+      "wieder ein, zeigen sie wieder ihr Bild. Willst du eine nicht mehr nutzen, entferne sie unter „Geräte“ › „Kameras“."
+      : "Du kannst es jederzeit wieder einrichten."),
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Entfernen", value: "yes", cls: "danger-solid" }] });
+  if (yes) cameraDo("camera-remove", "remove");
+}
+
 async function threadRouterSetup() {
   const yes = await ask({ title: "Thread-Router einrichten?",
     text: "HoLiTherm bringt das Programm mit, geladen wird nichts. Der Router bekommt ein eigenes Funknetz auf einem Funkkanal, " +
@@ -6935,6 +7383,7 @@ document.addEventListener("click", e => {
   if (e.target.id === "dialog") return closeDialog(null);   // tap next to the dialog = cancel
   if (e.target.id === "history") return closeHistory();     // tap next to the Verlauf = close
   if (e.target.id === "lightsheet") return closeLightSheet();   // … next to „Einstellen“ too
+  if (e.target.id === "camsheet") return closeCamera();         // … and next to a camera's picture
   if (!e.target.closest("button, a, select, input, label, summary")) {   // a tap on a room's name, or anywhere on a closed
     const at = e.target.closest("article.tile .tile-head, article.tile.collapsed");   // tile: it opens or closes
     if (at) return toggleTile(at.closest("article.tile"));
@@ -6961,6 +7410,9 @@ document.addEventListener("click", e => {
     case "lamp-step": return lampSet(t.closest("[data-light]").dataset.light, { step: Number(t.dataset.step) });
     case "lamp-white": return lampSet(t.closest("[data-light]").dataset.light, { white: t.dataset.white });
     case "lamp-hue": return lampSet(t.closest("[data-light]").dataset.light, { hue: t.dataset.hue });
+    case "cam-open": return openCamera(t.dataset.camera);
+    case "cam-close": return closeCamera();
+    case "cam-again": return playCamera();
     case "notice-ok": return noticeOk(t.dataset.notice);
     case "tile-toggle": return toggleTile(tile);
     case "tiles-all": return setTilesOpen(homeGroups().map(keyOf), t.dataset.open === "1");
@@ -7050,6 +7502,13 @@ document.addEventListener("click", e => {
     case "add-next": return addWhere(t.dataset.type, t.closest("[data-ieee]").dataset.ieee);
     case "add-finish": return addFinish();
     case "add-blink": return addBlink();
+    case "cam-add": return addCamera();
+    case "cam-rename": return renameCamera(t.closest("[data-camera]").dataset.camera);
+    case "cam-move": camForm = { id: t.closest("[data-camera]").dataset.camera }; return render();
+    case "cam-move-save": return moveCamera();
+    case "cam-move-cancel": camForm = null; return render();
+    case "cam-remove": return removeCamera(t.closest("[data-camera]").dataset.camera);
+    case "add-to-camera": return addToConnections("camera");
     case "add-to-zigbee": return addToConnections("zigbee");
     case "add-zigbee-again": return addZigbeeSearch();
     case "add-again": return openAgain(t.closest(".device").dataset.heater);
@@ -7138,6 +7597,10 @@ document.addEventListener("click", e => {
     case "matter-start": return matterDo("matter-start", "service", { on: true });
     case "matter-stop": return matterStop();
     case "matter-remove": return matterRemove();
+    case "camera": return cameraSetup();
+    case "camera-start": return cameraDo("camera-start", "service", { on: true });
+    case "camera-stop": return cameraStop();
+    case "camera-remove": return cameraRemove();
     case "matter-forget": return matterForget(Number(t.closest("[data-node]").dataset.node));
     case "matter-pair": return matterPair();
     case "add-to-matter": return addToConnections("matter");
@@ -7168,9 +7631,11 @@ document.addEventListener("change", e => {
   if (t.dataset.cfield === "show" || t.dataset.cfield === "show_power") { editCosts()[t.dataset.cfield] = t.checked; return; }
   if (addFlow && t.dataset.afield) {   // what hangs on a plug, its heater: the heater is asked for only at „Heizung“,
     addFlow[t.dataset.afield] = t.type === "checkbox" ? t.checked : t.value;   // the room only without one
-    if (t.dataset.afield === "heater" || t.dataset.afield === "appliance") { t.blur(); render(); }
+    if (t.dataset.afield === "heater" || t.dataset.afield === "appliance"
+        || (t.dataset.afield === "room" && addFlow.where && addFlow.where.type === "camera")) { t.blur(); render(); }   // a new room
     return;
   }
+  if (camForm && t.dataset.camfield) { camForm[t.dataset.camfield] = t.value; return; }
   if (deviceForm && t.closest(".device-form")) return updateDeviceForm(t);
   if (roomForm && t.dataset.field === "color" && t.closest(".room-form")) {   // „Eigene Farbe …“ chosen
     roomForm.color = t.value.toLowerCase();
@@ -7192,6 +7657,10 @@ document.addEventListener("change", e => {
     case "plug-heater": return setPlugHeater(t.closest("[data-plug]").dataset.plug, t.value);
     case "plug-room": return setPlugRoom(t.closest("[data-plug]").dataset.plug, t.value);
     case "plug-appliance": return setPlugAppliance(t.closest("[data-plug]").dataset.plug, t.value);
+    case "camera-room": {
+      const id = t.closest("[data-camera]").dataset.camera, c = (state.cameras || []).find(x => x.id === id);
+      return patch(`api/cameras/${encodeURIComponent(id)}`, { room: t.value || null }, movedText(c ? c.name : "", t.value));
+    }
     case "light-room-set": return setLightRoom(t.closest("[data-light]").dataset.light, t.value);
     case "button-room-set": return setButtonRoom(t.closest("[data-button]").dataset.button, t.value);
     case "detector-room-set": return setDetectorRoom(t.closest("[data-detector]").dataset.detector, t.value);
@@ -7246,6 +7715,7 @@ document.addEventListener("input", e => {
   if (e.target.dataset.cpower) { editCosts().powers[e.target.dataset.cpower] = e.target.value; return; }
   if (wifiForm && ["ssid", "password"].includes(e.target.dataset.wfield)) { wifiForm[e.target.dataset.wfield] = e.target.value; return; }
   if (addFlow && e.target.dataset.afield) { addFlow[e.target.dataset.afield] = e.target.value; return; }
+  if (camForm && e.target.dataset.camfield) { camForm[e.target.dataset.camfield] = e.target.value; return; }
   if (sensorForm && e.target.dataset.sfield) { sensorForm[e.target.dataset.sfield] = e.target.value; return; }
   if (deviceForm && e.target.closest(".device-form")) updateDeviceForm(e.target);
   if (roomForm && e.target.closest(".room-form")) updateRoomForm(e.target);
@@ -7262,20 +7732,28 @@ document.addEventListener("keydown", e => {
   }
   if (hist && e.key === "Escape") return closeHistory();
   if (lightSheet && e.key === "Escape") return closeLightSheet();
+  if (camSheet && e.key === "Escape") return closeCamera();
   if (e.key === "Enter" && (e.target.dataset.cfield === "price" || e.target.dataset.cpower)) { e.target.blur(); return saveCosts(); }
   if (e.key === "Enter" && calibForm && e.target.closest(".calib-form")) return saveCalib(null);
   if (e.key === "Enter" && wifiForm && e.target.closest(".wifi-form")) return connectWifi();
   if (e.key === "Enter" && addFlow && e.target.dataset.afield === "code") return matterPair();
+  if (e.key === "Enter" && addFlow && ["address", "user", "password"].includes(e.target.dataset.afield)) return addCamera();
+  if (e.key === "Enter" && camForm && e.target.dataset.camfield) return moveCamera();
   if (e.key === "Enter" && e.target.dataset.field === "scan-network") { e.target.blur(); return runScan(scanNet.trim() || null); }
   if (e.key === "Enter" && e.target.dataset.lfield === "email") { e.target.blur(); return logsEmailSave(); }
-  if (e.key === "Enter" && addFlow && e.target.dataset.afield === "name") { e.target.blur(); return addFinish(); }
+  if (e.key === "Enter" && addFlow && ["name", "newroom"].includes(e.target.dataset.afield)) { e.target.blur(); return addFinish(); }
   if (e.key === "Enter" && deviceForm && e.target.closest(".device-form")) saveDevice();
   if (e.key === "Enter" && roomForm && e.target.closest(".room-form") && e.target.dataset.field === "name") saveRoom();
 });
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { searchAgain(true); refresh(); } });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return stopCamera("Das Bild ist angehalten, weil die Seite im Hintergrund war.", "Weiter ansehen");
+  searchAgain(true);
+  refresh();
+});
 if (night.addEventListener)   // the device turns dark or light by itself – Safari before 14 follows at the next visit
   night.addEventListener("change", () => { if (useLook(document.documentElement.dataset.look)) recolour(); });
 window.addEventListener("popstate", () => {   // the phone's back button: from a room back to the list – and forward again
+  closeCamera();
   const id = roomFromHash();
   if (id === roomView) return;
   leaveRoomState();

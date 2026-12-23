@@ -23,6 +23,7 @@ BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
 
 from heizapp import APP_NAME, __version__, logs  # noqa: E402
+from heizapp.kamera import LOGINS, Cameras, Program  # noqa: E402
 from heizapp.matter_net import MatterNet  # noqa: E402
 from heizapp.remote import Remote  # noqa: E402
 from heizapp.server import make_server  # noqa: E402
@@ -57,6 +58,8 @@ def main() -> int:
                         help=argparse.SUPPRESS)  # set by install.py: the Thread router's sockets, once it is set up
     parser.add_argument("--matter-dir", default=os.environ.get("HEIZAPP_MATTER_DIR") or None,
                         help=argparse.SUPPRESS)  # set by install.py: the Matter program's socket, once it is set up
+    parser.add_argument("--camera-dir", default=os.environ.get("HEIZAPP_CAMERA_DIR") or None,
+                        help=argparse.SUPPRESS)  # set by install.py: the camera program's socket, once it is set up
     parser.add_argument("--syslog-dir", default=os.environ.get("HEIZAPP_SYSLOG_DIR") or None,
                         help=argparse.SUPPRESS)  # set by install.py: „Protokoll speichern“ adds the Pi's system logs
     parser.add_argument("--reset-pin", action="store_true",
@@ -93,10 +96,11 @@ def main() -> int:
 
     updater, wifi = Updater(args.update_dir), Wifi(args.wifi_dir)
     router = ThreadRouter(args.thread_dir, Path(args.data).resolve().with_name("thread-router.json"))
-    remote = Remote(args.remote_dir)
-    zigbee = Zigbee(args.zigbee_dir, router=router, matter=MatterNet(args.matter_dir, router))
+    remote, camera = Remote(args.remote_dir), Program(args.camera_dir)
+    zigbee = Zigbee(args.zigbee_dir, router=router, matter=MatterNet(args.matter_dir, router), camera=camera)
     service.attach_zigbee(zigbee.net)   # the thermostats paired in Zigbee2MQTT are heaters too
     service.attach_matter(zigbee.matter)   # and the plugs and lamps paired in the Matter program are the app's
+    service.attach_cameras(Cameras(service.store, camera, remote, Path(args.data).resolve().with_name(LOGINS)))
     support = Support(service, updater, wifi, remote, zigbee, args.syslog_dir, password=bool(password))
     describe(service, updater, wifi, remote, zigbee, support, password)
     service.start()
@@ -131,10 +135,11 @@ def describe(service: Service, updater: Updater, wifi: Wifi, remote: Remote, zig
     data, entries = service.store.data, service.entries
     aeroflows = [e for e in entries if not e.zigbee]
     log.info("Eingerichtet: %d Heizung(en), davon %d mit Token · %d Thermostat(e) · %d Raum/Räume · %d Heizplan/-pläne · "
-             "%d Fühler · PIN %s · Passwort für die App %s · Zeitzone %s",
+             "%d Fühler · %d Kamera(s) · PIN %s · Passwort für die App %s · Zeitzone %s",
              len(aeroflows), sum(1 for e in aeroflows if e.device.writable), len(entries) - len(aeroflows),
              len(data["rooms"]), len(data["plans"]),
-             len(data["sensors"]), "gesetzt" if (data.get("settings") or {}).get("pin") else "keine",
+             len(data["sensors"]), len(data.get("cameras") or {}),
+             "gesetzt" if (data.get("settings") or {}).get("pin") else "keine",
              "gesetzt" if password else "keins", getattr(service.tz, "key", None) or "Systemzeit")
     for e in entries:
         meta = data["heaters"].get(e.id, {})

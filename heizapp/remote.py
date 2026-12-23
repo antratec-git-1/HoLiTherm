@@ -448,6 +448,11 @@ class Remote:
         """Tailscale is set up: signed in, on or off (call with the lock held)."""
         return bool(self._ts) and self._ts.get("state") in ("Running", "Stopped", "Starting")
 
+    def from_afar(self, address: str | None) -> bool:
+        """This address – a browser's, or the one of the Pi it talks to – belongs to Tailscale: the browser is not at home."""
+        with self._lock:
+            return self._from_afar(address)
+
     def _from_afar(self, local: str | None) -> bool:
         """The browser talks to the Pi through Tailscale (call with the lock held)."""
         if not local:

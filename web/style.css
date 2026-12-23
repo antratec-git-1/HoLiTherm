@@ -227,6 +227,9 @@ input[type="number"] { width: 72px; }
 .device-form label input { font-size: 15px; color: var(--text); }
 .device-form label.check { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 14px; }
 .device-form .row { margin-top: 0; }
+.cam-login summary { display: flex; align-items: center; min-height: 36px; color: var(--primary); font-size: 14px;
+                     cursor: pointer; }
+.cam-login label + label { margin-top: 10px; }
 .scan { margin-top: 12px; padding: 10px 12px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
 .scan-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .scan-head .muted { flex: 1; font-size: 13px; }
@@ -442,7 +445,13 @@ dd { margin: 0; word-break: break-word; }
 .tile-history { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 52px;
                 padding: 8px 14px; border: 0; border-radius: 14px; background: var(--inset); box-shadow: var(--inset-edge);
                 font-size: 17px; text-align: left; touch-action: manipulation; }
-.tile-history .go { color: var(--primary); font-weight: 600; white-space: nowrap; }
+.tile-history .go, .tile-camera .go { color: var(--primary); font-weight: 600; white-space: nowrap; }
+/* a camera of the room – a tap brings its picture, in a sheet that is as wide as the screen allows */
+.tile-camera { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: center; gap: 10px; width: 100%;
+               min-height: 60px; padding: 8px 14px; border: 1.5px solid var(--pill-line); border-radius: 14px;
+               background: var(--pill); font-size: 18px; text-align: left; touch-action: manipulation; }
+.tile-camera .dico svg { width: 24px; height: 24px; }
+.tile-camera .dname { overflow-wrap: anywhere; hyphens: auto; }
 /* „Strom“: one bar per device – one colour, the amount; the numbers stay in ink. The biggest first. */
 .power-nav { margin-bottom: 6px; }
 .day-label small { display: block; font-size: 14px; font-weight: 400; color: var(--muted); }
@@ -494,6 +503,26 @@ body.sheet-open { overflow: hidden; }
 .sheet-head h2 { flex: 1; font-size: 24px; font-weight: 500; line-height: 1.2; }
 .sheet-head .kicker { display: block; font-size: 15px; color: var(--muted); font-weight: 400; }
 .sheet-close { min-height: 48px; padding: 8px 16px; border-radius: 12px; font-size: 17px; }
+/* the live picture of a camera: as big as the screen allows – 200 px of its height are for what is around it */
+.cam-sheet { max-width: 1180px; grid-template-columns: minmax(0, 1fr); }
+.cam-view { position: relative; display: grid; justify-self: center; width: min(100%, calc((100vh - 200px) * 16 / 9));
+            width: min(100%, calc((100dvh - 200px) * 16 / 9)); border-radius: 14px; overflow: hidden;
+            background: var(--inset); box-shadow: var(--inset-edge); }
+.cam-view::before { content: ""; grid-area: 1 / 1; padding-top: 56.25%; }   /* 16:9 – higher only for a long message */
+.cam-view video { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: contain; }
+.cam-over { grid-area: 1 / 1; position: relative; display: grid; align-content: center; justify-items: center; gap: 16px;
+            padding: 16px; background: var(--inset); text-align: center; font-size: 19px; line-height: 1.4; }
+.cam-over[hidden] { display: none; }
+.cam-over p { margin: 0; max-width: 34em; }
+.cam-over .big-btn { flex: none; }
+.cam-note { margin: 0; font-size: 15px; }
+@media (max-height: 480px) and (orientation: landscape) {   /* a phone held sideways: all the room for the picture */
+  #camsheet { padding: 0; }
+  .cam-sheet { max-width: none; min-height: 100%; gap: 6px; padding: 6px 12px 8px; border-radius: 0; }
+  .cam-view { width: min(100%, calc((100vh - 68px) * 16 / 9)); width: min(100%, calc((100dvh - 68px) * 16 / 9)); }
+  .cam-sheet .sheet-head h2 { font-size: 18px; }
+  .cam-sheet .sheet-head .kicker, .cam-note { display: none; }
+}
 .hist-day { display: grid; grid-template-columns: 60px 1fr 60px; align-items: center; gap: 8px; }
 .day-step { min-height: 52px; font-size: 28px; line-height: 1; border-radius: 14px; touch-action: manipulation; }
 .day-label { text-align: center; font-size: 20px; font-weight: 500; }
