@@ -526,6 +526,7 @@ class Support:
             for c in state["cameras"]:
                 room, problem = rooms.get(c["room"] or "", {}).get("name"), c["problem"]
                 add(f"- {c['name']} · {c['host'] or '?'}" + (f" · Raum {room}" if room else " · ohne Raum")
+                    + (" · Vorschaubild an" if c["preview"] else "")
                     + (f" · zuletzt kein Bild ({_when(problem['at'])}): {problem['text']}" if problem else ""))
 
         add("")

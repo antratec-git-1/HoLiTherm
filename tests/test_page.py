@@ -120,13 +120,23 @@ class PageTest(unittest.TestCase):
         self.assertGreater(len(asked), 100)
         self.assertEqual(asked - done, set())
 
-    def test_no_picture_without_a_tap(self):
-        """„Video“ only draws cards: the picture of a camera is asked for in the sheet that a tap opens."""
+    def test_no_picture_without_a_tap_or_its_switch(self):
+        """„Video“ only draws cards: the picture of a camera is asked for in the sheet that a tap opens – or on its card, but
+        only with „Vorschaubild“ on, while the page is seen, and at most four at once."""
         cards = function("renderVideo")
         self.assertIn('data-action="cam-open"', cards)
-        for picture in ("<img", "<video", "/live", "api("):
+        self.assertIn('role="switch" data-action="cam-preview"', cards)
+        for picture in ("<img", "<video", "/live", "/preview", "api("):
             self.assertNotIn(picture, cards)
         self.assertIn("state.remote.afar", cards)   # … and from afar there is not even a card
+        self.assertEqual({f: function(f).count("feedCamera(") for f in ("feedCamera", "playCamera", "runCard")},
+                         {"feedCamera": 1, "playCamera": 1, "runCard": 1})   # a tap, or the card – there is no third way
+        self.assertEqual(SCRIPT.count("feedCamera("), 3)
+        self.assertEqual(SCRIPT.count("runCard(id)"), 2)   # itself, and where it is decided:
+        runs = function("followCards")
+        self.assertIn("document.hidden || far ? []", runs)
+        self.assertIn("cameras.filter(c => c.preview &&", runs)
+        self.assertIn(".slice(0, CAM_CARDS)", runs)
 
     def test_no_text_names_a_place_that_is_gone(self):
         gone = re.compile(r"Startseite|Heizungsansicht|einfachen? Ansicht|„Strom“ ›|Tab „Strom“|Einrichtung“ oben rechts|"

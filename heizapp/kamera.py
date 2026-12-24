@@ -9,6 +9,10 @@ erst, wenn jemand ihr Bild ansehen will, und reicht das Bild an den Browser weit
 gar nicht erst geholt; sieht niemand zu, ist auch niemand mit der Kamera verbunden. Nach fünf Minuten ist Schluss – wer
 weitersehen will, tippt noch einmal.
 
+Mit dem Schalter „Vorschaubild“ (ab 0.5.31, für jede Kamera einzeln, ab Werk aus) läuft das Livebild auch ohne Tipp, gleich
+auf der Karte der Kamera, auf jedem Gerät, das gerade „Video“ zeigt. Die Seite holt es dann immer wieder, auch von einer
+Kamera ohne Strom: Im Protokoll steht das höchstens einmal in der Stunde.
+
 Wer ein Bild sehen darf, entscheidet allein Cameras.refusal(): jeder, der HoLiTherm im Heimnetz öffnen kann – über die
 Fernhilfe niemand.
 
@@ -62,7 +66,10 @@ FIRST_PICTURE = 20.0         # seconds until the first picture has to be there: 
                              # comes only every few seconds
 SILENCE = 10.0               # seconds without any picture: the camera is gone
 LIVE_TIME = 5 * 60 + 15.0    # seconds a live picture lasts – the page ends it after five minutes
+PREVIEW_TIME = 60 * 60.0     # … and the one on a camera's card („Vorschaubild“) – after that the page gets a new one by itself
 MAX_VIEWERS = 6              # live pictures at the same time, all cameras together
+MAX_PREVIEWS = 12            # … and those on the cards: one per camera on every device that shows „Video“
+SAY_AGAIN = 60 * 60.0        # seconds until the log says again that a card gets no picture: the page tries that all the time
 LOGINS = "kameras.json"
 EXAMPLE = "192.168.178.50"
 ADDRESS = re.compile(r"(?:([^/]*)@)?([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)(?::(\d{1,5}))?(?:/(.*))?")
@@ -94,6 +101,7 @@ NO_PICTURE = ("Die Kamera antwortet, schickt aber kein Bild. Oft hilft es, sie k
               "Minute noch einmal zu versuchen.")
 NO_MORE = "Die Kamera schickt kein Bild mehr."
 NOT_RUNNING = "Das Kamera-Programm läuft gerade nicht."
+PREVIEW_OFF = "Das Vorschaubild dieser Kamera ist ausgeschaltet."
 
 
 @dataclass(frozen=True)
@@ -167,12 +175,15 @@ class _Link(http.client.HTTPConnection):
         self.sock.settimeout(self.timeout)
         self.sock.connect(self.path)
 
-    def cut(self) -> None:
-        """End it, also under a thread that waits for the next piece."""
+    def stop(self) -> None:
+        """Nothing comes any more, also for a thread that waits for the next piece: that one cuts it then."""
         try:
             self.raw.shutdown(socket.SHUT_RDWR)
         except (AttributeError, OSError):   # never connected, or gone already
             pass
+
+    def cut(self) -> None:
+        self.stop()
         self.close()
 
 
@@ -258,30 +269,35 @@ def reason(text: str) -> NoPicture:
 
 
 class Live:
-    """A live picture on its way to a browser, piece by piece – until close() (the viewer has left), the camera falls
-    silent or the time is over."""
+    """A live picture on its way to a browser, piece by piece – until close() (the viewer has left) or end() (another thread
+    wants it to stop), the camera falls silent or the time is over. preview: the one on the camera's card, without a tap."""
 
     def __init__(self, owner: Cameras, camera_id: str, link: _Link, answer: http.client.HTTPResponse, first: bytes,
-                 ctype: str):
+                 ctype: str, preview: bool = False):
         self._owner, self.camera_id, self._link, self._answer, self._first = owner, camera_id, link, answer, first
-        self._closed = False
+        self.preview, self._ended = preview, False
         self.ctype = ctype if CTYPE.fullmatch(ctype) else "video/mp4"   # the page needs the codec to play it
 
     def __iter__(self):
-        end = time.monotonic() + self._owner.live_time
+        end = time.monotonic() + (self._owner.preview_time if self.preview else self._owner.live_time)
         self._link.raw.settimeout(self._owner.silence)
         piece = self._first
-        while piece and time.monotonic() < end:
+        while piece and not self._ended and time.monotonic() < end:
             yield piece
             try:
                 piece = self._answer.read1(1 << 16)
             except (OSError, http.client.HTTPException):
                 piece = b""
-        if not piece and not self._closed:
+        if not piece and not self._ended:
             self._owner.note(self.camera_id, NO_MORE)
 
+    def end(self) -> None:
+        """For any thread. The one that sends the pieces on finds the end and closes."""
+        self._ended = True
+        self._link.stop()
+
     def close(self) -> None:
-        self._closed = True
+        self._ended = True
         self._link.cut()
         self._owner.left(self)
 
@@ -293,11 +309,13 @@ class Cameras:
                  logins: str | os.PathLike | None = None):
         self.store, self.program, self.remote = store, program or Program(), remote or Remote(None)
         self.logins = Path(logins) if logins else Path(store.path).resolve().with_name(LOGINS)
-        self.nets, self.first_picture, self.silence, self.live_time = HOME_NETS, FIRST_PICTURE, SILENCE, LIVE_TIME
+        self.nets, self.first_picture, self.silence = HOME_NETS, FIRST_PICTURE, SILENCE
+        self.live_time, self.preview_time = LIVE_TIME, PREVIEW_TIME
         self._lock = threading.Lock()              # guards the fields below
         self._where: dict[str, Address] = self._load()
         self._lives: set[Live] = set()             # the pictures being watched
         self._problems: dict[str, dict] = {}       # camera -> why its last picture did not come: {at, text}
+        self._said: dict[str, float] = {}          # camera -> when the log said that last (monotonic)
         for where in self._where.values():
             logs.keep_secret(where.password)
 
@@ -315,34 +333,70 @@ class Cameras:
 
     # ------------------------------------------------------------------ what the page shows
     def views(self, data: dict) -> list[dict]:
-        """The cameras, never their logins. problem: why the last picture did not come (None: it did)."""
+        """The cameras, never their logins. preview: „Vorschaubild“ is on. problem: why the last picture did not come (None:
+        it did)."""
         with self._lock:
             problems = {key: dict(value) for key, value in self._problems.items()}
         return [{"id": key, "name": meta["name"], "host": meta.get("host"),
-                 "room": meta.get("room") if meta.get("room") in data["rooms"] else None, "problem": problems.get(key)}
+                 "room": meta.get("room") if meta.get("room") in data["rooms"] else None,
+                 "preview": meta.get("preview") is True, "problem": problems.get(key)}
                 for key, meta in (data.get("cameras") or {}).items()]
 
-    def live(self, camera_id: str, *addresses: str | None) -> Live:
-        """The live picture, for the browser with these addresses (refusal)."""
+    def live(self, camera_id: str, *addresses: str | None, preview: bool = False) -> Live:
+        """The live picture, for the browser with these addresses (refusal). preview: for the camera's card, without a tap –
+        only while „Vorschaubild“ is on."""
         meta, refusal = self._meta(camera_id), self.refusal(*addresses)
         if refusal:
             raise ActionError(refusal, 403)
+        if preview and meta.get("preview") is not True:
+            raise ActionError(PREVIEW_OFF, 409)
         with self._lock:
-            where, viewers = self._where.get(camera_id), len(self._lives)
+            where, viewers = self._where.get(camera_id), sum(live.preview == preview for live in self._lives)
+            said = self._said.get(camera_id)
         if where is None:
             raise ActionError("Die Adresse dieser Kamera fehlt. Bitte unter Einrichtung › Geräte › Kameras neu eingeben.", 409)
-        if viewers >= MAX_VIEWERS:
+        if viewers >= (MAX_PREVIEWS if preview else MAX_VIEWERS):
             raise ActionError("Es sehen gerade schon viele Geräte ein Kamerabild an. Bitte gleich noch einmal.", 503)
+        known = preview and said is not None and time.monotonic() - said < SAY_AGAIN
+        level = logging.DEBUG if known else logging.WARNING
         try:
-            live = Live(self, camera_id, *self._open(camera_id, where))
-        except NoPicture as exc:
-            log.warning("Kamera %s: kein Bild – %s", meta["name"], exc)
+            live = Live(self, camera_id, *self._open(camera_id, where, level), preview)
+        except (NoPicture, ActionError) as exc:
+            log.log(level, "Kamera %s: kein Bild – %s", meta["name"], exc)
             self.note(camera_id, str(exc))
-            raise ActionError(str(exc), 502) from None
+            if not known:
+                with self._lock:
+                    self._said[camera_id] = time.monotonic()
+            raise ActionError(str(exc), exc.status if isinstance(exc, ActionError) else 502) from None
         with self._lock:
             self._problems.pop(camera_id, None)
             self._lives.add(live)
+        if preview and (self.store.copy("cameras", camera_id) or {}).get("preview") is not True:   # switched off meanwhile
+            live.close()
+            raise ActionError(PREVIEW_OFF, 409)
         return live
+
+    def switch_preview(self, camera_id: str, body: dict, *addresses: str | None) -> dict:
+        """„Vorschaubild“ on the camera's card, for all devices: anyone at home may, as anyone may see the picture. Off, it
+        ends everywhere at once."""
+        meta, refusal, on = self._meta(camera_id), self.refusal(*addresses), body.get("on")
+        if refusal:
+            raise ActionError(refusal, 403)
+        if not isinstance(on, bool):
+            raise ActionError("Ungültige Anfrage.")
+        with self.store.edit() as d:
+            d["cameras"][camera_id]["preview"] = on
+        if not on:
+            self._end(camera_id, previews=True)
+        log.info("Kamera %s: Vorschaubild %s", meta["name"], "an" if on else "aus")
+        return {"preview": on}
+
+    def _end(self, camera_id: str, previews: bool = False) -> None:
+        """Every picture of this camera that is being watched ends – previews: only those on the cards."""
+        with self._lock:
+            watched = [live for live in self._lives if live.camera_id == camera_id and (live.preview or not previews)]
+        for live in watched:
+            live.end()
 
     def left(self, live: Live) -> None:
         with self._lock:
@@ -408,15 +462,15 @@ class Cameras:
         self._keep(camera_id, None)
         with self._lock:
             self._problems.pop(camera_id, None)
-            watched = [live for live in self._lives if live.camera_id == camera_id]
-        for live in watched:
-            live.close()
+            self._said.pop(camera_id, None)
+        self._end(camera_id)
         self.program.forget(camera_id)
         log.info("Kamera %s aus der App entfernt", name)
         return {"message": "Die Kamera ist aus der App entfernt. In ihrer eigenen App bleibt sie, wie sie ist."}
 
     # ------------------------------------------------------------------ the picture
-    def _open(self, stream: str, where: Address) -> tuple[_Link, http.client.HTTPResponse, bytes, str]:
+    def _open(self, stream: str, where: Address,
+              level: int = logging.WARNING) -> tuple[_Link, http.client.HTTPResponse, bytes, str]:
         if not self.supported:
             raise ActionError("Kameras gibt es nur, wenn HoLiTherm mit dem Installationsbefehl auf dem Raspberry Pi "
                               "eingerichtet ist.", 409)
@@ -425,7 +479,7 @@ class Cameras:
             self.program.tell(stream, source)
             return self.program.open(stream, self.first_picture)
         except OSError as exc:
-            log.warning("Kamera-Programm: %s", exc)
+            log.log(level, "Kamera-Programm: %s", exc)
             raise ActionError(f"{NOT_RUNNING} Bitte unter Einrichtung › Verbindungen › Kameras nachsehen.", 503) from None
 
     def _search(self, places: list[Address]) -> Address:

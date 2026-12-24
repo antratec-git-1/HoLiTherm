@@ -109,9 +109,10 @@ Gedacht für Menschen, die einfach nur heizen möchten: eine große Kachel pro R
 
 ### Video
 
-Für jede [Kamera](#kameras) eine große Karte mit ihrem Namen und ihrem Raum, auch für eine ohne Raum. Erst ein Tipp
-darauf holt das Livebild, und beim Schließen geht es wieder aus. Ohne PIN – aber nur zu Hause, nie über die Fernhilfe.
-Bis 0.5.28 standen die Kameras unten auf den Kacheln der Räume.
+Für jede [Kamera](#kameras) eine Karte mit ihrem Namen und ihrem Raum, auch für eine ohne Raum. Ein Tipp darauf zeigt
+das Livebild groß, und beim Schließen geht es wieder aus. Ab 0.5.31 hat jede Karte den Schalter **Vorschaubild**: Ist er
+an, läuft das Livebild ohne Antippen gleich klein auf der Karte, solange *Video* offen ist. Ohne PIN – aber nur zu
+Hause, nie über die Fernhilfe. Bis 0.5.28 standen die Kameras unten auf den Kacheln der Räume.
 
 ### Verbrauch
 
@@ -1255,14 +1256,26 @@ ihrer eigenen App und in Apple Home bleibt die Kamera, wie sie ist.
 
 - **Nur ansehen:** Ton, Aufnahmen, Schwenken und Meldungen bei Bewegung gibt es nicht. HoLiTherm speichert kein Bild,
   auch kein einzelnes.
-- **Nur beim Antippen:** Das Livebild kommt erst, wenn jemand unter *Video* **Bild ansehen ›** antippt (oder in der
-  Einrichtung unter *Geräte › Kameras*). Es geht aus, wenn man es schließt oder die Seite verlässt, und spätestens nach
-  5 Minuten; **Weiter ansehen** holt es wieder. Sieht niemand zu, ist der Pi nicht mit der Kamera verbunden. Kam zuletzt
-  kein Bild, steht das auf der Karte der Kamera.
+- **Beim Antippen:** Von sich aus holt HoLiTherm kein Bild. Es kommt erst, wenn jemand unter *Video* **Bild ansehen ›**
+  antippt (oder in der Einrichtung unter *Geräte › Kameras*). Es geht aus, wenn man es schließt oder die Seite verlässt,
+  und spätestens nach 5 Minuten; **Weiter ansehen** holt es wieder. Sieht niemand zu, ist der Pi nicht mit der Kamera
+  verbunden. Kam zuletzt kein Bild, steht das auf der Karte der Kamera.
+- **Vorschaubild** (ab 0.5.31): Mit diesem Schalter auf der Karte läuft das Livebild dort ohne Antippen, klein und ohne
+  die Grenze von 5 Minuten; ein Tipp darauf macht dasselbe Bild groß. Anfangs ist er aus. Er gilt für alle Geräte im
+  Haus, und jeder zu Hause darf ihn umlegen, auch ohne PIN. Beim Ausschalten enden die kleinen Bilder überall sofort.
+  - Das kleine Bild läuft nur, solange *Video* offen und die Karte zu sehen ist – nicht in einem anderen Tab und nicht
+    bei gesperrtem Bildschirm. Einmal in der Stunde holt die Seite es neu, das dauert ein paar Sekunden.
+  - Auf einer Seite laufen bis zu vier Kameras zugleich; auf den anderen Karten steht „Zum Ansehen antippen“. Das steht
+    auch da, wenn ein Gerät Videos nicht von selbst abspielt, zum Beispiel ein iPhone im Stromsparmodus.
+  - Fällt die Kamera aus, steht der Grund auf der Karte, und die Seite versucht es von selbst wieder, spätestens jede
+    Minute. Das Protokoll nennt den Ausfall nur einmal in der Stunde.
+  - Sehen mehrere Geräte zu, holt der Pi das Bild trotzdem nur einmal von der Kamera. Ein Handy braucht dabei mehr Akku:
+    Chrome lässt auf Android den Bildschirm an, solange ein größeres Bild läuft, Safari auf dem iPhone nicht (so steht
+    es in den Quelltexten der beiden, ausprobiert ist es nicht).
 - **Wer es sieht:** jeder, der HoLiTherm zu Hause öffnet, auch ohne PIN. **Über die
-  [Fernhilfe](#fernhilfe-nur-wenn-die-bewohner-es-erlauben) gibt es nie ein Bild**, auch nicht in der Einrichtung;
-  hinzufügen und entfernen lässt sich eine Kamera auch von dort. Eine Kamera nur mit Einverständnis aller aufnehmen, die
-  dort wohnen.
+  [Fernhilfe](#fernhilfe-nur-wenn-die-bewohner-es-erlauben) gibt es nie ein Bild**, auch kein Vorschaubild und auch
+  nicht in der Einrichtung; hinzufügen und entfernen lässt sich eine Kamera auch von dort. Eine Kamera nur mit
+  Einverständnis aller aufnehmen, die dort wohnen.
 - **Kamera-Programm einrichten:** *Einrichtung › Verbindungen › Kameras*, **Kamera-Programm einrichten …** (mit PIN,
   `POST /api/camera/setup`) – oder gleich beim Hinzufügen der ersten Kamera. Das Programm ist go2rtc 1.11.0. Der Pi lädt
   es von GitHub (etwa 5 MB) und nimmt es nur, wenn die Prüfsumme stimmt. Er braucht ein 64-Bit-System und 50 MB Platz;
@@ -1301,8 +1314,11 @@ ihrer eigenen App und in Apple Home bleibt die Kamera, wie sie ist.
   Livebild in Chromium und in WebKit (der Technik von Safari), zwei Zuschauer, ein falsches Passwort, eine Kamera ohne
   Strom, ein Neustart der App mitten im Bild, Anhalten und Entfernen. Auf einem echten Pi 4 war das Kamera-Programm in 6
   Sekunden eingerichtet, und eine **echte Aqara G100** war beim ersten Versuch in der App; mit 0.5.27 läuft ihr Livebild
-  auch in Safari auf einem Mac. **Noch nicht geprüft: Kameras anderer Marken, ein echtes iPhone und ein Bild über
-  mehrere Tage.**
+  auch in Safari auf einem Mac.
+  Das **Vorschaubild** am 24.12.2026 genauso, nur mit nachgebauten Kameras: klein, groß und zurück ohne Pause in
+  Chromium und WebKit, vier Zuschauer über eine einzige Verbindung zur Kamera, der Ausfall des Kamera-Programms, das
+  Ausschalten auf einem anderen Gerät und sechs Kameras auf einer Seite. **Noch nicht geprüft: das Vorschaubild mit
+  einer echten Kamera, Kameras anderer Marken, ein echtes iPhone und ein Bild über mehrere Tage.**
 
 ## Strom der Steckdosen in Viertelstunden
 
@@ -1873,7 +1889,8 @@ Bluetooth und Funk prüfen die Tests nicht.
 Kameras (ab 0.5.25): `tests/fake_go2rtc.py` spielt das Kamera-Programm mit den Antworten, die das echte in einem
 Test-Linux gab. `tests/test_kamera.py` prüft, was die App aus einer Adresse macht und wo sie das Bild sucht, wenn sie
 nur die IP bekommt, die Probe beim Hinzufügen mit allen Gründen, aus denen kein Bild kommt, das Livebild und sein Ende,
-mehrere Zuschauer, dass über die Fernhilfe keines kommt und dass Name und Passwort nirgends auftauchen;
+mehrere Zuschauer, dass über die Fernhilfe keines kommt und dass Name und Passwort nirgends auftauchen; ab 0.5.31 auch
+das Vorschaubild: nur mit seinem Schalter, wie viele zugleich, wie lange, und dass es beim Ausschalten überall endet;
 `tests/test_kamera_setup.py` das Einrichten, Aktualisieren, Anhalten und Entfernen auf einem nachgebauten Pi ohne
 Download; `tests/test_mp4.py`, dass die Angaben zum Bild an der richtigen Stelle stehen, wenn eine Kamera sie erst spät
 schickt. Das Abspielen im Browser und eine echte Kamera prüfen die Tests nicht.
@@ -1908,9 +1925,10 @@ durchscheinenden Kacheln von „Glas“ – und wie weit die Farben der Diagramm
 Wie die Seite auf einem echten Handy oder einem alten Tablet aussieht, prüfen die Tests nicht.
 Den Aufbau der Seite (ab 0.5.29) prüft `tests/test_page.py`, ohne Browser, nur an den Dateien: die vier großen Tabs, die
 der Einrichtung und die Laschen unter „System“, dass es jeden Platz gibt, in den die Seite schreibt, dass jeder Knopf
-etwas tut, dass unter „Video“ kein Bild ohne Antippen geholt wird und dass kein Text auf einen Ort verweist, den es
-nicht mehr gibt. Dass sich „Verbrauch“ ohne PIN lesen, aber nicht einstellen lässt, prüfen `tests/test_power.py`,
-`tests/test_energy.py` und `tests/test_cycles.py`. Was beim Antippen wirklich geschieht, prüfen die Tests nicht.
+etwas tut, dass unter „Video“ kein Bild ohne Antippen oder den Schalter „Vorschaubild“ geholt wird und dass kein Text
+auf einen Ort verweist, den es nicht mehr gibt. Dass sich „Verbrauch“ ohne PIN lesen, aber nicht einstellen lässt,
+prüfen `tests/test_power.py`, `tests/test_energy.py` und `tests/test_cycles.py`. Was beim Antippen wirklich geschieht,
+prüfen die Tests nicht.
 
 ## Ideen für später
 

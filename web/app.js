@@ -65,7 +65,10 @@ let addFlow = null;      // „+ Gerät hinzufügen“ in "Geräte" or in a room
                          // the app knows, to be paired anew, back: true – then back to „Netzwerk“}
 let pillForm = null;     // „Einrichten“ of a Pill: {pill, at: "search"|sensor id, mode}
 const calibHours = {};   // Kalibrierlauf: sensor id -> duration (hours) chosen before „starten“
-let camSheet = null;     // the live picture that is open: {id, stop: AbortController while it runs}
+let camSheet = null;     // the live picture that is open: {id, stop: AbortController while it runs, card: true – „Vorschaubild“
+                         // is on, so it is the picture from the camera's card (camCards), only larger}
+const camCards = new Map();   // „Vorschaubild“: camera id -> its running picture (runCard)
+const camSeen = new Set();    // … and the cards that are on the screen right now
 let camForm = null;      // „Adresse ändern“ of a camera: {id, address, user, password, sending, problem}
 let deviceTab = ["sensors", "plugs", "lights", "buttons", "cameras"].includes(localStorage.getItem("heizung.deviceTab"))   // sub-tab of "Geräte"
   ? localStorage.getItem("heizung.deviceTab") : "heaters";
@@ -428,6 +431,7 @@ function render() {
   document.getElementById("front").hidden = view === "setup";
   document.getElementById("setup").hidden = view !== "setup";
   if (state) renderHelp();
+  if (view !== "video") followCards();   // no picture runs on unseen
   if (view !== "setup") return renderFront();
   if (state) {   // without a PIN the note below has the button
     document.getElementById("pin-button").hidden = !state.setup.pin;
@@ -1335,45 +1339,190 @@ function lampHueHTML(l) {   // a lamp with colours: eight of them, each by its n
 const CAM_MINUTES = 5;
 const CAM_FIRST_MS = 40000;    // the app says after 20 s that no picture came, and it may look for the camera before that
 const CAM_SILENT_MS = 13000;   // … and it ends a picture after 10 s without a new one: longer means the way to the app is cut
+const CAM_QUIET_MS = 3000;     // so long nothing new, and the page says so
+const CAM_QUIET = "Gerade kommt nichts von der Kamera – einen Moment …";
+const CAM_CANNOT = "Dieses Gerät kann das Bild gerade nicht zeigen.";
 const CAM_NOTE = `Das Livebild wird nicht gespeichert. Nach ${CAM_MINUTES} Minuten geht es von selbst aus.`;
+const CAM_NOTE_CARD = "Das Livebild wird nicht gespeichert. Es läuft, solange diese Seite offen ist.";
+const CAM_HINT = `Kein Bild wird gespeichert. Angetippt geht das Livebild nach ${CAM_MINUTES} Minuten von selbst aus. Mit
+  „Vorschaubild“ läuft es gleich auf der Karte, solange „Video“ offen ist. Der Schalter gilt für alle Geräte.`;
 
-function renderVideo() {   // „Video“: every camera as a card – its picture comes only with a tap, and never from afar
+function renderVideo() {   // „Video“: every camera as a card – its picture comes with a tap or with its switch, never from afar
   const cameras = state.cameras || [], rooms = Object.fromEntries(state.rooms.map(r => [r.id, r.name]));
   const far = state.remote && state.remote.afar, words = text => `<p class="home-empty">${text}</p>`;
-  setHTML(document.getElementById("video"), !cameras.length ? words(state.app.camera ? `Noch keine Kamera. Sie kommt oben unter
+  const el = document.getElementById("video");
+  // only what never changes: a running picture stays where it is while the text below it is drawn anew
+  setHTML(el, !cameras.length ? words(state.app.camera ? `Noch keine Kamera. Sie kommt oben unter
       „Einrichtung“ dazu: „Geräte“, dann „+ Gerät hinzufügen“.` : "Kameras zeigt HoLiTherm nur, wenn es auf einem Raspberry Pi läuft.")
     : far ? words("Kamerabilder gibt es nur zu Hause, im Heimnetz – nie über die Fernhilfe.")
-    : cameras.map(c => `<button class="cam-card" data-action="cam-open" data-camera="${esc(c.id)}">
-      <span class="cam-screen" aria-hidden="true">${ICONS.play}</span>
-      <span class="cam-line"><span class="dname">${esc(c.name)}${rooms[c.room] ? `<small>${esc(rooms[c.room])}</small>` : ""}</span>
-        <span class="go">Bild ansehen ›</span></span>${c.problem ? `
-      <span class="cam-last">Zuletzt kam kein Bild (${esc(agoText(c.problem.at))}). ${esc(c.problem.text)}</span>` : ""}</button>`).join("")
-      + `<p class="cam-hint">${CAM_NOTE}</p>`);
+    : cameras.map(c => `<article class="cam-card" data-camera="${esc(c.id)}">
+      <button class="cam-open" data-action="cam-open" data-camera="${esc(c.id)}">
+        <span class="cam-screen" aria-hidden="true">${ICONS.play}<span class="cam-say"></span></span>
+        <span class="cam-text"></span></button>
+      <button class="cam-switch" role="switch" data-action="cam-preview" data-camera="${esc(c.id)}">
+        <span>Vorschaubild<small>Livebild gleich hier, ohne Antippen</small></span>
+        <span class="toggle" aria-hidden="true"></span></button>
+    </article>`).join("") + `<p class="cam-hint">${CAM_HINT}</p>`);
+  for (const card of el.querySelectorAll(".cam-card")) {
+    const c = cameras.find(x => x.id === card.dataset.camera), p = camCards.get(c.id), toggle = card.querySelector(".cam-switch");
+    const last = p && p.live ? "" : c.problem ? `Zuletzt kam kein Bild (${esc(agoText(c.problem.at))}). ${esc(c.problem.text)}`
+      : p ? esc(p.text) : "";
+    setHTML(card.querySelector(".cam-text"), `<span class="cam-line">
+      <span class="dname">${esc(c.name)}${rooms[c.room] ? `<small>${esc(rooms[c.room])}</small>` : ""}</span>
+      <span class="go">${c.preview ? "Groß" : "Bild"} ansehen ›</span></span>` +
+      (last ? `<span class="cam-last">${last}</span>` : ""));
+    toggle.setAttribute("aria-checked", String(c.preview));
+    toggle.setAttribute("aria-label", `Vorschaubild von ${c.name}`);
+    if (camSight && !card._seen) { card._seen = true; camSight.observe(card); }
+  }
+  followCards();
 }
+
+// ------------------------------------------------------------------ „Vorschaubild“: the live picture on a camera's card
+const CAM_CARDS = 4;                  // so many at once: a browser opens six connections to the app, the page itself needs some
+const CAM_AGAIN_S = [5, 15, 30, 60];  // seconds until the next try, the longer the more often nothing came
+const CAM_STEADY_MS = 60000;          // a picture that lasted this long worked: the next try comes at once
+const camSight = window.IntersectionObserver ? new IntersectionObserver(cards => {
+  for (const x of cards) if (x.target.isConnected) camSeen[x.isIntersecting ? "add" : "delete"](x.target.dataset.camera);
+  followCards();
+}, { rootMargin: "100px" }) : null;
+
+function switchPreview(id) {   // for all devices – anyone at home may, as with the light
+  const c = (state.cameras || []).find(x => x.id === id);
+  if (!c || busy.has("preview:" + id)) return;
+  const on = c.preview = !c.preview;   // the switch moves at once, the picture comes as soon as the app knows of it
+  act("preview:" + id, () => api("PUT", `api/cameras/${encodeURIComponent(id)}/preview`, { on }));
+}
+
+function camLarge(id) { return !!camSheet && !!camSheet.card && camSheet.id === id; }   // its card's picture is in the sheet
+
+function followCards() {
+  // which pictures run now: switched on, and their card is on the screen or its picture open in the sheet – nothing runs for
+  // a page nobody sees, and nothing from afar
+  const cameras = (state && state.cameras) || [], far = state && state.remote && state.remote.afar;
+  if (camSheet && camSheet.card && !cameras.some(c => c.id === camSheet.id && c.preview)) {   // switched off, or removed
+    return cameras.some(c => c.id === camSheet.id) ? openCamera(camSheet.id) : closeCamera();
+  }
+  const run = document.hidden || far ? [] : cameras.filter(c => c.preview && !busy.has("preview:" + c.id) &&
+    (camLarge(c.id) || (view === "video" && (!camSight || camSeen.has(c.id)))))
+    .sort((a, b) => camLarge(b.id) - camLarge(a.id)).slice(0, CAM_CARDS).map(c => c.id);
+  for (const id of [...camCards.keys()]) if (!run.includes(id)) dropCard(id);
+  for (const id of run) if (!camCards.has(id)) runCard(id);
+  showCards();
+}
+
+function showCards() {   // every running picture in its place – on its card, or large in the sheet –, and what is going on
+  for (const card of document.querySelectorAll("#video .cam-card")) {
+    const id = card.dataset.camera, c = (state.cameras || []).find(x => x.id === id), p = camCards.get(id), large = camLarge(id);
+    if (p && !large) putCard(p, card.querySelector(".cam-screen"));
+    const label = card.querySelector(".cam-say"), tap = "Zum Ansehen antippen";
+    const say = !c || !c.preview || large || busy.has("preview:" + id) ? ""
+      : !p ? (camSeen.has(id) ? tap : "")   // one too many
+      : p.live ? (p.quiet ? "Gerade kommt nichts …" : "Live")
+      : p.text ? "" : p.over ? tap : "Bild wird geholt …";
+    if (label.textContent !== say) label.textContent = say;
+  }
+  if (!camSheet || !camSheet.card) return;
+  const p = camCards.get(camSheet.id), text = p ? p.text : "";
+  if (p) putCard(p, document.querySelector("#camsheet .cam-view"));
+  if (p && p.live) sayCamera("");
+  else if (p && p.over && !text) sayCamera("Das Bild ist angehalten.", "Weiter ansehen");   // it plays only after a tap
+  else sayCamera(text || "Das Bild wird geholt …", text && !p.over ? "Noch einmal versuchen" : "");
+  noteCamera(p && p.live && p.quiet ? CAM_QUIET : CAM_NOTE_CARD);
+}
+
+function putCard(p, place) {   // under what is said about it. A <video> that moves in one step plays on
+  if (p.video.parentNode === place) return;
+  place.insertBefore(p.video, place.lastElementChild);
+  if (p.live) p.video.play().catch(() => {});
+}
+
+async function runCard(id) {   // its picture – it comes again by itself after an hour, a cut or a power cut: until dropCard()
+  const video = document.createElement("video"), stop = new AbortController(), { signal } = stop;
+  // live: a picture shows, quiet: but nothing new came for some seconds, text: why there is none, over: no more tries – it
+  // needs a tap, or (with a text) this browser cannot show it at all
+  const p = { id, video, stop, live: false, quiet: false, text: "", over: false };
+  for (const name of ["muted", "playsinline"]) video.setAttribute(name, "");
+  video.setAttribute("aria-label", `Livebild von ${state.cameras.find(c => c.id === id).name}`);
+  video.muted = video.playsInline = true;
+  camCards.set(id, p);
+  for (let misses = 0; ;) {
+    showCards();   // the video is on the page before it plays
+    const started = Date.now();
+    try {
+      await feedCamera(video, `api/cameras/${encodeURIComponent(id)}/preview`, signal, {
+        playing: () => { if (!p.live) { p.live = true; p.text = ""; render(); } },
+        second: (_since, quiet) => { if (p.quiet !== quiet > CAM_QUIET_MS) { p.quiet = !p.quiet; showCards(); } },
+        blocked: () => { p.over = true; stop.abort(); },   // an iPhone that saves power plays it only after a tap
+      });
+      p.text = "";
+    } catch (e) {
+      if (!signal.aborted) {
+        if (!e.known) console.warn(e);
+        p.text = e.known ? e.message : CAM_CANNOT;
+        p.over = !!e.final;
+      }
+    }
+    if (camCards.get(id) !== p) return;   // dropped meanwhile
+    const steady = p.live && Date.now() - started > CAM_STEADY_MS;
+    p.live = p.quiet = false;
+    clearVideo(video);
+    if (p.over) return render();
+    misses = steady ? 0 : misses + 1;
+    refresh();   // why the camera sent nothing – or that someone has turned the switch off
+    await new Promise(done => {
+      const wait = setTimeout(done, steady ? 1000 : 1000 * CAM_AGAIN_S[Math.min(misses, CAM_AGAIN_S.length) - 1]);
+      signal.onabort = () => { clearTimeout(wait); done(); };
+    });
+    if (signal.aborted) return;
+  }
+}
+
+function dropCard(id) {   // its picture ends at once, for the app and the camera too
+  const p = camCards.get(id);
+  camCards.delete(id);
+  p.stop.abort();
+  clearVideo(p.video);
+  p.video.remove();
+}
+
+function clearVideo(video) {   // the last picture goes too
+  video.removeAttribute("src");
+  video.load();
+}
+
+// ------------------------------------------------------------------ the live picture, large
 
 function openCamera(id) {   // „Bild ansehen“ – anyone may try, the app decides
   const c = (state.cameras || []).find(x => x.id === id);
   if (!c) return;
   if (camSheet) closeCamera();
-  camSheet = { id, stop: null };
+  const card = !!c.preview && !(state.remote && state.remote.afar);   // „Vorschaubild“: the same picture, only larger
+  camSheet = { id, stop: null, card };
   const el = document.getElementById("camsheet");
   el.innerHTML = `<div class="sheet cam-sheet" role="dialog" aria-modal="true" aria-labelledby="cam-title">
     <div class="sheet-head"><h2 id="cam-title"><span class="kicker">Kamera</span>${esc(c.name)}</h2>
       <button class="sheet-close" data-action="cam-close">Schließen</button></div>
-    <div class="cam-view"><video muted playsinline aria-label="Livebild von ${esc(c.name)}"></video>
+    <div class="cam-view">${card ? "" : `<video muted playsinline aria-label="Livebild von ${esc(c.name)}"></video>`}
       <div class="cam-over" role="status"></div></div>
-    <p class="cam-note muted">${CAM_NOTE}</p>
+    <p class="cam-note muted">${card ? CAM_NOTE_CARD : CAM_NOTE}</p>
   </div>`;
   el.hidden = false;
   holdPage();
   el.querySelector(".sheet-close").focus();
-  playCamera();
+  if (card) againCard(id); else playCamera();
+}
+
+function againCard(id) {   // straight from a tap: now it may play where the browser wants one
+  if (camCards.has(id) && !camCards.get(id).live) dropCard(id);
+  followCards();
 }
 
 function closeCamera() {
   if (!camSheet) return;
   stopCamera();
   camSheet = null;
+  followCards();   // a picture that goes on is back on its card before the sheet is emptied
   const el = document.getElementById("camsheet");
   el.hidden = true;
   el.innerHTML = "";
@@ -1386,16 +1535,15 @@ function stopCamera(text = "", button = "") {   // the picture ends at once, for
   camSheet.stop = null;
   stop.abort();
   video.controls = false;
-  video.removeAttribute("src");
-  video.load();
+  clearVideo(video);
   sayCamera(text, button);
 }
 
 function sayCamera(text, button = "") {   // instead of the picture: what is going on – and a button to go on
   const over = document.querySelector("#camsheet .cam-over");
   noteCamera();
-  over.innerHTML = `${text ? `<p>${esc(text)}</p>` : ""}${button ? `<button class="big-btn primary" data-action="cam-again">${
-    esc(button)}</button>` : ""}`;
+  setHTML(over, `${text ? `<p>${esc(text)}</p>` : ""}${button ? `<button class="big-btn primary" data-action="cam-again">${
+    esc(button)}</button>` : ""}`);
   over.hidden = !text;
 }
 
@@ -1406,10 +1554,18 @@ async function playCamera() {   // straight from a tap: in its low power mode an
   sayCamera("Das Bild wird geholt …");
   let text = "Es kommt kein Bild mehr.", button = "Noch einmal versuchen";
   try {
-    await feedCamera(video, sheet.id, stop.signal);
+    await feedCamera(video, `api/cameras/${encodeURIComponent(sheet.id)}/live`, stop.signal, {
+      playing: () => sayCamera(""),
+      second: (since, quiet) => {
+        if (since > CAM_MINUTES * 60000)
+          return stopCamera(`Nach ${CAM_MINUTES} Minuten geht das Bild von selbst aus.`, "Weiter ansehen");
+        noteCamera(quiet > CAM_QUIET_MS ? CAM_QUIET : undefined);
+      },
+      blocked: () => { video.controls = true; sayCamera(""); },   // the browser wants a tap on the picture itself
+    });
   } catch (e) {
     if (e.known) text = e.message;
-    else if (sheet.stop === stop) { console.warn(e); text = "Dieses Gerät kann das Bild gerade nicht zeigen."; }
+    else if (sheet.stop === stop) { console.warn(e); text = CAM_CANNOT; }
     if (e.final) button = "";
   }
   if (camSheet === sheet && sheet.stop === stop) stopCamera(text, button);   // else: closed or stopped meanwhile
@@ -1417,7 +1573,9 @@ async function playCamera() {   // straight from a tap: in its low power mode an
 
 function camError(text, final = false) { return Object.assign(new Error(text), { known: true, final }); }
 
-async function feedCamera(video, id, signal) {   // the picture from the app into the <video>, until it ends
+async function feedCamera(video, path, signal, on) {
+  // the picture from the app into the <video>, until it ends. on.playing(): it shows, on.blocked(): it needs a tap,
+  // on.second(since, quiet): every second – ms since the start and since something came last
   const Source = window.ManagedMediaSource || window.MediaSource;
   if (!Source) throw camError("Dieser Browser kann kein Livebild zeigen. Auf dem iPhone geht es ab iOS 17.1.", true);
   const media = new Source(), address = URL.createObjectURL(media), started = Date.now();
@@ -1430,22 +1588,18 @@ async function feedCamera(video, id, signal) {   // the picture from the app int
   signal.addEventListener("abort", end);
   const watch = setInterval(() => {
     const now = Date.now(), quiet = now - (last || started);
-    if (last && now - started > CAM_MINUTES * 60000)
-      return stopCamera(`Nach ${CAM_MINUTES} Minuten geht das Bild von selbst aus.`, "Weiter ansehen");
     if (quiet > (last ? CAM_SILENT_MS : CAM_FIRST_MS)) { failed = camError(OFFLINE); return end(); }
-    noteCamera(last && quiet > 3000 ? "Gerade kommt nichts von der Kamera – einen Moment …" : undefined);
+    if (last) on.second(now - started, quiet);
   }, 1000);
   try {
     const opened = when(media, "sourceopen");
     opened.catch(() => {});             // if it ends before anyone waits for that
     video.disableRemotePlayback = true;   // no AirPlay: an iPhone does not open the source otherwise
     video.src = address;
-    video.onplaying = () => { if (!signal.aborted) sayCamera(""); };
-    video.play().catch(e => {   // the browser wants a tap on the picture itself
-      if (e.name === "NotAllowedError" && !signal.aborted) { video.controls = true; sayCamera(""); }
-    });
+    video.onplaying = () => { if (!signal.aborted) on.playing(); };
+    video.play().catch(e => { if (e.name === "NotAllowedError" && !signal.aborted) on.blocked(); });
     let res;
-    try { res = await fetch(`api/cameras/${encodeURIComponent(id)}/live`, { signal: cut.signal, cache: "no-store" }); }
+    try { res = await fetch(path, { signal: cut.signal, cache: "no-store" }); }
     catch (_) { throw failed || camError(OFFLINE); }
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
@@ -3685,9 +3839,9 @@ function cameraMoveHTML(f) {   // „Ändern …“ at the address: the camera g
 function camerasCardHTML() {
   const cameras = state.cameras || [];
   return `<article class="card"><div class="card-head"><h2>Kameras</h2></div>
-    <p class="hint">Alle Kameras stehen oben unter „Video“. Ihr Livebild kommt erst, wenn dort jemand „Bild ansehen“
-      antippt. Sehen kann es jeder, der HoLiTherm zu Hause öffnet, auch ohne PIN – über die Fernhilfe niemand. Es wird nichts
-      gespeichert, und Ton gibt es nicht.</p>
+    <p class="hint">Alle Kameras stehen oben unter „Video“. Ihr Livebild kommt dort beim Antippen – oder gleich auf der Karte,
+      wenn „Vorschaubild“ eingeschaltet ist. Sehen kann es jeder, der HoLiTherm zu Hause öffnet, auch ohne PIN – über die
+      Fernhilfe niemand. Es wird nichts gespeichert, und Ton gibt es nicht.</p>
     ${cameras.map(cameraTileHTML).join("")}
     ${cameras.length ? "" : '<p class="empty">Noch keine Kamera in der App. Eine neue kommt über „+ Gerät hinzufügen“ dazu.</p>'}
   </article>`;
@@ -7591,7 +7745,8 @@ document.addEventListener("click", e => {
     case "lamp-hue": return lampSet(t.closest("[data-light]").dataset.light, { hue: t.dataset.hue });
     case "cam-open": return openCamera(t.dataset.camera);
     case "cam-close": return closeCamera();
-    case "cam-again": return playCamera();
+    case "cam-again": return camSheet && camSheet.card ? againCard(camSheet.id) : playCamera();
+    case "cam-preview": return switchPreview(t.dataset.camera);
     case "notice-ok": return noticeOk(t.dataset.notice);
     case "tile-toggle": return toggleTile(tile);
     case "tiles-all": return setTilesOpen(homeGroups().map(keyOf), t.dataset.open === "1");
@@ -7938,6 +8093,7 @@ document.addEventListener("keydown", e => {
   if (e.key === "Enter" && roomForm && e.target.closest(".room-form") && e.target.dataset.field === "name") saveRoom();
 });
 document.addEventListener("visibilitychange", () => {
+  followCards();
   if (document.hidden) return stopCamera("Das Bild ist angehalten, weil die Seite im Hintergrund war.", "Weiter ansehen");
   searchAgain(true);
   refresh();

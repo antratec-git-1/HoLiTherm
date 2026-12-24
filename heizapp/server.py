@@ -34,6 +34,8 @@ PUBLIC, SETUP = True, False   # PUBLIC: usable from the simple view without PIN
 # When someone switches the light is none of the protocol's business: these requests go to the detailed log only
 # (failures are logged as always)
 QUIET = re.compile(r"/api/(rooms/[\w\-]+/light(/dim)?|lights/(0x[0-9a-f]{16}|matter-\d+-\d+)/(switch|set))")
+# A card with „Vorschaubild“ on asks for its picture again and again, also while the camera is gone: kamera.py says that once
+PREVIEW = re.compile(r"/api/cameras/[\w\-]+/preview")
 
 
 def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c: Cameras):
@@ -61,6 +63,9 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c
         ("GET", rf"/api/heaters/{h}/history/(\d{{4}}-\d{{2}}-\d{{2}})",
          lambda m, b, r: s.history_view("heater", m[1], m[2]), PUBLIC),
         ("GET", rf"/api/cameras/{i}/live", lambda m, b, r: c.live(m[1], r.local_ip(), r.client_ip()), PUBLIC),   # a camera
+        ("GET", rf"/api/cameras/{i}/preview",   # … on its card, if „Vorschaubild“ is on
+         lambda m, b, r: c.live(m[1], r.local_ip(), r.client_ip(), preview=True), PUBLIC),
+        ("PUT", rf"/api/cameras/{i}/preview", lambda m, b, r: c.switch_preview(m[1], b, r.local_ip(), r.client_ip()), PUBLIC),
         # „Verbrauch“ is for everyone since 0.5.29 – only its settings need the PIN (PUT /api/costs)
         ("GET", r"/api/power/(day|week|month)/(\d{4}-\d{2}-\d{2})",   # every plug in a day, week, month
          lambda m, b, r: s.power_view(m[1], m[2]), PUBLIC),
@@ -314,7 +319,8 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
             """One entry per request: changes and failures always, the polling of the page only in the detailed log."""
             status = self._status
             path = urlparse(self.path).path[:200]
-            level = logging.WARNING if status is None or status >= 500 else \
+            level = logging.DEBUG if method == "GET" and PREVIEW.fullmatch(path) else \
+                logging.WARNING if status is None or status >= 500 else \
                 logging.DEBUG if (method in ("GET", "HEAD") or QUIET.fullmatch(path)) and status < 400 else logging.INFO
             if log.isEnabledFor(level):
                 log.log(level, "%s %s → %s (%d ms, von %s)", method, path, status or "abgebrochen",

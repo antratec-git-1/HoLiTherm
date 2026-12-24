@@ -469,7 +469,7 @@ dd { margin: 0; word-break: break-word; }
 .wave { position: absolute; left: 0; bottom: 0; width: 200%; height: var(--wave-size); color: var(--wave); pointer-events: none;
         animation: wave 8s linear infinite; animation-delay: var(--wave-delay, 0s); }
 @keyframes wave { to { transform: translateX(-50%); } }
-@media (prefers-reduced-motion: reduce) { .wave, .set-temp.pop { animation: none; } .chev { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .wave, .set-temp.pop { animation: none; } .chev, .toggle::after { transition: none; } }
 .home-empty { font-size: 19px; color: var(--muted); grid-column: 1 / -1; }
 .view-front #toast { font-size: 18px; padding: 14px 20px; }
 
@@ -483,15 +483,31 @@ dd { margin: 0; word-break: break-word; }
 .tile-history .go, .cam-line .go { color: var(--primary); font-weight: 600; white-space: nowrap; }
 /* „Video“: a card for each camera – a tap brings its picture, in a sheet that is as wide as the screen allows */
 .video { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(330px, 100%), 1fr)); align-items: start; }
-.cam-card { position: relative; display: block; width: 100%; padding: 0; border: 0; border-radius: 24px; background: var(--tile);
-            text-align: left; touch-action: manipulation; }
+.cam-card { position: relative; border-radius: 24px; background: var(--tile); }
 .cam-card::after { content: ""; position: absolute; top: 0; right: 0; bottom: 0; left: 0; border-radius: inherit;
                    box-shadow: var(--tile-edge); pointer-events: none; }   /* over the picture's place, not under it */
-.cam-card:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
-.cam-screen { display: grid; place-items: center; border-radius: 24px 24px 0 0; background: var(--chosen-soft); }
+.cam-open, .cam-switch { display: block; width: 100%; padding: 0; border: 0; border-radius: 24px 24px 0 0; background: none;
+                         text-align: left; touch-action: manipulation; }
+.cam-open:focus-visible, .cam-switch:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
+.cam-screen { position: relative; display: grid; place-items: center; border-radius: 24px 24px 0 0; overflow: hidden;
+              background: var(--chosen-soft); }
 .cam-screen::before { content: ""; grid-area: 1 / 1; width: 100%; padding-top: 56.25%; }   /* 16:9, like the picture */
 .cam-screen svg { grid-area: 1 / 1; width: 84px; height: 84px; padding: 20px; border-radius: 50%; background: var(--primary);
                   color: var(--on-primary); }
+/* „Vorschaubild“: the live picture lies over the sign. While there is none, a <video> is see-through */
+.cam-screen video { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+.cam-say { position: absolute; left: 12px; top: 12px; padding: 3px 12px; border-radius: 99px; background: var(--card);
+           color: var(--text); font-size: 16px; }
+.cam-say:empty { display: none; }
+.cam-switch { display: flex; align-items: center; justify-content: space-between; gap: 6px 14px; padding: 12px 18px 14px;
+              border-top: 1px solid var(--line); border-radius: 0 0 24px 24px; font-size: 18px; }
+.cam-switch small { display: block; font-size: 16px; color: var(--muted); }
+.toggle { position: relative; flex: none; width: 58px; height: 34px; border: 2px solid var(--pill-line); border-radius: 99px;
+          background: var(--pill); }
+.toggle::after { content: ""; position: absolute; top: 4px; left: 4px; width: 22px; height: 22px; border-radius: 50%;
+                 background: var(--pill-line); transition: left .15s; }
+[aria-checked="true"] > .toggle { border-color: var(--primary); background: var(--primary); }
+[aria-checked="true"] > .toggle::after { left: 28px; background: var(--on-primary); }
 .cam-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 14px;
             padding: 14px 18px 16px; }
 .cam-line .dname { min-width: 0; font-size: 24px; font-weight: 500; line-height: 1.2; overflow-wrap: anywhere; hyphens: auto; }
