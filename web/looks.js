@@ -1,8 +1,8 @@
 "use strict";
 
-// „Aussehen“: the colours of the page. The household chooses one of these looks (Einrichtung › Über; the Pi keeps it and
-// writes it into <html data-look>), each device light or dark for itself (localStorage). Loaded in the head, so the page
-// comes in the right colours from its first moment. The colours themselves are in looks.css.
+// „Aussehen“: the colours of the page. The household chooses one of these looks (Einrichtung › System › Aussehen; the Pi
+// keeps it and writes it into <html data-look>), each device light or dark for itself (localStorage). Loaded in the head,
+// so the page comes in the right colours from its first moment. The colours themselves are in looks.css.
 const LOOKS = [   // the same as in looks.css and heizapp/service.py; the first is the standard
   ["klar", "Klar", "ruhige Kacheln, Farbe nur, wo sie etwas sagt – in den Farben des Logos"],
   ["kontrast", "Kontrast", "Schwarz auf Weiß oder Gelb auf Schwarz, mit klaren Rändern – für schwache Augen"],
@@ -57,7 +57,7 @@ function lookPicture(key, side) {   // a tiny start page: a warm room, a cool on
     <rect class="word" x="118" y="58" width="15" height="6" rx="3"/></svg>`;
 }
 
-function lookCardHTML() {   // Einrichtung › Über › „Aussehen“
+function lookCardHTML() {   // Einrichtung › System › „Aussehen“
   const { look, shade: side } = document.documentElement.dataset;
   return `<div class="card about look-card">
     <h2>Aussehen</h2>

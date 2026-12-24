@@ -26,7 +26,8 @@ Ab 0.5.29 stehen oben auf jeder Seite vier große Tabs, jeder mit Symbol und Wor
 - **Video** – das Livebild der [Kameras](#kameras).
 - **Verbrauch** – was jedes Gerät an einer Steckdose mit Strommessung braucht und kostet, siehe
   [Strom](#strom-was-jedes-gerät-braucht). Wasser und Gas kommen nicht vor: Dafür hat die App noch keinen Zähler.
-- **Einrichtung** – Räume, Heizpläne, Geräte, Verbindungen, Protokoll und Update; mit PIN, wenn eine festgelegt ist.
+- **Einrichtung** – Räume, Heizpläne, Geräte, Verbindungen und System (Update, Protokoll, Aussehen, Über); mit PIN, wenn
+  eine festgelegt ist.
 
 Die ersten drei kann jeder benutzen, der HoLiTherm öffnet, ohne PIN. Ein Tipp auf den offenen Tab führt an den Anfang
 der Seite, und nach dem Neuladen ist derselbe Tab wieder offen. Wartet unter *Haustechnik* ein Hinweis (etwa „Die
@@ -235,11 +236,14 @@ wartet die App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als 
 - **Kameras** (ab 0.5.25): unter „Verbindungen“ → „Kameras“ das Kamera-Programm einrichten, anhalten und entfernen;
   Kameras mit RTSP unter „Geräte“ hinzufügen, umbenennen, einem Raum zuordnen und wieder entfernen – siehe
   [Kameras](#kameras).
-- **Aussehen** (Tab „Über“, ab 0.5.22): eines von sieben Farbschemas für alle, die die App öffnen, und hell oder dunkel
-  für das eigene Gerät – siehe [Farbschemas](#aussehen-farbschemas).
-- **Protokoll und Update** (Tab, ab 0.5.29; bis 0.5.28 stand beides unter „Über“): nach Updates suchen und
-  aktualisieren; die E-Mail-Adresse des Helfers eintragen, das ausführliche Protokoll für 24 Stunden einschalten, selbst
-  ein Protokoll speichern – siehe [Protokoll](#protokoll-wenn-etwas-schiefgeht).
+- **System** (Tab, ab 0.5.30): alles, was HoLiTherm selbst betrifft. In 0.5.29 waren das die beiden Tabs „Protokoll und
+  Update“ und „Über“, davor nur „Über“.
+  - **Update:** nach Updates suchen und aktualisieren – siehe [Installation](#installation-auf-dem-raspberry-pi).
+  - **Protokoll:** die E-Mail-Adresse des Helfers eintragen, das ausführliche Protokoll für 24 Stunden einschalten,
+    selbst ein Protokoll speichern – siehe [Protokoll](#protokoll-wenn-etwas-schiefgeht).
+  - **Aussehen** (ab 0.5.22): eines von sieben Farbschemas für alle, die die App öffnen, und hell oder dunkel für das
+    eigene Gerät – siehe [Farbschemas](#aussehen-farbschemas).
+  - **Über:** Version, Gerätenummer, Lizenz und Quellcode.
 - **IP-Adressen** (ab 0.4.17): Jede angezeigte IP-Adresse ist ein Link und öffnet die Seite des Geräts (Shelly, Pill,
   Router …) in einem neuen Tab. Netze wie „192.168.1.0/24“ sind keine Links.
 - Ausgelegt für bis zu 10 Heizungen (mehr gehen auch).
@@ -284,15 +288,14 @@ Adresse an – z. B. `http://holitherm.local`.
   das nicht, den Browser ganz beenden (⌘Q) und neu öffnen. Safari braucht die Freigabe nicht, Browser auf
   iPhone und iPad auch nicht
   ([Apple TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)).
-- **Update per Knopf:** in der App *Einrichtung › Protokoll und Update › Nach Updates suchen* (bis 0.5.28 unter
-  *Einrichtung › Über*), dann *Jetzt aktualisieren*. Ab 0.5.11 kommt so nur eine Version, die der Betreuer
-  [freigegeben und unterschrieben](#updates-freigeben-betreuer-am-mac) hat – was nur auf `main` gepusht ist,
-  kommt nicht auf die Pis. Der Pi prüft die Unterschrift, holt genau diese Version, vergleicht jede Datei und
-  startet neu (etwa eine Minute, die Heizungen heizen weiter); die Seite lädt danach von selbst neu. Startet die
-  neue Version nicht, läuft die vorherige weiter. Heizungen, Tokens, Räume, Pläne und PIN bleiben erhalten.
-  Den Knopf gibt es ab Version 0.2.0 – ein älterer Pi bekommt ihn, wenn der Befehl oben einmal
-  ausgeführt wird. Bis 0.5.10 holt der Knopf noch den neuesten Stand von `main`; das Update auf 0.5.11 kommt
-  also noch so.
+- **Update per Knopf:** in der App *Einrichtung › System › Update › Nach Updates suchen*, dann *Jetzt aktualisieren* (in
+  0.5.29 unter *Protokoll und Update*, bis 0.5.28 unter *Über*). Ab 0.5.11 kommt so nur eine Version, die der Betreuer
+  [freigegeben und unterschrieben](#updates-freigeben-betreuer-am-mac) hat – was nur auf `main` gepusht ist, kommt nicht
+  auf die Pis. Der Pi prüft die Unterschrift, holt genau diese Version, vergleicht jede Datei und startet neu (etwa eine
+  Minute, die Heizungen heizen weiter); die Seite lädt danach von selbst neu. Startet die neue Version nicht, läuft die
+  vorherige weiter. Heizungen, Tokens, Räume, Pläne und PIN bleiben erhalten. Den Knopf gibt es ab Version 0.2.0 – ein
+  älterer Pi bekommt ihn, wenn der Befehl oben einmal ausgeführt wird. Bis 0.5.10 holt der Knopf noch den neuesten Stand
+  von `main`; das Update auf 0.5.11 kommt also noch so.
 - **Wie der Knopf abgesichert ist:** Die App hat keine Rechte am Programm. Sie legt nur eine Anfrage
   in ihren Datenordner. Daraufhin startet der Dienst `holitherm-update` (als root) das installierte
   `install.py`. Das liest auf GitHub `freigabe/freigabe.txt` (Version, Commit und SHA-256 jeder Datei) und
@@ -464,9 +467,9 @@ getaggte Geräte; aktuelle Bedingungen auf [tailscale.com/pricing](https://tails
 
 ### Was sonst noch gilt
 
-- **Name:** Im Tailscale-Netz heißt der Pi `holitherm-` + **Gerätenummer** (die letzten 8 Zeichen seiner
-  Seriennummer), damit sich mehrere Pis auseinanderhalten lassen. Die Gerätenummer steht unter *Einrichtung › Über*
-  und *Verbindungen › Fernwartung*, am besten auch als Aufkleber auf dem Pi. Im Heimnetz bleibt er `holitherm.local`.
+- **Name:** Im Tailscale-Netz heißt der Pi `holitherm-` + **Gerätenummer** (die letzten 8 Zeichen seiner Seriennummer),
+  damit sich mehrere Pis auseinanderhalten lassen. Die Gerätenummer steht unter *Einrichtung › System › Über* und
+  *Verbindungen › Fernwartung*, am besten auch als Aufkleber auf dem Pi. Im Heimnetz bleibt er `holitherm.local`.
 - **Die Bewohner sehen es:** Während einer Fernhilfe steht oben, bis wann sie läuft; bei „Immer“ steht dort
   „Fernwartung ist eingeschaltet“.
 - **Ausschalten** (bei „Nur nach Freigabe“: **Fernhilfe beenden**) trennt den Pi vom Tailscale-Netz
@@ -1645,7 +1648,7 @@ Heizungen werden dafür nicht öfter gefragt.
 
 ## Aussehen: Farbschemas
 
-Unter **Einrichtung › Über › Aussehen** (ab 0.5.22) hat die Seite sieben Farbschemas, jedes hell und dunkel:
+Unter **Einrichtung › System › Aussehen** (ab 0.5.22) hat die Seite sieben Farbschemas, jedes hell und dunkel:
 
 - **Klar** (ab Werk): ruhige Kacheln, weiß oder dunkelblau. Farbe gibt es nur, wo sie etwas sagt – in den Farben des
   Logos.
@@ -1680,7 +1683,7 @@ Display oder durch den Plan), wie Update, WLAN, Fernwartung und Zigbee laufen, j
 sauber beendet wurde oder etwa der Strom weg war.
 
 - **Protokoll speichern** – ganz unten unter *Haustechnik* (ohne PIN, damit die Bewohner es können) und unter
-  *Einrichtung › Protokoll und Update*: Die App stellt eine ZIP-Datei zusammen, der Browser speichert sie (meist im
+  *Einrichtung › System › Protokoll*: Die App stellt eine ZIP-Datei zusammen, der Browser speichert sie (meist im
   Ordner „Downloads“). Ist in der Einrichtung eine E-Mail-Adresse eingetragen, bietet die Seite danach an, eine E-Mail
   an sie vorzubereiten – mit Betreff und kurzem Text. Die Datei hängen die Bewohner selbst an; das kann ein Browser
   nicht.
@@ -1692,7 +1695,7 @@ sauber beendet wurde oder etwa der Strom weg war.
   Tailscale.
   Sie werden schon beim Schreiben jeder Zeile durch `•••` ersetzt und beim Zusammenstellen noch einmal. **Wohl aber**
   Namen von Räumen und Geräten, Adressen im Heimnetz und WLAN-Namen – darauf weist der Dialog hin.
-- **Ausführliches Protokoll** (*Einrichtung › Protokoll und Update*), für Fehler, die nur ab und zu auftreten: schreibt
+- **Ausführliches Protokoll** (*Einrichtung › System › Protokoll*), für Fehler, die nur ab und zu auftreten: schreibt
   24 Stunden lang zusätzlich jede Abfrage der Heizungen und Fühler und jeden Aufruf der Seite mit und schaltet sich dann
   von selbst ab, auch wenn die App zwischendurch neu startet.
 - **Wo es liegt:** `logs/holitherm.log` neben `data.json` (auf dem Pi in `/var/lib/holitherm/data/logs/`). Ist die
@@ -1903,24 +1906,24 @@ und ein unbekanntes Schema wird nicht genommen. Dazu liest er `web/looks.css` un
 dunkel, den Kontrast von Schrift, Symbolen und Rändern auf jedem Grund, auf dem sie stehen können – auch durch die
 durchscheinenden Kacheln von „Glas“ – und wie weit die Farben der Diagramme für farbenblinde Augen auseinanderliegen.
 Wie die Seite auf einem echten Handy oder einem alten Tablet aussieht, prüfen die Tests nicht.
-Den Aufbau der Seite (ab 0.5.29) prüft `tests/test_page.py`, ohne Browser, nur an den Dateien: die vier großen Tabs und
-die der Einrichtung, dass es jeden Platz gibt, in den die Seite schreibt, dass jeder Knopf etwas tut, dass unter „Video“
-kein Bild ohne Antippen geholt wird und dass kein Text auf einen Ort verweist, den es nicht mehr gibt. Dass sich
-„Verbrauch“ ohne PIN lesen, aber nicht einstellen lässt, prüfen `tests/test_power.py`, `tests/test_energy.py` und
-`tests/test_cycles.py`. Was beim Antippen wirklich geschieht, prüfen die Tests nicht.
+Den Aufbau der Seite (ab 0.5.29) prüft `tests/test_page.py`, ohne Browser, nur an den Dateien: die vier großen Tabs, die
+der Einrichtung und die Laschen unter „System“, dass es jeden Platz gibt, in den die Seite schreibt, dass jeder Knopf
+etwas tut, dass unter „Video“ kein Bild ohne Antippen geholt wird und dass kein Text auf einen Ort verweist, den es
+nicht mehr gibt. Dass sich „Verbrauch“ ohne PIN lesen, aber nicht einstellen lässt, prüfen `tests/test_power.py`,
+`tests/test_energy.py` und `tests/test_cycles.py`. Was beim Antippen wirklich geschieht, prüfen die Tests nicht.
 
 ## Ideen für später
 
 - Paket für das NAS (Docker); automatische Updates (nur freigegebener Versionen).
 - Raum-Ansicht, Teil 2: von *Haustechnik* in den Raum (nach PIN); der Strom des Raums (heute, Woche).
-- Verbrauch: Wasser und Gas – dafür braucht es einen Zähler oder einen Aufsatz, den die App auslesen kann.
+- Verbrauch: die Zähler des Hauses – Strom, Gas und Wasser –, optisch gelesen mit einem Lesekopf oder Aufsatz am Zähler.
 - Licht: ein Schalter nur für einzelne Lampen eines Raums; das Sicherheitsnetz in der Lampe (`on_time`) nach einem
   Test mit einer echten Lampe.
 - Regelung über einen Raumfühler auch für die SONOFF-Thermostate und die AeroFlow-Heizungen (beim Aqara W600 ab 0.5.9).
 - Verlauf und Kosten, Teil 2: Woche und Monat als Balken, Vergleich, „Als Tabelle speichern“, Aufräumen (0.4.15).
 - Steckdosen, Teil 2: die gemessenen kWh in Verlauf und Kosten statt der Schätzung.
 - Strom, Teil 3: ein Wächter für Kühlschrank und Gefriergerät; später die Spülmaschine (Durchgänge wie bei
-  Waschmaschine und Trockner) und der Stromzähler des Hauses.
+  Waschmaschine und Trockner).
 - Heizungen zusätzlich in Apple Home einbinden.
 - Kameras, Teil 2: auch solche, die ihr Bild nur an Apple Home geben (über HomeKit, zum Beispiel die Aqara E1).
 - Matter, Teil 2: Thermostate als Heizungen, Raumfühler, Schalter und Bewegungsmelder (ab 0.5.20 Steckdosen und Lampen).

@@ -2710,8 +2710,8 @@ class Service:
         return {}
 
     # ------------------------------------------------------------------ Aussehen: the colours of the page
-    # One look for everyone in the household (Einrichtung › Über); light or dark is up to each device. The colours are in
-    # web/looks.css, the words about each look in web/looks.js. The first one is the standard.
+    # One look for everyone in the household (Einrichtung › System › Aussehen); light or dark is up to each device. The
+    # colours are in web/looks.css, the words about each look in web/looks.js. The first one is the standard.
     LOOKS = {"klar": "Klar", "kontrast": "Kontrast", "grau": "Graustufen", "signal": "Signal", "kraeftig": "Kräftig",
              "nordlicht": "Nordlicht", "glas": "Glas"}
 

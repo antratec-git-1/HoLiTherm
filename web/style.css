@@ -66,7 +66,7 @@ a { color: var(--primary); }
 .tabs button { flex: 1 0 auto; max-width: 220px; white-space: nowrap; }   /* never narrower than its word */
 @media (max-width: 480px) {
   .tabs { gap: 4px; padding: 6px 8px 10px; }
-  .tabs button { padding: 7px 8px; font-size: 14px; }
+  .tabs button { padding: 7px 4px; font-size: 14px; }   /* all five side by side from 360 px on – what is over they share */
 }
 .tabs button[aria-selected="true"] { background: var(--text); color: var(--bg); border-color: var(--text); }
 
@@ -732,6 +732,7 @@ button.danger-solid { background: var(--danger-fill); border-color: var(--danger
 
 /* "Über" tab: logo (white JPEG, so it keeps a white plate in dark mode too) and app facts */
 .about { max-width: 560px; }
+#tab-system > .card { grid-column: 1 / -1; }   /* „System“ shows one card at a time: it may be as wide as it likes */
 .about-logo { display: block; width: 100%; max-width: 420px; height: auto; margin: 0 auto 14px; border-radius: 12px; background: #fff; }
 .about-lead { font-size: 16px; margin: 0 0 12px; }
 .about-facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 12px; }
@@ -752,6 +753,7 @@ button.danger-solid { background: var(--danger-fill); border-color: var(--danger
 .look small { display: block; font-size: 13px; line-height: 1.35; color: var(--muted); }
 .look[aria-pressed="true"] { border-color: var(--primary); box-shadow: inset 0 0 0 2px var(--primary); }
 .look[aria-pressed="true"] b::before { content: "✓ "; color: var(--primary); }
+.look-card { max-width: 1000px; }   /* a wide screen: all seven side by side */
 .look-card h3 { margin: 16px 0 6px; font-size: 16px; }
 .look-pic { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 9px;
             background: var(--ground); }
@@ -792,6 +794,7 @@ button.danger-solid { background: var(--danger-fill); border-color: var(--danger
 .add-flow > .device { margin-top: 6px; }
 .subtabs button { border-radius: 99px; padding: 7px 16px; font-weight: 600; display: inline-flex; align-items: center; gap: 7px; }
 .subtabs .count { font-size: 12px; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+@media (max-width: 400px) { .subtabs button { padding: 7px 11px; } }   /* phone: „System“ has its four in one row */
 .subtabs button[aria-selected="true"] { background: var(--chosen-soft); border-color: var(--chosen); color: var(--chosen); }
 .subtabs button[aria-selected="true"] .count { color: inherit; }
 .device-head button + button { margin-left: 6px; }

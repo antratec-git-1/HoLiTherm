@@ -82,16 +82,29 @@ class PageTest(unittest.TestCase):
 
     def test_the_tabs_of_the_setup(self):
         tabs = TREE.with_attr("data-tab")
-        self.assertEqual([x["text"] for x in tabs],
-                         ["Räume", "Heizpläne", "Geräte", "Verbindungen", "Protokoll und Update", "Über"])
+        self.assertEqual([x["text"] for x in tabs], ["Räume", "Heizpläne", "Geräte", "Verbindungen", "System"])
         names = [x["attrs"]["data-tab"] for x in tabs]
         self.assertEqual([i for i in IDS if i.startswith("tab-")], [f"tab-{n}" for n in names])   # each has its section …
         for name in names:
             self.assertIn("setup", next(x["inside"] for x in TREE.with_attr("id") if x["attrs"]["id"] == f"tab-{name}"))
         drawn = re.search(r"for \(const name of \[(.*?)\]\) \{\s*const sec = document\.getElementById\(\"tab-\"", SCRIPT)[1]
         self.assertEqual(re.findall(r'"(\w+)"', drawn), names)   # … and the script shows one and hides the others
-        self.assertIn("updateCardHTML(state.app) + logsCardHTML()", function("render"))   # the update button first
-        self.assertNotIn("updateCardHTML", function("renderAbout"))
+
+    def test_the_four_parts_of_system(self):
+        """„System“ (since 0.5.30): Update, Protokoll, Aussehen, Über – each on its own, the update button first."""
+        parts = re.findall(r'\["(\w+)", "([^"]+)"\]', re.search(r"^const SYSTEM_PARTS = (.*);", SCRIPT, re.M)[1])
+        self.assertEqual(parts, [("update", "Update"), ("logs", "Protokoll"), ("look", "Aussehen"), ("about", "Über")])
+        drawn = function("renderSystem")
+        cards = {"update": "updateCardHTML", "logs": "logsCardHTML", "look": "lookCardHTML", "about": "aboutCardHTML"}
+        shown = dict(re.findall(r'systemTab === "(\w+)" \? (\w+)\(\)', drawn))
+        shown["update"] = re.search(r": (\w+)\(state\.app\)\)\);", drawn)[1]   # what is left when it is none of the others
+        self.assertEqual(shown, cards)
+        for card in cards.values():   # … and nowhere else on the page
+            uses = len(re.findall(rf"(?<!function ){card}\(", SCRIPT + LOOKS))
+            self.assertEqual(uses, 1, card)
+        # who had one of the two tabs of 0.5.29 open finds the same thing again – after the update too
+        self.assertIn('if (["logs", "about"].includes(tab)) {', SCRIPT)
+        self.assertIn('systemTab = tab === "about" ? "about" : "update";', SCRIPT)
 
     def test_every_place_is_there(self):
         self.assertEqual([i for i, n in Counter(IDS).items() if n > 1], [])
@@ -116,13 +129,15 @@ class PageTest(unittest.TestCase):
         self.assertIn("state.remote.afar", cards)   # … and from afar there is not even a card
 
     def test_no_text_names_a_place_that_is_gone(self):
-        gone = re.compile(r"Startseite|Heizungsansicht|einfachen? Ansicht|„Strom“ ›|Tab „Strom“|Einrichtung“ oben rechts")
+        gone = re.compile(r"Startseite|Heizungsansicht|einfachen? Ansicht|„Strom“ ›|Tab „Strom“|Einrichtung“ oben rechts|"
+                          r"Protokoll und Update|Einrichtung › Über|Tab „Über“")
+        before = re.compile(r"bis 0\.5\.28|[Ii]n 0\.5\.29")   # the README and a comment say what it was called then
         files = [p for p in (ROOT / "web").iterdir() if p.suffix in (".html", ".js", ".css")]
         files += [*(ROOT / "heizapp").glob("*.py"), ROOT / "install.py", ROOT / "freigeben.py", ROOT / "README.md"]
         self.assertGreater(len(files), 20)
         for path in files:
             for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-                if "bis 0.5.28" not in line:   # the README says what it was called before
+                if not before.search(line):
                     self.assertIsNone(gone.search(line), f"{path.name}:{number}: {line.strip()[:140]}")
 
     def test_the_badge_is_on_haustechnik(self):

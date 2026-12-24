@@ -3,7 +3,7 @@
 
     curl -fsSL https://raw.githubusercontent.com/antratec-git-1/HoLiTherm/main/install.py | sudo python3 -
 
-Updates danach in der App: Einrichtung › Protokoll und Update › „Nach Updates suchen“ – oder derselbe Befehl
+Updates danach in der App: Einrichtung › System › Update › „Nach Updates suchen“ – oder derselbe Befehl
 noch einmal. WLAN einrichten: Einrichtung › WLAN (der Pi kann also mit Netzwerkkabel ausgeliefert werden).
 Fernwartung: Einrichtung › Fernwartung – Tailscale wird erst installiert, wenn man dort darum bittet.
 Zigbee-Thermostate: Einrichtung › Zigbee – auch deren Zusatzprogramme erst, wenn man dort darum bittet.
@@ -1760,7 +1760,7 @@ def install(args: argparse.Namespace, system: System) -> None:
     say(f"✓ HoLiTherm {version} läuft.")
     say(f"  Öffnen im Heimnetz:  http://{socket.gethostname().split('.')[0]}.local{suffix}"
         + (f"   oder   http://{address}{suffix}" if address else ""))
-    say("  Update später:       in der App unter Einrichtung › Protokoll und Update (nur freigegebene Versionen)")
+    say("  Update später:       in der App unter Einrichtung › System › Update (nur freigegebene Versionen)")
     say(f"  Meldungen ansehen:   journalctl -u {NAME} -f   – oder in der App „Protokoll speichern“")
 
 

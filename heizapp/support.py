@@ -1,7 +1,7 @@
 """„Protokoll speichern“: alles, was der Helfer braucht, wenn etwas schiefgeht – in einer ZIP-Datei.
 
 Der Knopf steht unten unter „Haustechnik“ (ohne PIN, damit die Bewohner ihn drücken können) und unter
-Einrichtung › Protokoll und Update. Die Datei enthält:
+Einrichtung › System › Protokoll. Die Datei enthält:
     LIESMICH.txt     was drin ist
     uebersicht.txt   Zustand beim Speichern: Version, Heizungen, Räume, Fühler, Kameras (nie ein Bild), WLAN,
                      Fernwartung, Zigbee und die letzten Warnungen
@@ -304,7 +304,7 @@ class Support:
             else:
                 settings.pop("log_detail_until", None)
 
-    # ------------------------------------------------------------------ settings (Einrichtung › Protokoll und Update)
+    # ------------------------------------------------------------------ settings (Einrichtung › System › Protokoll)
     def view(self) -> dict:
         """For /api/state – the residents' view needs the e-mail address for „E-Mail vorbereiten“."""
         settings = self.store.data.get("settings") or {}

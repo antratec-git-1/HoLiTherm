@@ -30,6 +30,15 @@ if (["wifi", "remote", "zigbee"].includes(tab)) {   // until 0.4.14 each had a t
   localStorage.setItem("heizung.tab", tab);
   localStorage.setItem("heizung.connTab", connTab);
 }
+const SYSTEM_PARTS = [["update", "Update"], ["logs", "Protokoll"], ["look", "Aussehen"], ["about", "Über"]];
+let systemTab = localStorage.getItem("heizung.systemTab");   // sub-tab of "System": one of these
+if (["logs", "about"].includes(tab)) {   // in 0.5.29 tabs of their own: „Protokoll und Update“ and „Über“
+  systemTab = tab === "about" ? "about" : "update";
+  tab = "system";
+  localStorage.setItem("heizung.tab", tab);
+  localStorage.setItem("heizung.systemTab", systemTab);
+}
+if (!SYSTEM_PARTS.some(([id]) => id === systemTab)) systemTab = "update";
 let shownTab = null;     // tab last brought into view in the tab bar
 let editing = null;      // plan in the editor: {id|null, name, days}
 let roomForm = null;     // room form in "Räume": {mode: "new"|"edit", id, name, heaters: [ids]}
@@ -62,7 +71,7 @@ let deviceTab = ["sensors", "plugs", "lights", "buttons", "cameras"].includes(lo
   ? localStorage.getItem("heizung.deviceTab") : "heaters";
 const pillRestart = {};  // Pill id -> true while it restarts after „Einrichten“
 const UPDATE_MAX_MS = 6 * 60 * 1000;   // stop waiting for an update after 6 minutes
-let updateCheck = null;  // "Nach Updates suchen" in "Protokoll und Update": {running} | {result} | {error}
+let updateCheck = null;  // "Nach Updates suchen" in "System": {running} | {result} | {error}
 let updateRun = loadUpdateRun();   // update started in this browser: {from: build, at}; survives the reload
 let loadedBuild = null;  // version|commit this page came with – another one answering means: reload
 const pending = {};      // debounced setpoint changes: cardKey -> {temp, timer}
@@ -187,7 +196,7 @@ async function refresh() {
   render();
 }
 
-// ------------------------------------------------------------------ „Aussehen“ (Einrichtung › Über; looks.js)
+// ------------------------------------------------------------------ „Aussehen“ (Einrichtung › System; looks.js)
 function recolour() {   // other colours: what gets its colour here is drawn anew – the tiles in „Kräftig“, the Heizpläne
   render();
   document.querySelectorAll(".seg").forEach(s => {   // an open editor too, but nothing half typed gets lost
@@ -205,7 +214,7 @@ async function setLook(look) {   // for everyone who opens the page
   recolour();
 }
 
-// ------------------------------------------------------------------ updates (button in "Protokoll und Update")
+// ------------------------------------------------------------------ updates (button in Einrichtung › System › Update)
 function buildOf(app) { return app ? `${app.version}|${app.commit || ""}` : ""; }
 function loadUpdateRun() {
   try { const r = JSON.parse(localStorage.getItem("heizung.update") || "null"); return r && r.from ? r : null; }
@@ -435,7 +444,7 @@ function render() {
     if (nav && (b.offsetLeft < nav.scrollLeft || b.offsetLeft + b.offsetWidth > nav.scrollLeft + nav.clientWidth))
       nav.scrollLeft = b.offsetLeft - 8;
   }
-  for (const name of ["rooms", "plans", "devices", "connections", "logs", "about"]) {
+  for (const name of ["rooms", "plans", "devices", "connections", "system"]) {
     const sec = document.getElementById("tab-" + name);
     sec.hidden = name !== tab;
     // the room view shows the same device cards as "Geräte": a hidden one is emptied, so a form is only once on the page
@@ -447,8 +456,7 @@ function render() {
   if (lampDrag || (el.contains(focus) && focus.matches("input, select"))) return;  // never disturb typing or a slider
   if (tab === "rooms") renderRooms(el);
   else if (tab === "plans") { if (!editing) renderPlans(el); }       // the editor renders itself
-  else if (tab === "about") renderAbout(el);
-  else if (tab === "logs") setHTML(el, updateCardHTML(state.app) + logsCardHTML());
+  else if (tab === "system") renderSystem(el);
   else if (tab === "connections") renderConnections(el);
   else renderDevices(el);
 }
@@ -467,9 +475,16 @@ function renderConnections(el) {   // sub-tabs Netzwerk · Heimnetz · Zigbee-Fu
   }
 }
 
-function renderAbout(el) {  // "Über": logo, what the app does, version, licence, source code
+function renderSystem(el) {   // sub-tabs Update · Protokoll · Aussehen · Über: what concerns HoLiTherm itself
+  const subtabs = `<div class="subtabs" role="tablist" aria-label="System">${SYSTEM_PARTS.map(([id, label]) =>
+    `<button data-systemtab="${id}" role="tab" aria-selected="${systemTab === id}">${label}</button>`).join("")}</div>`;
+  setHTML(el, subtabs + (systemTab === "logs" ? logsCardHTML() : systemTab === "look" ? lookCardHTML()
+    : systemTab === "about" ? aboutCardHTML() : updateCardHTML(state.app)));
+}
+
+function aboutCardHTML() {   // "Über": logo, what the app does, version, licence, source code
   const app = state.app || {};
-  setHTML(el, `<div class="card about">
+  return `<div class="card about">
     <img class="about-logo" src="logo.jpg" width="800" height="800" alt="HoLiTherm-Logo">
     <p class="about-lead"><b>${esc(app.name)}</b> steuert Licht und Heizung im eigenen Zuhause und zeigt, wie viel Strom
       die Geräte verbrauchen. Es arbeitet mit Thermotec-Heizungen (AeroFlow mit FlexiSmart-Pro-Regler),
@@ -484,13 +499,12 @@ function renderAbout(el) {  // "Über": logo, what the app does, version, licenc
     <p class="muted">HoLiTherm ist ein unabhängiges Projekt und kein Produkt von Thermotec, SONOFF, Shelly, IKEA,
       Philips Hue, Aqara, Raspberry Pi oder anderen Herstellern, deren Geräte es nutzt. Die genannten Marken gehören
       ihren Inhabern.</p>
-  </div>
-  ${lookCardHTML()}`);
+  </div>`;
 }
 
-// ------------------------------------------------------------------ „Protokoll speichern“ (Haustechnik; Protokoll und Update)
+// ------------------------------------------------------------------ „Protokoll speichern“ (Haustechnik; Einrichtung › System)
 let logsBusy = false;   // the file is being put together
-let logsEmail = null;   // the e-mail address being typed in Einrichtung › Protokoll und Update (null: as saved)
+let logsEmail = null;   // the e-mail address being typed in Einrichtung › System › Protokoll (null: as saved)
 
 function fmtBytes(n) {
   if (n == null) return "–";
@@ -598,7 +612,7 @@ async function logsSettings(body) {
   render();
 }
 function logsEmailSave() {
-  const input = document.querySelector('#tab-logs [data-lfield="email"]');
+  const input = document.querySelector('#tab-system [data-lfield="email"]');
   return logsSettings({ email: (input ? input.value : logsEmail ?? "").trim() });
 }
 
@@ -2379,7 +2393,7 @@ function powerCardHTML() {
   const max = Math.max(0, ...d.devices.map(x => x.wh || 0)), t = d.total;
   const notes = [];
   if (t.wh != null) notes.push("Gezählt ist nur, was durch die Steckdosen fließt – nicht der ganze Haushalt. Antippen zeigt die Viertelstunden.");
-  if (d.before && d.running && d.before.cut != null)
+  if (d.before && d.running && d.before.cut != null && d.devices.some(x => x.wh != null && x.before_wh != null))
     notes.push(`Verglichen wird mit der gleichen Zeit davor – bis ${powerCutText(d.before.cut, d)}.`);
   if (d.before && d.devices.some(x => x.wh != null && x.before_wh == null))
     notes.push("Einen Vergleich gibt es, sobald eine Steckdose beide Male fast durchgehend gemessen hat.");
@@ -7621,6 +7635,13 @@ document.addEventListener("click", e => {
     connTab = t.dataset.conntab;
     localStorage.setItem("heizung.connTab", connTab);
     openConnTab();
+    render();
+    return;
+  }
+  if (t.dataset.systemtab) {
+    systemTab = t.dataset.systemtab;
+    localStorage.setItem("heizung.systemTab", systemTab);
+    document.activeElement.blur();   // out of the e-mail address: render() leaves a field alone that is being typed in
     render();
     return;
   }

@@ -1,4 +1,4 @@
-"""Updates per Knopf (Einrichtung › Protokoll und Update): die neueste freigegebene Version finden und einspielen lassen.
+"""Updates per Knopf (Einrichtung › System › Update): die neueste freigegebene Version finden und einspielen lassen.
 
 Die App hat keine Rechte am Programmordner. Für ein Update legt sie nur update-request.json in ihren
 Datenordner. holitherm-update.path startet daraufhin als root das install.py der installierten

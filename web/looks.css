@@ -1,4 +1,4 @@
-/* „Aussehen“ (Einrichtung › Über): the looks of the page. Every colour has a name here; style.css uses only the names.
+/* „Aussehen“ (Einrichtung › System): the looks of the page. Every colour has a name here; style.css uses only the names.
    A look is chosen for the whole household (data-look on <html>, written by the server), light or dark by each device
    (data-shade, set by looks.js before the first picture). The small pictures of the choice carry both on themselves, so
    a block has to work anywhere on the page – not only on :root.
