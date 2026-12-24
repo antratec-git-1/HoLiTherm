@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import APP_NAME, COPYRIGHT, LICENSE, REPO_URL, __version__
+from . import APP_NAME, COPYRIGHT, LICENSE, REPO_URL, __version__, netzbild
 from .access import COOKIE, SetupAccess
 from .kamera import Cameras, Live
 from .remote import Remote
@@ -143,6 +143,7 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c
         ("POST", r"/api/remote/down", lambda m, b, r: t.down(r.local_ip()), SETUP),
         ("POST", r"/api/remote/logout", lambda m, b, r: t.logout(r.local_ip()), SETUP),
         ("PUT", r"/api/remote/mode", lambda m, b, r: t.set_mode(b.get("mode"), r.local_ip()), SETUP),
+        ("GET", r"/api/network", lambda m, b, r: netzbild.look(s, z, w), SETUP),   # „Netzwerk“: everything in one picture
         ("GET", r"/api/zigbee", lambda m, b, r: z.view(), SETUP),
         ("POST", r"/api/zigbee/refresh", lambda m, b, r: z.refresh(), SETUP),
         ("POST", r"/api/zigbee/install", lambda m, b, r: z.install(), SETUP),

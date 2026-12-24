@@ -1,5 +1,5 @@
-"""„Funknetz prüfen“ (Einrichtung › Verbindungen › Zigbee-Funk, ab 0.5.17): welches Gerät über welche Station funkt, wo
-der Funk schwach ist und was dagegen hilft.
+"""„Funknetz prüfen“ (Einrichtung › Verbindungen › Netzwerk, ab 0.5.17): welches Gerät über welche Station funkt, wo der
+Funk schwach ist und was dagegen hilft.
 
 Im Zigbee-Netz reichen die Geräte am Stromnetz (Steckdosen, Lampen) Nachrichten weiter. Ein Gerät mit Batterie hängt
 immer an einer solchen Station oder direkt am Stick des Pi, und es bleibt dort, bis es sie verliert. Welche das ist,
@@ -21,7 +21,8 @@ Funkchip dieses Sticks (EFR32MG24, der niedrigere Werte meldet als sein Vorgäng
 um 40 ohne merkliche Verzögerung ankommen (Mai 2026).
 
 Hier steht nur die Auswertung, ohne Verbindung und ohne Uhr: read() nimmt aus der Karte, was die App braucht, view()
-macht daraus die Liste für die Seite und die Tipps, summary() die Zeile für das Protokoll.
+macht daraus die Liste für die Seite und die Tipps, summary() die Zeile für das Protokoll. raw() schreibt das Gelesene
+wieder so, wie es read() versteht: Ab 0.5.28 bleibt die letzte Karte in einer Datei, auch wenn die App neu startet.
 """
 from __future__ import annotations
 
@@ -93,10 +94,18 @@ def read(value) -> dict | None:
     return {"stick": stick, "kinds": kinds, "silent": silent, "links": links}
 
 
-def _ways(found: dict, stations: list[str]) -> dict[str, tuple[str | None, int | None]]:
-    """How each station reaches the stick: (the station it goes over – None: directly –, the weakest lqi on the way –
-    None: not known). Directly as soon as that is at least „mittel“, else over the neighbours with the best weakest
-    stretch."""
+def raw(found: dict) -> dict:
+    """What read() took from a map, written as such a map again: read() makes the very same of it."""
+    return {"nodes": [{"ieeeAddr": ieee, "type": kind, "failed": ["lqi"] if ieee in found["silent"] else []}
+                      for ieee, kind in found["kinds"].items()],
+            "links": [{"target": {"ieeeAddr": by}, "source": {"ieeeAddr": heard}, "relationship": relation, "lqi": lqi}
+                      for (by, heard), (relation, lqi) in found["links"].items()]}
+
+
+def _ways(found: dict, stations: list[str]) -> dict[str, tuple[str | None, int | None, int | None]]:
+    """How each station reaches the stick: (the station it goes over – None: directly –, the weakest lqi on the way, the
+    lqi of its own stretch: to that station, or to the stick – None: not known). Directly as soon as that is at least
+    „mittel“, else over the neighbours with the best weakest stretch."""
     stick, links = found["stick"], found["links"]
 
     def between(a: str, b: str) -> int | None:   # the worse of both directions, as far as they are known (0: not said)
@@ -117,14 +126,14 @@ def _ways(found: dict, stations: list[str]) -> dict[str, tuple[str | None, int |
             if s not in best or width > best[s][0]:
                 best[s] = (width, at)
                 todo.add(s)
-    out: dict[str, tuple[str | None, int | None]] = {}
+    out: dict[str, tuple[str | None, int | None, int | None]] = {}
     for s in stations:
         direct = between(stick, s)
         if direct is not None and direct >= FAIR or s not in best:
-            out[s] = (None, direct)
+            out[s] = (None, direct, direct)
         else:
             width, over = best[s]
-            out[s] = (None if over == stick else over, width)
+            out[s] = (None if over == stick else over, width, between(over, s))
     return out
 
 
@@ -134,7 +143,8 @@ def view(found: dict, devices: dict[str, dict], moved: set[str] = frozenset()) -
     not known any more. Returns
     - stations: the Pi first, then the plugs and lamps that answered, those with devices first – {id („pi“ or its
       address), name, kind, lqi, strength, score (to the Pi), over (the name of the station it reaches the Pi over, None:
-      directly), devices: [{id, name, kind, lqi, strength, score, also: [names of other stations that say so too]}]}
+      directly), via (that station's address), hop (the score of its own stretch, to that station or to the Pi), devices:
+      [{id, name, kind, lqi, strength, score, also: [names of other stations that say so too]}]}
     - silent: plugs and lamps that did not answer; unknown: battery devices no station knows; changed: devices that
       connected anew since – each [{id, name, kind}], the silent ones with score 0
     - stick_silent: the stick itself did not answer; worst: the weakest connection (worst()); tips: what helps (tips())."""
@@ -166,11 +176,12 @@ def view(found: dict, devices: dict[str, dict], moved: set[str] = frozenset()) -
         hang[first].append({**brief(ieee), "lqi": over[first], "strength": strength(lqi), "score": score(lqi),
                             "also": ["Pi" if s == stick else devices[s]["name"] for s in over if s != first]})
     stations = [{"id": PI, "name": "Pi", "kind": PI, "lqi": None, "strength": None, "score": None, "over": None,
-                 "devices": hang[stick]}]
+                 "via": None, "hop": None, "devices": hang[stick]}]
     for ieee in sorted(answered, key=lambda s: not hang[s]):   # as paired, those with devices first
-        over, lqi = ways[ieee]
+        over, lqi, hop = ways[ieee]
         stations.append({**brief(ieee), "lqi": lqi, "strength": strength(lqi), "score": score(lqi),
-                         "over": devices[over]["name"] if over else None, "devices": hang[ieee]})
+                         "over": devices[over]["name"] if over else None, "via": over, "hop": score(hop),
+                         "devices": hang[ieee]})
     result = {"stations": stations,
               "silent": [{**brief(ieee), "score": 0} for ieee in routers if ieee in found["silent"]],
               "unknown": unknown, "changed": [brief(ieee) for ieee in devices if ieee in moved],

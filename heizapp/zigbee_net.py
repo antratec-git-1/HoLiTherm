@@ -30,11 +30,12 @@ einmal nach ihrem Zustand (answers) – ab 0.5.2.
 
 „Funknetz prüfen“ (ab 0.5.17) bittet Zigbee2MQTT um seine Netzkarte (bridge/request/networkmap): Es fragt den Stick und
 jede Steckdose und Lampe nacheinander nach ihren Nachbarn und antwortet erst am Ende, nach bis zu zwei Minuten. Was die
-Karte sagt – welches Gerät über welche Station funkt –, liest heizapp.funknetz. Beim Suchen lässt sich seitdem auch
-sagen, über welche Station sich ein neues Gerät anmelden soll (permit_join mit device): Ein Gerät mit Batterie bleibt bei
-der Station, über die es sich angemeldet hat. Ein Gerät, das Zigbee2MQTT schon kennt, meldet sich beim neuen Anlernen nur
-zurück (device_announce); eingerichtet wird es dabei nicht noch einmal, darum bittet die App darum
-(bridge/request/device/configure).
+Karte sagt – welches Gerät über welche Station funkt –, liest heizapp.funknetz. Die letzte Karte steht ab 0.5.28 in
+zigbee-funknetz.json neben data.json, mit den Geräten, die sich seitdem neu verbunden haben: Sie gilt auch nach einem
+Neustart der App noch. Beim Suchen lässt sich seit 0.5.17 auch sagen, über welche Station sich ein neues Gerät anmelden
+soll (permit_join mit device): Ein Gerät mit Batterie bleibt bei der Station, über die es sich angemeldet hat. Ein Gerät,
+das Zigbee2MQTT schon kennt, meldet sich beim neuen Anlernen nur zurück (device_announce); eingerichtet wird es dabei
+nicht noch einmal, darum bittet die App darum (bridge/request/device/configure).
 
 „Firmware einspielen“ bittet Zigbee2MQTT darum (bridge/request/device/ota_update/update). Zigbee2MQTT antwortet erst,
 wenn das Update vorbei ist – nach 10 bis 100 Minuten. Bis dahin meldet das Gerät alle 30 Sekunden, wie weit es ist
@@ -44,6 +45,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import secrets
 import socket
@@ -332,8 +334,9 @@ def _kind(device: dict) -> str | None:
 class ZigbeeNet:
     """The connection to Zigbee2MQTT, in a thread of its own that comes back after every break."""
 
-    def __init__(self, folder: str | Path | None, retry: tuple[float, ...] = RETRY):
+    def __init__(self, folder: str | Path | None, retry: tuple[float, ...] = RETRY, kept: str | os.PathLike | None = None):
         self.folder = Path(folder) if folder else None
+        self.kept = Path(kept) if kept else None     # the last map of „Funknetz prüfen“, for after a restart
         self.retry = retry
         self.answer, self.remove_wait, self.search_time = ANSWER, REMOVE, SEARCH
         self.via_wait, self.check_least, self.check_each = VIA, CHECK_LEAST, CHECK_EACH
@@ -381,7 +384,9 @@ class ZigbeeNet:
         self.name_of = None                   # name_of(ieee, kind) -> what the app calls a device (heizapp.service)
         self._checking: float | None = None   # „Funknetz prüfen“ runs since (time.time())
         self._check_error: str | None = None  # … why the last one failed – None: it did not
-        self._map: dict | None = None         # … the last map: {began, at (time.time()), found (funknetz.read)}
+        # … the last map: {began, at (time.time()), found (funknetz.read), moved: {who connected anew since it began}}
+        self._map: dict | None = self._kept_map()
+        self._writing = threading.Lock()      # one at a time writes it into its file
         # ieee -> firmware update: {transaction, started, firmware (before), seen (last progress report), progress,
         # result: None until it is over, then {ok, message, at}}
         self._ota: dict[str, dict] = {}
@@ -630,7 +635,7 @@ class ZigbeeNet:
         ieee = info.get("ieee_address")
         if not (isinstance(ieee, str) and IEEE.fullmatch(ieee)):
             return
-        said, paired, again, now = None, False, False, time.time()
+        said, paired, again, moved, now = None, False, False, False, time.time()
         with self._lock:
             device = self._devices.get(ieee)
             if kind in ("device_joined", "device_interview") and device is None and len(self._devices) < MAX_DEVICES:
@@ -669,6 +674,11 @@ class ZigbeeNet:
                 self._ota.pop(ieee, None)
                 self._motion.pop(ieee, None)
                 said = f"Gerät {ieee} hat das Netz verlassen"
+            if self._map and ieee not in self._map["moved"] and self._anew(ieee, self._map["began"]):
+                self._map["moved"].add(ieee)
+                moved = True
+        if moved:
+            self._keep_map()
         if said:
             log.info("Zigbee: %s", said)
         if paired and self.on_paired:
@@ -868,12 +878,14 @@ class ZigbeeNet:
         with self._lock:
             self._checking, self._check_error = None, None if found else problem
             if found:
-                self._map = {"began": began, "at": now, "found": found}
+                self._map = {"began": began, "at": now, "found": found,
+                             "moved": {ieee for ieee in self._devices if self._anew(ieee, began)}}
         if found is None:
             log.warning("Zigbee: Das Funknetz ließ sich nicht prüfen – %s", problem)
             return
         log.info("Zigbee: Funknetz geprüft (%d s) – %s", round(now - began),
                  funknetz.summary(self._check_view()["result"]))
+        self._keep_map()
 
     def _check_view(self) -> dict:
         """The last check for the page: {running, seconds (since when it runs), error (why the last one failed), at (when
@@ -882,15 +894,53 @@ class ZigbeeNet:
         with self._lock:
             now, checking, error, last = time.time(), self._checking, self._check_error, self._map
             devices = {ieee: (_kind(d), self._values.get(ieee, {}).get("signal")) for ieee, d in self._devices.items()}
-            began = last["began"] if last else 0.0
-            moved = {ieee for ieee, d in self._devices.items() if self._joined.get(ieee, 0.0) > began
-                     or (d["type"] == "EndDevice" and self._announced.get(ieee, 0.0) > began)}
+            moved = set(last["moved"]) if last else set()
         named = {ieee: {"name": self._name(ieee, kind), "kind": kind, "signal": signal}
                  for ieee, (kind, signal) in devices.items()} if last else {}
         return {"running": checking is not None, "seconds": round(now - checking) if checking is not None else None,
                 "error": error,
                 "at": datetime.fromtimestamp(last["at"]).astimezone().isoformat(timespec="seconds") if last else None,
                 "result": funknetz.view(last["found"], named, moved) if last else None}
+
+    def _anew(self, ieee: str, since: float) -> bool:   # with self._lock
+        """A device that was paired or connected anew since then – a plug or a lamp finds its way by itself anyway."""
+        d = self._devices.get(ieee)
+        return d is not None and (self._joined.get(ieee, 0.0) > since
+                                  or (d["type"] == "EndDevice" and self._announced.get(ieee, 0.0) > since))
+
+    def _keep_map(self) -> None:
+        """Write the last map into its file."""
+        if self.kept is None:
+            return
+        with self._writing:
+            with self._lock:
+                last = self._map
+                text = json.dumps({"began": last["began"], "at": last["at"], "moved": sorted(last["moved"]),
+                                   "map": funknetz.raw(last["found"])}, ensure_ascii=False)
+            tmp = self.kept.with_name(f".{self.kept.name}.{secrets.token_hex(4)}.tmp")
+            try:
+                tmp.write_text(text + "\n", encoding="utf-8")
+                os.replace(tmp, self.kept)
+            except OSError as exc:
+                tmp.unlink(missing_ok=True)
+                log.warning("Zigbee: Die Prüfung des Funknetzes ließ sich nicht speichern (%s)", exc.strerror)
+
+    def _kept_map(self) -> dict | None:
+        """The last map from before the start of the app – None: none, or not readable."""
+        try:
+            if self.kept is None:
+                return None
+            saved = json.loads(self.kept.read_text(encoding="utf-8"))
+            found, began, at = funknetz.read(saved["map"]), float(saved["began"]), float(saved["at"])
+            if found is None or not 0 < began <= at < 1e11:
+                raise ValueError("no map")
+            return {"began": began, "at": at, "found": found,
+                    "moved": {ieee for ieee in saved["moved"] if IEEE.fullmatch(ieee)}}
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            log.warning("Zigbee: Die letzte Prüfung des Funknetzes lässt sich nicht lesen (%s)", type(exc).__name__)
+            return None
 
     def _name(self, ieee: str, kind: str | None) -> str:   # without self._lock: the app's names come from the service
         return (self.name_of(ieee, kind) if self.name_of else None) or funknetz.default_name(ieee, kind)

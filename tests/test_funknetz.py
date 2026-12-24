@@ -1,5 +1,6 @@
 """Tests for „Funknetz prüfen“ and „Anlernen über …“ (0.5.17): which device talks over which station, what the app advises,
-and that a device Zigbee2MQTT knows already works again after it was paired anew over another station.
+that the last check stays over a restart of the app (0.5.28), and that a device Zigbee2MQTT knows already works again after
+it was paired anew over another station.
 
 Mosquitto and Zigbee2MQTT are played by tests/fake_mqtt.py, which builds its map and its answers as Zigbee2MQTT 2.14.3
 does (read in its source on 22.12.2026) – no real network is reached. How well a station hears a device is made up; the
@@ -140,7 +141,11 @@ class MapTest(unittest.TestCase):
                                      (LAMP2, PLUG, 2, 70)]))
         self.assertEqual((result[PLUG]["over"], result[PLUG]["lqi"], result[PLUG]["strength"]), ("Lampe Bad", 95, "mittel"))
         self.assertEqual((result[LAMP2]["over"], result[LAMP2]["lqi"]), ("Flur", 70))   # two on the way
+        self.assertEqual({s: (result[s]["via"], result[s]["hop"]) for s in (PLUG, LAMP, LAMP2, "pi")},   # its own stretch
+                         {PLUG: (LAMP, 6), LAMP: (None, 9), LAMP2: (PLUG, 5), "pi": (None, None)})
         weak = self.stations(look([(STICK, PLUG, 3, 12), (LAMP, PLUG, 2, 200)]))
+        self.assertEqual({s: (weak[s]["via"], weak[s]["hop"]) for s in (PLUG, LAMP, LAMP2)},   # good to the plug, bad from there
+                         {PLUG: (None, 1), LAMP: (PLUG, 10), LAMP2: (None, None)})
         self.assertEqual((weak[PLUG]["over"], weak[PLUG]["lqi"], weak[PLUG]["strength"]), (None, 12, "schwach"))
         self.assertEqual((weak[LAMP]["over"], weak[LAMP]["strength"]), ("Flur", "schwach"))   # as weak as its weakest
         self.assertEqual((weak[LAMP2]["lqi"], weak[LAMP2]["strength"]), (None, None))   # nobody hears it: not known
@@ -210,6 +215,13 @@ class MapTest(unittest.TestCase):
         twice = funknetz.read({"nodes": nodes, "links": good["links"] + [{**good["links"][0], "lqi": 180}]})
         self.assertEqual(twice["links"], {(PLUG, TRV): (1, 180)})
 
+    def test_written_and_read_again(self):
+        """raw() writes a map that read() understands as the same – also through a file."""
+        found = funknetz.read(raw(KINDS, [(STICK, PLUG, 2, 120), (PLUG, STICK, 2, 96), (PLUG, TRV, 1, 255), (LAMP2, EYE, 1, 0)],
+                                  silent={LAMP}))
+        self.assertEqual(found["silent"], {LAMP})
+        self.assertEqual(funknetz.read(json.loads(json.dumps(funknetz.raw(found)))), found)
+
     def test_the_line_for_the_protocol(self):
         result = look([(STICK, EYE, 1, 146), (STICK, PLUG, 2, 12), (LAMP2, PLUG, 2, 90), (STICK, LAMP2, 2, 80),
                        (PLUG, TRV, 1, 255), (LAMP2, TRV, 1, 9)], silent={LAMP})
@@ -234,7 +246,8 @@ class Base(unittest.TestCase):
                         plug(PLUG), light(LAMP, "floalt"), light(LAMP2, "floalt")])
         (self.tmp / "zigbee-mqtt.json").write_text(json.dumps(
             {"host": "127.0.0.1", "port": self.broker.port, "user": "holitherm", "password": PASSWORD}))
-        self.zigbee = Zigbee(self.tmp, poll=0.01)
+        self.kept = self.tmp / "zigbee-funknetz.json"
+        self.zigbee = Zigbee(self.tmp, poll=0.01, kept=self.kept)
         self.zigbee.again_settle = 0.02
         self.net = self.zigbee.net
         self.net.retry, self.net.answer = (0.05,), 2.0
@@ -354,6 +367,89 @@ class CheckTest(Base):
         result = self.checked()["result"]
         self.assertEqual(result["changed"], [])
         self.assertEqual([d["id"] for d in next(s for s in result["stations"] if s["id"] == PLUG)["devices"]], [TRV, EYE])
+        self.z2m.scan_each = 0.1
+        self.zigbee.check()               # … while it runs: some stations may have answered before that
+        until(lambda: len(self.asked("networkmap")) == 3)
+        self.z2m.reconnect(TRV, LAMP)
+        done = until(lambda: not self.check()["running"] and self.check())
+        self.assertEqual([d["id"] for d in done["result"]["changed"]], [TRV])
+
+
+class KeptTest(Base):
+    """The last check stays when the app starts anew – after an update, after a power cut."""
+
+    def saved(self) -> dict:
+        return json.loads(self.kept.read_text(encoding="utf-8")) if self.kept.exists() else {"at": None, "moved": []}
+
+    def checked(self) -> dict:   # … and wait until it is in the file, a moment after the page sees it
+        done = super().checked()
+        until(lambda: self.saved()["at"] == self.net._map["at"])
+        return done
+
+    def anew(self, ieee: str, station: str | None = None) -> None:
+        self.z2m.reconnect(ieee, station)
+        until(lambda: ieee in self.saved()["moved"])
+
+    def again(self) -> dict:
+        """The app starts anew: what it says of the check, before and after Zigbee2MQTT answered."""
+        self.net.stop()
+        self.zigbee = Zigbee(self.tmp, poll=0.01, kept=self.kept)
+        self.net = self.zigbee.net
+        self.net.retry = (0.05,)
+        self.addCleanup(self.net.stop)
+        first = self.check()
+        self.net.start()
+        until(lambda: self.net.problem() is None and len(self.zigbee.view()["net"]["devices"]) == 7)
+        self.service.attach_zigbee(self.net)
+        self.assertEqual((self.check()["at"], self.check()["error"]), (first["at"], None))
+        return self.check()
+
+    def test_after_a_restart(self):
+        self.z2m.radio = {(STICK, PLUG): 88, (PLUG, STICK): 104, (PLUG, TRV): 30}
+        self.z2m.asleep.add(LAMP2)
+        before = self.checked()
+        self.assertEqual([d["id"] for d in before["result"]["silent"]], [LAMP2])
+        self.assertEqual(self.again(), before)
+
+    def test_what_connected_anew_before_the_restart(self):
+        self.checked()
+        self.anew(EYE, PLUG)
+        self.assertEqual([d["id"] for d in self.again()["result"]["changed"]], [EYE])
+        self.anew(TRV)   # … and one after it
+        self.assertEqual({d["id"] for d in self.again()["result"]["changed"]}, {EYE, TRV})
+        self.assertEqual(self.checked()["result"]["changed"], [])   # a new check knows them all
+        self.assertEqual(self.again()["result"]["changed"], [])
+
+    def test_no_check_no_file(self):
+        with self.assertNoLogs("heizapp", "WARNING"):
+            self.assertIsNone(self.again()["result"])
+        self.z2m.reconnect(EYE, PLUG)
+        until(lambda: self.net._announced.get(EYE))
+        self.assertFalse(self.kept.exists())
+
+    def test_a_file_the_app_cannot_read(self):
+        self.checked()
+        good = self.saved()
+        for wrong in ("", "{", "[]", "{}", *(json.dumps({**good, **change}) for change in (
+                {"map": {}}, {"map": None}, {"began": good["at"] + 1}, {"began": 0}, {"at": "gestern"}, {"at": 1e12},
+                {"moved": None}, {"moved": [7]}))):
+            self.kept.write_text(wrong, encoding="utf-8")
+            with self.assertLogs("heizapp", "WARNING") as said:
+                self.assertIsNone(Zigbee(self.tmp, kept=self.kept).net._map, wrong)
+            self.assertIn("Die letzte Prüfung des Funknetzes lässt sich nicht lesen", said.output[0])
+        self.kept.write_text(json.dumps({**good, "moved": ["../x", EYE]}), encoding="utf-8")
+        self.assertEqual(Zigbee(self.tmp, kept=self.kept).net._map["moved"], {EYE})
+
+    def test_a_place_that_takes_no_file(self):
+        self.net.kept = self.tmp / "gibt-es-nicht" / "zigbee-funknetz.json"
+        with self.assertLogs("heizapp", "WARNING") as said:
+            self.assertTrue(super().checked()["result"])
+            until(lambda: said.output)
+        self.assertIn("ließ sich nicht speichern", said.output[0])
+        self.net.kept = None
+        with self.assertNoLogs("heizapp", "WARNING"):
+            self.assertTrue(super().checked()["result"])
+            self.net._keep_map()
 
 
 class ViaTest(Base):

@@ -20,8 +20,8 @@ let dialog = null;       // open dialog: {title, text, fields, buttons, onSubmit
 let pinPromise = null;   // a PIN dialog that is already open
 let setupIdleTimer = null;
 let tab = localStorage.getItem("heizung.tab") || "rooms";
-let connTab = localStorage.getItem("heizung.connTab") || "wifi";   // sub-tab of "Verbindungen": "wifi" | "zigbee" |
-                                                                  // "matter" | "camera" | "remote"
+let connTab = localStorage.getItem("heizung.connTab") || "network";   // sub-tab of "Verbindungen": "network" | "wifi" |
+                                                                     // "zigbee" | "matter" | "camera" | "remote"
 if (["wifi", "remote", "zigbee"].includes(tab)) {   // until 0.4.14 each had a tab of its own
   connTab = tab;
   tab = "connections";
@@ -51,7 +51,7 @@ let addFlow = null;      // „+ Gerät hinzufügen“ in "Geräte" or in a room
                          // heater, home: the room it was opened in (chosen at „Wohin?“; „Fertig“ leads back there), via:
                          // „Anlernen über“ – "" (any station), "pi" or the address of a plug or a lamp –, choosing: its
                          // list is open, problem: why the search did not open, again: {ieee, name, vendor} of a device
-                         // the app knows, to be paired anew, back: true – then back to „Funknetz“}
+                         // the app knows, to be paired anew, back: true – then back to „Netzwerk“}
 let pillForm = null;     // „Einrichten“ of a Pill: {pill, at: "search"|sensor id, mode}
 const calibHours = {};   // Kalibrierlauf: sensor id -> duration (hours) chosen before „starten“
 let camSheet = null;     // the live picture that is open: {id, stop: AbortController while it runs}
@@ -337,16 +337,18 @@ function openTab() {   // what the chosen tab needs fresh from the Pi
 }
 
 // „Verbindungen“: how the Pi itself is connected – each part only on the Pi, set up with the installer
-const CONN_PARTS = [["wifi", "Heimnetz"], ["zigbee", "Zigbee-Funk"], ["matter", "Matter"], ["camera", "Kameras"],
-  ["remote", "Fernwartung"]];
-function connTabs() { return state ? CONN_PARTS.map(([id]) => id).filter(id => state.app[id]) : []; }
+const CONN_PARTS = [["network", "Netzwerk"], ["wifi", "Heimnetz"], ["zigbee", "Zigbee-Funk"], ["matter", "Matter"],
+  ["camera", "Kameras"], ["remote", "Fernwartung"]];
+function connTabs() {   // „Netzwerk“: the picture of all of it, wherever there can be Zigbee
+  return state ? CONN_PARTS.map(([id]) => id).filter(id => state.app[id === "network" ? "zigbee" : id]) : [];
+}
 
 function openConnTab() {
   const parts = connTabs();
   if (parts.length && !parts.includes(connTab)) connTab = parts[0];
   if (connTab === "wifi") openWifiTab();
   else if (connTab === "remote") openRemoteTab();
-  else if (["zigbee", "matter", "camera"].includes(connTab)) openZigbeeTab();   // all three come with api/zigbee
+  else openZigbeeTab();   // the rest comes with api/zigbee – „Netzwerk“ with api/network too (loadZigbee)
 }
 
 function setHTML(el, html) {  // only touch the DOM if something changed (keeps open dropdowns and focus)
@@ -436,12 +438,12 @@ function render() {
   else renderDevices(el);
 }
 
-function renderConnections(el) {   // sub-tabs Heimnetz · Zigbee-Funk · Matter · Kameras · Fernwartung – the ones this Pi has
+function renderConnections(el) {   // sub-tabs Netzwerk · Heimnetz · Zigbee-Funk · Matter · … – the ones this Pi has
   const parts = connTabs();
   const label = Object.fromEntries(CONN_PARTS);
   const subtabs = parts.length > 1 ? `<div class="subtabs" role="tablist" aria-label="Verbindung">${parts.map(id =>
     `<button data-conntab="${id}" role="tab" aria-selected="${connTab === id}">${label[id]}</button>`).join("")}</div>` : "";
-  setHTML(el, subtabs + (connTab === "wifi" ? wifiHTML() : connTab === "remote" ? remoteHTML()
+  setHTML(el, subtabs + (connTab === "network" ? networkHTML() : connTab === "wifi" ? wifiHTML() : connTab === "remote" ? remoteHTML()
     : connTab === "matter" ? matterHTML() : connTab === "camera" ? cameraHTML() : zigbeeHTML()));
   if (connTab === "wifi" && wifiFocus) {
     wifiFocus = false;
@@ -769,6 +771,24 @@ const ICONS = {   // drawn for this app: a radiator (heaters and thermostats), a
     'M15.8 8.2a5.4 5.4 0 0 1 0 7.6"/><path d="M5.2 5.2a9.6 9.6 0 0 0 0 13.6M18.8 5.2a9.6 9.6 0 0 1 0 13.6"/></svg>',
   camera: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" ' +
     'stroke-linejoin="round"><rect x="2.4" y="6.4" width="13.4" height="11.2" rx="2.6"/><path d="M15.8 10.7l5.8-3v8.6l-5.8-3"/></svg>',
+  button: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" ' +
+    'stroke-linejoin="round"><rect x="4.4" y="2.8" width="15.2" height="18.4" rx="3"/><path d="M4.4 12h15.2M12 5.8v3"/>' +
+    '<circle cx="12" cy="16.6" r="1.5"/></svg>',
+  router: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" ' +
+    'stroke-linejoin="round"><rect x="2.8" y="12.8" width="18.4" height="7" rx="2"/><path d="M6.8 12.8V5M17.2 12.8V5' +
+    'M6.6 16.3h.01M10 16.3h.01M13.8 16.3h3.6"/></svg>',
+  thread: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">' +
+    '<circle cx="12" cy="5.2" r="2.3"/><circle cx="5.2" cy="17.4" r="2.3"/><circle cx="18.8" cy="17.4" r="2.3"/>' +
+    '<path d="M10.9 7.3l-4.5 8M13.1 7.3l4.5 8M7.6 17.4h8.8"/></svg>',
+  unknown: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" ' +
+    'stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.4 9.6a2.7 2.7 0 1 1 3.9 2.4c-.8.4-1.3.9-1.3 1.7M12 ' +
+    '16.9h.01"/></svg>',
+  device: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" ' +
+    'stroke-linejoin="round"><rect x="4.6" y="4.6" width="14.8" height="14.8" rx="3.4"/><circle cx="12" cy="12" r="2.2"/></svg>',
+  pi: '<svg viewBox="0 0 48 34" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" ' +
+    'stroke-linejoin="round"><rect x="2" y="2" width="40" height="30" rx="4"/><path d="M8 7h20" stroke-width="2.6" ' +
+    'stroke-dasharray=".1 4"/><rect x="14" y="13.5" width="10" height="10" rx="1.6"/><path d="M36 7.5h10v6H36zM36 17h10v6H36z' +
+    'M9 32v-3.4M31 28.5h.01"/></svg>',
 };
 const CHEVRON = '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9.5l6 6 6-6" fill="none" ' +
   'stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -5408,10 +5428,10 @@ function addReset() {   // leave the guide or go back to „Was?“: searches an
 }
 
 function closeAdd() {
-  const back = addFlow && addFlow.back;   // opened from „Funknetz“: back there
+  const back = addFlow && addFlow.back;   // opened from „Netzwerk“: back there
   addReset();
   addFlow = null;
-  if (back) { tab = "connections"; connTab = "zigbee"; }
+  if (back) { tab = "connections"; connTab = "network"; loadZigbee(); }
   invalidate();
   render();
 }
@@ -6432,6 +6452,7 @@ function zigbeeLive() {
 async function loadZigbee() {
   try { zigbee = await api("GET", "api/zigbee"); zigbeeError = null; }
   catch (e) { zigbeeError = e.message; }
+  if (networkInView()) await loadNetwork();
   // still not running after half a minute: ask the Pi – if it fails, systemd knows and the page shows its messages
   if ((zigbeeStarting() || routerStarting() || matterStarting() || cameraStarting()) && !zigbeeBusy()
       && Date.now() - zigbeeAsked > 30000) zigbeeDo("refresh", { quiet: true });
@@ -6447,10 +6468,10 @@ function followZigbee() {
   zigbeeEvery = every;
 }
 
-function zigbeeInView() {   // „Verbindungen“ › „Zigbee-Funk“, „Matter“ and „Kameras“ – and „Geräte“ and a room, which show
-                            // the devices and add new ones
+function zigbeeInView() {   // „Verbindungen“ › „Netzwerk“, „Zigbee-Funk“, „Matter“ and „Kameras“ – and „Geräte“ and a room,
+                            // which show the devices and add new ones
   return view === "setup" && (tab === "devices" || (tab === "rooms" && roomView != null)
-    || (tab === "connections" && ["zigbee", "matter", "camera"].includes(connTab)));
+    || (tab === "connections" && ["network", "zigbee", "matter", "camera"].includes(connTab)));
 }
 
 async function openZigbeeTab() {  // fresh state from the Pi: the stick may have been plugged in since
@@ -6735,12 +6756,13 @@ function zigbeeNetHTML(z) {
         ${z.restarted ? `<dt>Zuletzt neu gestartet</dt><dd>${esc(zigbeeRestartedText(z.restarted))}</dd>` : ""}
       </dl>
       ${online ? `<p class="hint">Die Geräte stehen unter „Geräte“. Ein neues Thermostat oder eine neue Steckdose lernst du dort
-        mit „+ Gerät hinzufügen“ an.</p>` : ""}
+        mit „+ Gerät hinzufügen“ an. Welches Gerät über welches funkt und wie gut, zeigt „Netzwerk“.</p>` : ""}
       ${zigbeeStarting() ? `<p class="hint">Das dauert etwa eine halbe Minute.</p>` : ""}
       ${s.failed ? `<p class="error-text">Zigbee2MQTT startet nicht${stickIn ? "" : " – der Stick steckt nicht"}.</p>` : ""}
       ${s.log ? `<details><summary>Meldungen von Zigbee2MQTT</summary><pre class="zigbee-log">${esc(s.log)}</pre></details>` : ""}
       ${net.broker === "error" && net.problem ? `<p class="error-text">${esc(net.problem)}</p>` : ""}
-      <div class="row">${buttons}${count === 0 && !s.failed ? b("setup", "Funkkanal ändern …") : ""}</div>`;
+      <div class="row">${buttons}${count === 0 && !s.failed ? b("setup", "Funkkanal ändern …") : ""}${online && count
+        ? '<button data-conntab="network">Netzwerk ansehen</button>' : ""}</div>`;
   }
   const done = j && j.action === "firmware" && !zigbeeRunning() && ["done", "failed"].includes(j.state) &&
     j.id !== zigbeeSeen && j.finished && Date.now() - Date.parse(j.finished) < 60 * 60 * 1000;
@@ -6864,70 +6886,152 @@ function zigbeeHTML() {   // „Verbindungen“ › „Zigbee-Funk“: programs,
   if (!z) return `<div class="card"><p class="${zigbeeError ? "error-text" : "searching"}">${esc(zigbeeError || "Frage den Pi …")}</p></div>`;
   if (!z.supported) return `<div class="card"><p>Zigbee gibt es nur, wenn HoLiTherm mit dem
     Installationsbefehl auf dem Raspberry Pi läuft.</p></div>`;
-  return zigbeeStatusHTML(z) + zigbeeNetHTML(z) + radioNetHTML(z)
+  return zigbeeStatusHTML(z) + zigbeeNetHTML(z)
     + (connTabs().includes("matter") ? "" : threadHTML(z) + threadRouterHTML(z)) + zigbeeAboutHTML();
 }
 
-// „Funknetz“ (from 0.5.17): which device talks over which station, where the radio is weak and what helps against it
-// (heizapp.funknetz). Only „Funknetz prüfen“ asks the network – meanwhile its devices react late.
+// ------------------------------------------------------------------ „Netzwerk“ („Verbindungen“, from 0.5.28)
+// The Pi and everything that talks with it in one picture, as a router shows its network (heizapp.netzbild): on the left the
+// Pi, from it a line to each device – solid: a cable, dashed: radio –, and on the line how good the radio is, 0 … 10. What
+// talks over a plug or a lamp hangs on that. Below it „Funknetz prüfen“: only that asks the Zigbee network for its ways.
+let network = null;         // what api/network answered: {pi, zigbee, unknown, home, thread}
+let networkError = null;
+
+function networkInView() { return view === "setup" && tab === "connections" && connTab === "network"; }
+
+async function loadNetwork() {
+  try { network = await api("GET", "api/network"); networkError = null; }
+  catch (e) { networkError = e.message; }
+}
+
+// kind -> [what it is, its icon, its list in „Geräte“, how its card is marked there]
+const NET_KINDS = { thermostat: ["Thermostat", "heater", "heaters", "heater"], heater: ["Heizung", "heater", "heaters", "heater"],
+  plug: ["Steckdose", "plug", "plugs", "plug"], light: ["Lampe", "light", "lights", "light"],
+  button: ["Schalter", "button", "buttons", "button"], detector: ["Bewegungsmelder", "motion", "sensors", "detector"],
+  climate: ["Raumfühler", "sensor", "sensors", "sensor"], camera: ["Kamera", "camera", "cameras", "camera"], bridge: ["", "router"] };
+
+function networkHTML() {
+  if (!network) return `<div class="card netz-card"><p class="${networkError ? "error-text" : "searching"}">${
+    esc(networkError || "Frage den Pi …")}</p></div>`;
+  const n = network, home = n.home, check = (zigbee && zigbee.net && zigbee.net.check) || {};
+  const router = [home.ssid ? `WLAN „${home.ssid}“` : "", home.gateway ? `Router ${home.gateway}` : ""].filter(Boolean).join(" · ");
+  const rows = n.zigbee.map(d => netItemHTML(d));
+  if (n.unknown.length) rows.push(netRowHTML({ link: null }, `<span class="netz-box">${netIcon("unknown")}<span
+      class="netz-text"><b>Weg noch nicht bekannt</b><span class="muted">${esc(check.running ? "wird gerade geprüft …"
+      : n.pi.zigbee && n.pi.zigbee.up === false ? "Zigbee läuft gerade nicht."
+      : !check.result ? "„Funknetz prüfen“ zeigt, wer über wen funkt." : "Das Gerät einmal benutzen, dann noch einmal prüfen.")}</span>${
+      check.result || check.running ? "" : radioButtonHTML(true)}</span></span>`, n.unknown.map(x => ({ ...x, link: null }))));
+  rows.push(netRowHTML(home, `<button class="netz-box" ${connTabs().includes("wifi") ? 'data-conntab="wifi"' : "disabled"}>${
+    netIcon("router")}<span class="netz-text"><b>Heimnetz</b><span class="muted">${esc(router || "Router")}</span></span></button>`,
+    home.devices));
+  if (n.thread.length) rows.push(netRowHTML({ link: null }, `<span class="netz-box">${netIcon("thread")}<span class="netz-text"><b>Thread</b><span
+    class="muted">Matter-Geräte mit eigenem Funknetz</span></span></span>`, n.thread));
+  return `<div class="card netz-card">
+      ${networkError ? `<p class="error-text">${esc(networkError)}</p>` : ""}
+      <div class="netz">${netPiHTML(n)}<ul class="netz-tree netz-root">${rows.join("")}</ul></div>
+      <p class="hint netz-legend"><span class="netz-sample cable"></span>Kabel <span class="netz-sample"></span>Funk – die Zahl
+        sagt, wie gut: 0 = kein Empfang, 10 = sehr gutes Signal. Ab 4 reicht es. Ohne Zahl: Das Gerät sagt es nicht.</p>
+    </div>${zigbee ? radioNetHTML(zigbee) : ""}`;
+}
+
+function netPiHTML(n) {   // the Pi itself: its address and how it is connected
+  const z = n.pi.zigbee, t = n.pi.thread, home = n.home;
+  const facts = [["Heimnetz", home.link === "lan" ? "mit Kabel" : home.link === "wifi" ? "über WLAN" : ""],
+    ["Zigbee", !z ? "" : z.up ? `Kanal ${z.channel || "?"}` : z.up === null ? "verbindet sich …" : "läuft gerade nicht"],
+    ["Thread", !t ? "" : t.up ? "bereit" : "kein Netz"]];
+  return `<div class="netz-pi"><div class="netz-pi-in"><span class="netz-pi-icon" aria-hidden="true">${ICONS.pi}</span>
+    <p><b>${esc(state.app.name)}</b><span data-nolink>${esc(n.pi.address || "")}</span></p>
+    <dl>${facts.filter(f => f[1]).map(f => `<div><dt>${f[0]}</dt><dd>${esc(f[1])}</dd></div>`).join("")}</dl></div></div>`;
+}
+
+function netItemHTML(n, depth = 1, over = "") {   // one device and what talks over it; on a narrow phone the third row is not moved
+                                                 // in any further: there the words say over which station it goes
+  const [word, icon, list] = NET_KINDS[n.kind] || ["", "device"], has = w => n.name.toLowerCase().includes(w.toLowerCase());
+  const words = [word && !has(word) ? word : "", n.room && !has(n.room) ? n.room : "", n.note].filter(Boolean).join(" · ");
+  const body = `${netIcon(icon, n.gone)}<span class="netz-text"><b>${esc(n.name)}</b>${words ? `<span class="muted">${esc(words)}</span>`
+    : ""}${depth > 2 ? `<span class="muted netz-via">über „${esc(over)}“</span>` : ""}${n.gone
+    ? `<span class="netz-gone">${esc(n.gone)}</span>` : ""}</span>`;
+  return netRowHTML(n, list && n.id ? `<button class="netz-box" data-action="net-open" data-kind="${n.kind}" data-id="${esc(n.id)}">${
+    body}</button>` : `<span class="netz-box">${body}</span>`, n.devices, depth);
+}
+
+function netRowHTML(n, box, devices = [], depth = 1) {   // the line to it, the thing itself, and the lines on from there
+  return `<li class="netz-item${devices.length ? " netz-more" : ""}">${netLinkHTML(n)}${box}${devices.length
+    ? `<ul class="netz-tree">${devices.map(d => netItemHTML(d, depth + 1, n.name)).join("")}</ul>` : ""}</li>`;
+}
+
+const NET_LINKS = { zigbee: "Zigbee", wifi: "WLAN", lan: "Kabel", thread: "Thread" };
+function netLinkHTML(n) {   // the line, on it how good the radio is (a cable: how fast), below it what it is
+  const s = n.score, cable = n.link === "lan", good = n.gone || s == null ? "" : s >= 7 ? "good" : s >= 4 ? "fair" : "weak";
+  const says = n.link == null ? "" : cable ? (n.speed ? speedText(n.speed) : "")
+    : waveIcon(good ? { good: 3, fair: 2, weak: 1 }[good] : 0) + (s == null ? "" : s);
+  const words = [NET_LINKS[n.link] || "", n.gone || (s == null ? "" : `Funk ${s} von 10`)].filter(Boolean).join(", ");
+  return `<span class="netz-link ${cable ? "cable" : good}" role="img" aria-label="${esc(words || "Weg nicht bekannt")}">${
+    says ? `<span class="netz-says">${says}</span>` : ""}${n.link ? `<span class="netz-over">${NET_LINKS[n.link]}</span>` : ""}</span>`;
+}
+
+function netIcon(name, gone = false) { return `<span class="netz-icon${gone ? " gone" : ""}" aria-hidden="true">${ICONS[name]}</span>`; }
+
+function waveIcon(lit) {   // a dot and three waves, as many of them lit as the radio is good
+  const wave = (r, on) => `<path ${on ? "" : 'class="dim" '}d="M${10 - r * .7} ${12 - r * .7}a${r} ${r} 0 0 1 ${r * 1.4} 0"/>`;
+  return `<svg viewBox="0 0 20 14" aria-hidden="true"><circle cx="10" cy="12" r="1.6"/>${[4, 7, 10].map((r, i) => wave(r, i < lit)).join("")}</svg>`;
+}
+
+function speedText(mbit) { return mbit >= 1000 ? `${String(mbit / 1000).replace(".", ",")} Gbit/s` : `${mbit} Mbit/s`; }
+
+function goToDevice(kind, id) {   // from the picture to the device's card in „Geräte“
+  const [, , list, mark] = NET_KINDS[kind];
+  closeRoom();
+  tab = "devices";
+  localStorage.setItem("heizung.tab", tab);
+  deviceTab = list;
+  localStorage.setItem("heizung.deviceTab", deviceTab);
+  if (deviceFilter !== "all") {   // a room chosen there must not hide it
+    deviceFilter = "all";
+    localStorage.setItem("heizung.deviceFilter", deviceFilter);
+  }
+  openTab();
+  render();
+  setTimeout(() => {
+    const el = document.querySelector(`#tab-devices [data-${mark}="${CSS.escape(id)}"]`);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, 60);
+}
+
+// „Funknetz prüfen“ (from 0.5.17, heizapp.funknetz): how good the Zigbee radio is as a whole, and what helps where it is weak.
+// Only the button asks the network – meanwhile its devices react late.
 function radioNetHTML(z) {
   const c = z.net && z.net.check;
   if (!zigbeeReady() || !c || !zigbeeDevices().length) return "";
-  const s = c.seconds || 0, button = c.result ? "Noch einmal prüfen" : "Funknetz prüfen";
-  return `<div class="card radio-net"><div class="card-head"><h2>Funknetz</h2></div>
-    <p>Geräte mit Batterie funken direkt zum Pi oder über eine Zigbee-Steckdose oder Lampe in ihrer Nähe. Hier siehst du, wer
-      über wen funkt und wo der Funk schwach ist.</p>
+  const s = c.seconds || 0;
+  return `<div class="card radio-net"><div class="card-head"><h2>Zigbee-Funknetz</h2></div>
+    <p>Geräte mit Batterie funken direkt zum Pi oder über eine Zigbee-Steckdose oder Lampe in ihrer Nähe. Die Prüfung zeigt im
+      Bild, wer über wen funkt, und sagt, wo der Funk schwach ist.</p>
     ${c.running ? `<p class="searching"><b>Das Funknetz wird geprüft …</b> <span class="muted">seit ${Math.floor(s / 60)}:${
         String(s % 60).padStart(2, "0")}</span></p>
       <p class="muted">Das dauert bis zu zwei Minuten, mit einer Lampe ohne Strom auch länger. So lange reagieren die
         Zigbee-Geräte träge oder gar nicht. Du kannst diese Seite verlassen.</p>`
     : `${c.error ? `<p class="error-text">Das Prüfen hat nicht geklappt: ${esc(c.error)}</p>` : ""}
       ${c.result ? radioResultHTML(c) : ""}
-      <div class="row"><button class="${c.result ? "" : "primary"}" data-action="radio-check" ${zigbeeBusy() ? "disabled" : ""}>${
-        button}</button></div>`}</div>`;
+      <div class="row">${radioButtonHTML()}</div>`}</div>`;
+}
+
+function radioButtonHTML(small = false) {
+  const c = zigbee && zigbee.net && zigbee.net.check;
+  if (!c || !zigbeeReady()) return "";
+  return `<button class="${[small ? "small" : "", c.result ? "" : "primary"].join(" ").trim()}" data-action="radio-check" ${
+    zigbeeBusy() ? "disabled" : ""}>${c.result ? "Noch einmal prüfen" : "Funknetz prüfen"}</button>`;
 }
 
 function radioResultHTML(c) {
-  const r = c.result, names = list => list.map(d => `„${d.name}“`).join(", ");
-  const kind = d => {   // what it is, unless its name says so already: „Flur“ is a lamp
-    const word = { thermostat: "Thermostat", plug: "Steckdose", light: "Lampe", button: "Schalter", detector: "Melder",
-      climate: "Fühler" }[d.kind];
-    return word && !d.name.toLowerCase().includes(word.toLowerCase()) ? word : "";
-  };
-  const line = (d, score, more = "") => `<li><span>${esc(d.name)}${kind(d) || more ? ` <span class="muted">${
-    esc([kind(d), more].filter(Boolean).join(" · "))}</span>` : ""}</span>${radioScore(score)}</li>`;
-  const over = s => s.over ? `zum Pi vermutlich über „${s.over}“` : "";
-  const way = s => `<li><span class="muted">${esc(over(s) || "zum Pi")}</span>${radioScore(s.score)}</li>`;
-  const device = d => line(d, d.score, d.also.length ? `vielleicht auch über ${d.also.map(x => x === "Pi" ? "den Pi" : `„${x}“`).join(", ")}` : "");
-  const row = (dot, title, text, lines = "", what = "") => `<li><span class="dot ${dot}"></span><span class="hname"><b>${
-    esc(title)}</b>${what ? ` <span class="muted">${what}</span>` : ""}${text ? `<span class="muted zigbee-facts">${esc(text)}</span>` : ""}${
-    lines ? `<ul class="radio-devices">${lines}</ul>` : ""}</span></li>`;
-  const used = r.stations.filter(s => s.id === "pi" || s.devices.length), free = r.stations.filter(s => !used.includes(s));
-  const all = r.stations.flatMap(s => s.devices);
+  const r = c.result, all = r.stations.flatMap(s => s.devices), w = r.worst;
   const again = t => t.again.map(id => all.find(d => d.id === id)).filter(d => d && d.kind);   // a device the app has a guide for
   const tips = r.tips.map(t => `<li>${esc(t.text)}${again(t).length ? `<div class="row">${again(t).map(d => `<button class="small"
       data-action="radio-again" data-ieee="${esc(d.id)}">„${esc(d.name)}“ neu anlernen …</button>`).join("")}</div>` : ""}</li>`);
-  const w = r.worst;
   return `<p class="muted">Geprüft am ${esc(fmtTime(c.at))}</p>
     ${w ? `<p class="radio-worst"><b>Ergebnis: ${w.score} von 10</b> <span class="muted">Das ist die schwächste Verbindung: ${esc(w.text)}.</span></p>` : ""}
-    <p class="hint">0 = kein Empfang, 10 = sehr gutes Signal. Ab 4 reicht es, darunter ist der Funk schwach.</p>
     ${tips.length ? `<div class="wifi-note"><p><b>${tips.length === 1 ? "Tipp" : "Tipps"}</b></p><ul class="radio-tips">${tips.join("")}</ul></div>`
-      : w ? '<div class="wifi-note ok"><p>✓ Kein schwacher Funk gefunden.</p></div>' : ""}
-    <ul class="net-list zigbee-list">${used.map(s => row(s.strength === "schwach" ? "on" : "ok", s.id === "pi" ? "Direkt am Pi" : s.name,
-        s.id === "pi" && !s.devices.length ? "kein Gerät mit Batterie" : "",
-        (s.id === "pi" ? "" : way(s)) + s.devices.map(device).join(""), kind(s))).join("")}
-      ${free.length ? row("ok", "Ohne Gerät mit Batterie", "Funk zum Pi", free.map(s => line(s, s.score, over(s))).join("")) : ""}
-      ${r.silent.length ? row("offline", "Keine Antwort", "", r.silent.map(d => line(d, d.score, "ohne Strom?")).join("")) : ""}
-      ${r.unknown.length ? row("", "Weg unbekannt", r.silent.length || r.stick_silent
-        ? "vielleicht über eine Station, die nicht geantwortet hat" : "das Gerät einmal benutzen, dann noch einmal prüfen",
-        r.unknown.map(d => line(d, null)).join("")) : ""}
-      ${r.changed.length ? row("on", "Seit der Prüfung neu verbunden", `${names(r.changed)} – noch einmal prüfen zeigt den neuen Weg`) : ""}</ul>
-    ${all.some(d => d.score == null && !d.also.length) ? '<p class="hint">Steht bei einem Gerät keine Zahl, hat seine Station sie nicht gesagt.</p>' : ""}`;
-}
-
-function radioScore(n) {   // how good the radio is, 0 … 10 (heizapp.funknetz.score) – null: not known
-  return `<span class="radio-score ${n == null ? "" : n >= 7 ? "good" : n >= 4 ? "fair" : "weak"}" title="${
-    n == null ? "nicht bekannt" : `Funk ${n} von 10`}">${n == null ? "–" : n}</span>`;
+      : w ? '<div class="wifi-note ok"><p>✓ Kein schwacher Funk gefunden.</p></div>' : ""}`;
 }
 
 async function radioCheck() {
@@ -7519,6 +7623,7 @@ document.addEventListener("click", e => {
     case "via-open": if (addFlow) addFlow.choosing = true; invalidate(); return render();
     case "via-pick": return pickVia(t.dataset.via);
     case "radio-check": return radioCheck();
+    case "net-open": return goToDevice(t.dataset.kind, t.dataset.id);
     case "radio-again": return openAgain(t.dataset.ieee, true);
     case "scan-run": return scan && scan.running ? undefined : runScan(null);
     case "scan-other": return runScan(scanNet.trim() || null);

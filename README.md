@@ -191,7 +191,9 @@ App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener 
   deckt Sommer-/Winterzeit ab). Ohne Internet stellt der Regler sie nicht selbst um.
 - **Verbindungen** (Tab, nur auf dem Raspberry Pi, ab 0.4.15): **Heimnetz**, **Zigbee-Funk** und **Fernwartung** an
   einem Ort – bis 0.4.14 waren das die drei Tabs „WLAN“, „Zigbee“ und „Fernwartung“. Ab 0.5.20 dazu **Matter**, ab
-  0.5.25 **Kameras**.
+  0.5.25 **Kameras**, ab 0.5.28 ganz vorn **Netzwerk**.
+- **Netzwerk** (ab 0.5.28): alle Geräte in einem Bild wie in der Übersicht eines Routers – wer über wen mit dem Pi
+  spricht und wie gut, von 0 bis 10. Siehe [Netzwerk](#netzwerk-alle-geräte-in-einem-bild).
 - **WLAN** („Verbindungen“ → „Heimnetz“): Netze in der Nähe suchen, mit Passwort verbinden, gespeicherte
   WLANs vergessen – siehe [WLAN einrichten](#wlan-einrichten).
 - **Fernwartung** („Verbindungen“ → „Fernwartung“): den Pi mit Tailscale aus der Ferne erreichbar machen, um einem
@@ -201,9 +203,9 @@ App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener 
   installieren, aktualisieren und entfernen und Zigbee mit einem Funkkanal einrichten; Thermostate unter „Geräte“
   anlernen und wieder entfernen. Angelernte Thermostate sind Heizungen der App wie die AeroFlow: Raum, Temperatur,
   Ein/Aus, Boost, Heizplan, Kalibrierung, dazu vier Arten zu regeln (Ab Werk, Sanft, Stufen, Gleichmäßig) und neue
-  Firmware per Knopf – siehe [Zigbee-Thermostate](#zigbee-thermostate-in-arbeit). Ab 0.5.17 zeigt **Funknetz prüfen**
-  dort, welches Gerät über welche Steckdose oder Lampe funkt und wo der Funk schwach ist – siehe
-  [Funknetz](#zigbee-funknetz-prüfen-und-gezielt-anlernen).
+  Firmware per Knopf – siehe [Zigbee-Thermostate](#zigbee-thermostate-in-arbeit). Ab 0.5.17 findet **Funknetz prüfen**
+  heraus, welches Gerät über welche Steckdose oder Lampe funkt und wo der Funk schwach ist (ab 0.5.28 unter „Netzwerk“).
+  Siehe [Funknetz](#zigbee-funknetz-prüfen-und-gezielt-anlernen).
 - **Matter** (ab 0.5.20, in Arbeit): unter „Verbindungen“ → „Matter“ das Matter-Programm einrichten, anhalten und
   entfernen, dazu der Thread-Stick und der Thread-Router; Steckdosen und Lampen mit Matter unter „Geräte“ anlernen – siehe
   [Matter-Geräte](#matter-geräte).
@@ -920,10 +922,44 @@ mit diesen Unterschieden:
   Versuch der App kam nach 24 Sekunden an. Ab Werk lief sein eigener Wochenplan, und der erste Heizplan der App
   schaltete ihn aus. Solange er nach seinem eigenen Fühler regelt, meldet er dessen Wert zusätzlich als 0 °C; die App
   zeigt ab 0.5.23 den richtigen. Mit 0.5.24 kam der Heizplan beim ersten Versuch in 3 Sekunden auf ihm an, und er führt
-  ihn seitdem selbst. Auf die Frage nach neuer Firmware kam „keine da“.
-- **Nur simuliert geprüft** (`tests/test_w600.py`): dass er zur Wechselzeit selbst umschaltet, das Nachsehen und der
-  Boost ohne den Pi, das Einspielen einer Firmware, dass die App den Wochenplan ab Werk von selbst ausschaltet, Regeln
-  nach dem Raumfühler, „Ventil einmessen“ und Kalibrieren.
+  ihn seitdem selbst: Zur Wechselzeit schaltete er von allein um, abends um 22 Uhr auf 15 °C und morgens um 6 Uhr auf
+  20 °C. Auf die Frage nach neuer Firmware kam „keine da“.
+- **Nur simuliert geprüft** (`tests/test_w600.py`): das Nachsehen und der Boost ohne den Pi, das Einspielen einer
+  Firmware, dass die App den Wochenplan ab Werk von selbst ausschaltet, Regeln nach dem Raumfühler, „Ventil einmessen“
+  und Kalibrieren.
+
+## Netzwerk: alle Geräte in einem Bild
+
+Ab 0.5.28. *Einrichtung › Verbindungen › Netzwerk* zeigt, wie alles zusammenhängt – ähnlich der Heimnetz-Übersicht eines
+Routers: links der Pi mit seiner Adresse, von ihm gehen Linien zu den Geräten. Ein Tipp auf ein Gerät öffnet seine Karte
+unter *Geräte*.
+
+- **Die Linien:** Durchgezogen ist ein Kabel, gestrichelt ist Funk. Unter der Linie steht, womit das Gerät spricht
+  (Zigbee, WLAN, Kabel, Thread), darüber, wie gut der Funk auf diesem Stück ist: **0 heißt kein Empfang, 10 sehr gutes
+  Signal, ab 4 reicht es**. Ab 7 ist die Linie grün, ab 4 gelb, darunter rot und gepunktet. Am Kabel steht das Tempo.
+- **Ohne Zahl** ist eine Linie, wenn das Gerät nicht sagt, wie gut es empfängt. Das ist bei den AeroFlow-Heizungen, bei
+  Kameras und bei Matter-Geräten so.
+- **Zigbee:** Was über eine Steckdose oder Lampe funkt, steht hinter ihr. Welchen Weg ein Gerät nimmt, weiß die App erst
+  nach **Funknetz prüfen** (der Knopf steht unter dem Bild, siehe [nächster
+  Abschnitt](#zigbee-funknetz-prüfen-und-gezielt-anlernen)). Vorher stehen alle Zigbee-Geräte unter „Weg noch nicht
+  bekannt“, danach nur die, die keine Station genannt hat oder die sich seither neu verbunden haben.
+- **Heimnetz:** Dahinter steht alles, was der Pi über den Router erreicht, dazu der Name des WLANs und die Adresse des
+  Routers. **Ob ein Gerät am Router selbst oder an einem Repeater hängt, weiß die App nicht** – das zeigt nur der
+  Router. Hat eine Shelly-Steckdose auch Matter, steht sie nur einmal da.
+- **Thread:** Matter-Geräte mit eigenem Funknetz. Ob sie über den Thread-Router dieses Pi oder über den eines Apple TV
+  oder HomePod gehen, weiß die App nicht.
+- **Rot mit „keine Verbindung“** ist, was die App gerade nicht erreicht. Bei Schaltern und Kameras merkt sie das nicht:
+  Ein Schalter schläft zwischen zwei Drücken, und mit einer Kamera spricht sie nur, solange jemand das Bild ansieht.
+- **Woher die Zahl im WLAN kommt:** Shelly-Steckdosen und Shelly Pills sagen bei jeder Abfrage, wie stark sie das WLAN
+  hören (RSSI in dBm), beim Pi steht es im Linux-Kern. 10 ist ab −50 dBm, 7 ab −67, 4 ab −76, 2 ab −85. WLAN und Zigbee
+  messen verschieden; gleich ist, was die Zahl bedeutet.
+- **Es kostet keinen Funk:** Das Bild entsteht aus dem, was die App ohnehin weiß. Sie fragt dafür kein Gerät.
+- **Geprüft:** nur simuliert, mit `tests/test_netzbild.py` und in der Demo in Chromium und WebKit (der Technik von
+  Safari), auf Handy- und Mac-Breite. Noch nicht geprüft: auf einem echten Pi und auf einem echten iPhone.
+- **Schnittstelle** (mit PIN): `GET /api/network` nennt unter `pi` den Pi selbst, unter `zigbee`, `home.devices` und
+  `thread` die Geräte und unter `unknown` die mit unbekanntem Weg. Je Gerät: `id`, `name`, `kind`, `room`, `link`
+  (`zigbee`, `wifi`, `lan`, `thread`), `score` (0 bis 10), `gone` (warum es nicht erreichbar ist), `note` und `devices`
+  (was über dieses Gerät geht).
 
 ## Zigbee-Funknetz prüfen und gezielt anlernen
 
@@ -932,17 +968,20 @@ oder über eine **Station** in seiner Nähe: eine Zigbee-Steckdose oder eine Zig
 Nachrichten weiter. Beim Anlernen sucht es sich eine davon aus und bleibt bei ihr, bis es sie verliert. Hängt ein
 Thermostat an einer Lampe, die jemand an der Wand ausschaltet, hat es so lange keine Verbindung.
 
-- **Funknetz prüfen** (*Einrichtung › Verbindungen › Zigbee-Funk*, Karte „Funknetz“): Zigbee2MQTT fragt den Stick und
-  jede Steckdose und Lampe nacheinander, welche Geräte sie hören. Das dauert bis zu zwei Minuten, mit einer Lampe ohne
-  Strom auch länger, und so lange reagieren die Zigbee-Geräte träge oder gar nicht. Darum prüft die App nur auf den Knopf,
-  nie von selbst – und nicht, während Geräte gesucht werden oder eine Firmware eingespielt wird. Die Seite darf dabei zu.
-- **Was dann da steht:** zuerst, was direkt am Pi hängt, dann jede Station mit den Geräten, die über sie funken. Bei jeder
-  Station steht auch ihr Funk zum Pi oder über welche andere sie vermutlich geht – Steckdosen und Lampen suchen sich
-  ihren Weg selbst und wechseln ihn. Wer nicht antwortet, steht unter „Keine Antwort“ (meist eine Lampe ohne Strom), ein
-  Gerät, das keine Station nennt, unter „Weg unbekannt“ und eins, das sich seither neu verbunden hat, unter „Seit der
-  Prüfung neu verbunden“.
-- **Von 0 bis 10** (ab 0.5.18): Wie gut der Funk ist, steht als Zahl bei jedem Gerät und jeder Station – 0 heißt kein
-  Empfang (keine Antwort), 10 sehr gut. Ab 4 reicht er, darunter ist er schwach. Oben steht das **Ergebnis**: die Zahl der
+- **Funknetz prüfen** (*Einrichtung › Verbindungen › Netzwerk*, unter dem Bild; bis 0.5.27 unter *Zigbee-Funk*):
+  Zigbee2MQTT fragt den Stick und jede Steckdose und Lampe nacheinander, welche Geräte sie hören. Das dauert bis zu zwei
+  Minuten, mit einer Lampe ohne Strom auch länger, und so lange reagieren die Zigbee-Geräte träge oder gar nicht. Darum
+  prüft die App nur auf den Knopf, nie von selbst – und nicht, während Geräte gesucht werden oder eine Firmware
+  eingespielt wird. Die Seite darf dabei zu.
+- **Was dann da steht:** Im [Bild](#netzwerk-alle-geräte-in-einem-bild) hängt jedes Gerät an der Station, über die es
+  funkt, und an jeder Linie steht, wie gut der Funk auf diesem Stück ist (bis 0.5.27 war das eine Liste). Steckdosen und
+  Lampen suchen sich ihren Weg selbst und wechseln ihn; geht eine vermutlich über eine andere, steht „Weg geschätzt“
+  dabei. Wer nicht antwortet, ist rot mit „keine Antwort bei der Prüfung“ (meist eine Lampe ohne Strom). Ein Gerät, das
+  keine Station nennt, und eins, das sich seither neu verbunden hat, steht unter „Weg noch nicht bekannt“.
+- **Die letzte Prüfung bleibt** (ab 0.5.28), auch wenn die App oder der Pi neu startet oder ein Update kommt. Sie liegt
+  in `zigbee-funknetz.json` neben `data.json`. Bis 0.5.27 war sie nach jedem Neustart weg.
+- **Von 0 bis 10** (ab 0.5.18): Wie gut der Funk ist, steht als Zahl an jeder Linie – 0 heißt kein Empfang (keine
+  Antwort), 10 sehr gut. Ab 4 reicht er, darunter ist er schwach. Unter dem Bild steht das **Ergebnis**: die Zahl der
   schwächsten Verbindung im Netz und welche das ist. Die Zahl kommt aus dem Messwert der Funkchips (LQI, höchstens 255):
   4 ab 40, 7 ab 100, 10 ab 200. Ab 40 nennt die Hilfe von Zigbee2MQTT eine Verbindung brauchbar; der SONOFF MG24 meldet
   niedrigere Werte als sein Vorgänger, und nach SONOFFs Messung kommen Befehle auch damit ohne merkliche Verzögerung an.
@@ -971,10 +1010,10 @@ Thermostat an einer Lampe, die jemand an der Wand ausschaltet, hat es so lange k
 - **Schnittstelle** (mit PIN): `POST /api/zigbee/check` startet die Prüfung und antwortet sofort (409, wenn gerade etwas
   anderes läuft); `POST /api/zigbee/search` nimmt neben `on` auch `via`: `"pi"` oder die IEEE-Adresse einer Steckdose oder
   Lampe. In `GET /api/zigbee` steht unter `net.check`: `running`, `seconds`, `error`, `at` und `result` – mit `stations`
-  (je Station `id`, `name`, `kind`, `lqi`, `strength`, `score`, `over` und ihre `devices`), `silent`, `unknown`,
-  `changed`, `stick_silent`, `worst` (die schwächste Verbindung: `score` und `text`) und `tips`; unter `net.search.via`
-  die gewählte Station. Im [Protokoll](#protokoll-wenn-etwas-schiefgeht)
-  steht jede Prüfung in einer Zeile mit den gemessenen Zahlen.
+  (je Station `id`, `name`, `kind`, `lqi`, `strength`, `score`, `over` und ihre `devices`, ab 0.5.28 auch `via`, die
+  Station davor, und `hop`, die Zahl für das Stück bis zu ihr), `silent`, `unknown`, `changed`, `stick_silent`, `worst`
+  (die schwächste Verbindung: `score` und `text`) und `tips`; unter `net.search.via` die gewählte Station. Im
+  [Protokoll](#protokoll-wenn-etwas-schiefgeht) steht jede Prüfung in einer Zeile mit den gemessenen Zahlen.
 
 ## Zigbee-Steckdosen mit Strommessung
 
@@ -1230,8 +1269,8 @@ ihrer eigenen App und in Apple Home bleibt die Kamera, wie sie ist.
   mit nachgebauten Kameras: Einrichten, Hinzufügen nur mit der IP (auch an den Stellen der anderen Hersteller), das
   Livebild in Chromium und in WebKit (der Technik von Safari), zwei Zuschauer, ein falsches Passwort, eine Kamera ohne
   Strom, ein Neustart der App mitten im Bild, Anhalten und Entfernen. Auf einem echten Pi 4 war das Kamera-Programm in 6
-  Sekunden eingerichtet, und eine **echte Aqara G100** war beim ersten Versuch in der App; 20 Sekunden ihres Bildes
-  laufen in Chromium und in WebKit. **Noch nicht geprüft: Kameras anderer Marken, ein echtes iPhone und ein Bild über
+  Sekunden eingerichtet, und eine **echte Aqara G100** war beim ersten Versuch in der App; mit 0.5.27 läuft ihr Livebild
+  auch in Safari auf einem Mac. **Noch nicht geprüft: Kameras anderer Marken, ein echtes iPhone und ein Bild über
   mehrere Tage.**
 
 ## Strom der Steckdosen in Viertelstunden
@@ -1760,7 +1799,12 @@ verhalten, prüfen die Tests nicht. „Funknetz prüfen“ und das gezielte Anle
 schwächste Verbindung (ab 0.5.18), ein Gerät, das zwei Stationen nennen, Werte, die nichts sagen, eine Karte, die keine ist –, und mit dem nachgebauten Zigbee2MQTT eine Lampe ohne Strom,
 ein Neustart mitten in der Prüfung, die Suche nur über eine Station, eine Station, die nicht antwortet, und ein Schalter,
 ein Fühler und ein Thermostat, die es beim neuen Anlernen schon kennt: Was am Thermostat eingestellt war, kommt danach
-zurück, auch wenn es zum Anlernen ausgeschaltet wurde. Wie ein echtes Netz antwortet, prüfen die Tests nicht. Das Aufspielen der Stick-Firmware (ab 0.5.3) prüft `tests/test_stick.py` mit
+zurück, auch wenn es zum Anlernen ausgeschaltet wurde; ab 0.5.28 auch, dass die letzte Prüfung einen Neustart der App
+übersteht und eine beschädigte Datei nichts aufhält. Wie ein echtes Netz antwortet, prüfen die Tests nicht. Das Bild
+unter „Netzwerk“ (ab 0.5.28) prüft `tests/test_netzbild.py`: mit erfundenen Dateien des Linux-Kerns, womit der Pi im
+Heimnetz hängt, die Zahl fürs WLAN, wer hinter wem steht, Geräte ohne Strom, den Moment gleich nach dem Start und einmal
+die ganze App mit nachgebauten Geräten von allem etwas. Wie es gezeichnet wird, prüfen die Tests nicht. Das Aufspielen
+der Stick-Firmware (ab 0.5.3) prüft `tests/test_stick.py` mit
 einem Stick, den `tests/fake_stick.py` auf einer Pseudo-Konsole nachbaut – EmberZNet mit ASH und EZSP, danach der
 Gecko-Bootloader mit seinem Menü und XMODEM –, auch einen Stick mit neuerem EZSP, einen, der schon im Flash-Modus
 wartet, verlorene Blöcke, ein Aufspielen, das einmal oder zweimal abbricht, eine Datei, die er nicht annimmt, einen

@@ -1734,6 +1734,7 @@ class Service:
         self._log_pill(pill)
         self._pill_status[pill["id"]] = {
             "online": True, "since": None, "mode": pill["mode"], "firmware": pill["firmware"], "update": pill["update"],
+            "rssi": pill.get("rssi"),
             "probes": probes, "error": "Die Pill ist mit einem Passwort geschützt – ihre Messwerte lassen sich nicht "
                                        "lesen." if pill["protected"] else None}
         data = self.store.snapshot()
@@ -3287,6 +3288,13 @@ class Service:
             return None
         return {"state": "ON" if r["on"] else "OFF", "power": r.get("power"), "energy_today": r.get("energy_today"),
                 "power_on_behavior": r.get("after_outage"), "heard": r.get("heard")}
+
+    def strengths(self) -> dict[str, float]:
+        """How well the Shellys hear the WLAN (dBm), as each said it at its last reading: WLAN plugs by their id, Pills by
+        theirs. Only those that answer – for „Netzwerk“ (heizapp.netzbild)."""
+        said = {pid: r.get("rssi") for pid, r in list(self._wifi_plugs.items()) if self._wifi_plug(pid)}
+        said.update((pill, p.get("rssi")) for pill, p in list(self._pill_status.items()) if p.get("online"))
+        return {key: dbm for key, dbm in said.items() if dbm is not None}
 
     def _wifi_plug_error(self, pid: str) -> str | None:
         """What is wrong with a WLAN plug, in words for the page – None if nothing (or not read yet since the start)."""

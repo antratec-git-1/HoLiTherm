@@ -280,7 +280,7 @@ def _camera(value) -> dict | None:
 
 class Zigbee:
     def __init__(self, folder: str | os.PathLike | None, poll: float = 0.25, router: ThreadRouter | None = None,
-                 matter: MatterNet | None = None, camera: Program | None = None):
+                 matter: MatterNet | None = None, camera: Program | None = None, kept: str | os.PathLike | None = None):
         self.folder = Path(folder) if folder else None
         self.poll, self.pickup, self.answer, self.times = poll, PICKUP, ANSWER, dict(TIMES)
         self._lock = threading.Lock()                 # guards the fields below
@@ -301,7 +301,7 @@ class Zigbee:
         self.again_settle, self.again_wait = AGAIN_SETTLE, AGAIN_WAIT
         self._fresh: dict[str, float] = {}         # ieee -> when it was paired (monotonic): to be asked once
         self._asking = False                       # a thread asks them
-        self.net = ZigbeeNet(self.folder)   # Zigbee2MQTT itself, over Mosquitto
+        self.net = ZigbeeNet(self.folder, kept=kept)   # Zigbee2MQTT itself, over Mosquitto – kept: its last map
         self.net.on_counters = self._counters
         self.net.on_paired = self._paired
         self.net.on_again = self._again
@@ -575,7 +575,7 @@ class Zigbee:
         return {"zigbee": self.view()}
 
     def check(self) -> dict:
-        """„Funknetz prüfen“ (Einrichtung › Verbindungen › Zigbee-Funk): which device talks over which station. Answers at
+        """„Funknetz prüfen“ (Einrichtung › Verbindungen › Netzwerk): which device talks over which station. Answers at
         once, the page follows it (GET /api/zigbee: net.check) – it takes up to two minutes."""
         self._require()
         with self._lock:

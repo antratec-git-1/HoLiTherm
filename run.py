@@ -97,7 +97,8 @@ def main() -> int:
     updater, wifi = Updater(args.update_dir), Wifi(args.wifi_dir)
     router = ThreadRouter(args.thread_dir, Path(args.data).resolve().with_name("thread-router.json"))
     remote, camera = Remote(args.remote_dir), Program(args.camera_dir)
-    zigbee = Zigbee(args.zigbee_dir, router=router, matter=MatterNet(args.matter_dir, router), camera=camera)
+    zigbee = Zigbee(args.zigbee_dir, router=router, matter=MatterNet(args.matter_dir, router), camera=camera,
+                    kept=Path(args.data).resolve().with_name("zigbee-funknetz.json"))
     service.attach_zigbee(zigbee.net)   # the thermostats paired in Zigbee2MQTT are heaters too
     service.attach_matter(zigbee.matter)   # and the plugs and lamps paired in the Matter program are the app's
     service.attach_cameras(Cameras(service.store, camera, remote, Path(args.data).resolve().with_name(LOGINS)))

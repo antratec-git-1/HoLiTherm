@@ -837,15 +837,90 @@ button.danger-solid { background: var(--danger-fill); border-color: var(--danger
 .add-via { margin: 10px 0; }   /* „Anlernen über“ */
 .add-via p { margin: 0; }
 .silent-help { display: block; margin-top: 4px; font-size: 14px; }
-.net-list .radio-devices { list-style: none; margin: 6px 0 0; padding: 0; }   /* „Funknetz“: what hangs on a station */
-.net-list .radio-devices li { flex-wrap: nowrap; justify-content: space-between; padding: 3px 0; border: 0; }
-.net-list .radio-devices .muted { margin-left: 0; }
-.radio-score { flex: none; min-width: 30px; padding: 2px 6px; border-radius: 8px; text-align: center; font-weight: 700;
-               font-variant-numeric: tabular-nums; background: var(--bg); }   /* 0 … 10 */
-.radio-score.good { background: color-mix(in srgb, var(--ok) 18%, var(--card)); }
-.radio-score.fair { background: var(--accent-soft); }
-.radio-score.weak { background: color-mix(in srgb, var(--danger) 22%, var(--card)); }
 .radio-worst { margin: 10px 0 4px; }
 .radio-worst b { display: block; font-size: 20px; }
 .radio-tips { margin: 0; padding-left: 20px; }
 .radio-tips li { margin: 0 0 8px; }
+
+/* „Netzwerk“: the Pi, and lines from it to everything that talks with it – solid: a cable, dashed: radio. Narrow: the Pi on
+   top, what hangs on a station below it. Wide: from left to right, as a router shows it. Every row is at least 52px high,
+   its line runs at 26px, through the middle of the symbol. */
+.netz-card { grid-column: 1 / -1; }
+.netz-pi { background: var(--primary); color: var(--on-primary); border-radius: 12px; padding: 14px 16px; }
+[data-shade="dark"] .netz-pi { background: var(--bg); background: color-mix(in srgb, var(--primary) 24%, var(--card)); color: var(--text); }
+.netz-pi-in { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+.netz-pi-icon svg { display: block; width: 58px; height: 41px; }
+.netz-pi p { margin: 0; }
+.netz-pi p b { display: block; font-size: 19px; line-height: 1.2; }
+.netz-pi dl { display: flex; flex-wrap: wrap; gap: 2px 18px; flex: 1 1 100%; margin: 0; font-size: 14px; }
+.netz-pi dl div { display: flex; gap: 6px; }
+.netz-pi dt { font-weight: 700; color: inherit; }
+.netz-pi dd { margin: 0; }
+.netz-tree { list-style: none; margin: 0; padding: 0; }
+.netz-root { padding-left: 22px; }
+.netz-item { position: relative; display: grid; grid-template-columns: 54px minmax(0, 1fr); align-items: start; }
+.netz-item::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; border-left: 2px solid var(--pill-line); }
+.netz-item:last-child::before { bottom: auto; height: 27px; }
+.netz-item > .netz-tree { grid-column: 2; margin-left: 18px; }   /* from the symbol above down to these */
+.netz-link { position: relative; height: 52px; color: var(--off); }
+.netz-link::before { content: ""; position: absolute; left: 0; right: 0; top: 26px; border-top: 2px dashed currentColor; }
+.netz-link.cable { color: var(--pill-line); }
+.netz-link.cable::before { border-top-style: solid; }
+.netz-link.good { color: var(--ok); }
+.netz-link.fair { color: var(--heat); }
+.netz-link.weak { color: var(--danger); }
+.netz-link.weak::before { border-top-style: dotted; }
+.netz-says { position: absolute; left: 3px; right: 0; bottom: 28px; text-align: center; white-space: nowrap; font-size: 14px;
+             line-height: 16px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.netz-says svg { width: 18px; height: 13px; margin-right: 3px; vertical-align: -1px; fill: none; stroke: currentColor; stroke-width: 1.9;
+                 stroke-linecap: round; }
+.netz-says svg circle { fill: currentColor; stroke: none; }
+.netz-says svg .dim { opacity: .3; }
+.netz-link.cable .netz-says { font-size: 12px; }
+.netz-over { position: absolute; left: 3px; right: 0; top: 30px; text-align: center; font-size: 11px; line-height: 14px; color: var(--muted); }
+.netz-box { position: relative; display: flex; align-items: flex-start; min-height: 52px; width: 100%; padding: 6px 4px 6px 5px; border: 0;
+            border-radius: 10px; background: none; color: inherit; font: inherit; text-align: left; }
+button.netz-box { cursor: pointer; }
+button.netz-box:disabled { opacity: 1; cursor: default; }
+.netz-icon { flex: none; width: 28px; height: 28px; margin: 6px 8px 0 0; color: var(--sym-off); }
+.netz-icon svg { display: block; width: 28px; height: 28px; }
+.netz-icon.gone { color: var(--danger); }
+.netz-text { flex: 0 1 auto; min-width: 0; line-height: 1.3; overflow-wrap: anywhere; }
+.netz-text b { display: block; }
+.netz-text .muted, .netz-gone { display: block; font-size: 13px; }
+.netz-gone { color: var(--danger); }
+.netz-text button { margin: 4px 0; }
+button.netz-box:not(:disabled) .netz-text b { color: var(--primary); }
+button.netz-box:hover:not(:disabled) .netz-text b { text-decoration: underline; }
+.netz-more > .netz-box::after { content: ""; position: absolute; left: 18px; top: 42px; bottom: 0; border-left: 2px solid var(--pill-line); }
+.netz-legend { margin-top: 14px; }
+.netz-sample { display: inline-block; width: 26px; margin: 0 4px 0 0; border-top: 2px dashed var(--ok); vertical-align: middle; }
+.netz-sample.cable { border-top: 2px solid var(--pill-line); }
+.netz-text .netz-via { display: none; }
+@media (max-width: 479px) {   /* the third row hangs on the same trunk as the second, „über …“ says the rest */
+  .netz-root { padding-left: 10px; }
+  .netz-item { grid-template-columns: 48px minmax(0, 1fr); }
+  .netz-tree .netz-tree .netz-tree { margin-left: -48px; }
+  .netz-tree .netz-tree .netz-more > .netz-box::after { left: -48px; top: 27px; }
+  .netz-text .netz-via { display: block; }
+}
+@media (min-width: 760px) {   /* a station and what hangs on it side by side */
+  .netz-root { padding-left: 0; margin-left: 22px; }
+  .netz-item { grid-template-columns: 74px minmax(0, 1fr); }
+  .netz-root > .netz-item { grid-template-columns: 74px minmax(160px, 250px) minmax(0, 1fr); }
+  .netz-root > .netz-more > .netz-tree { grid-column: 3; margin-left: 0; }
+  .netz-root > .netz-more > .netz-tree > .netz-item:first-child::before { top: 26px; }
+  .netz-root > .netz-more > .netz-tree > .netz-item:only-child::before { display: none; }
+  .netz-root > .netz-more > .netz-box::after { position: static; flex: 1; align-self: flex-start; min-width: 10px; height: 0; margin: 20px -4px 0 8px;
+                                               border-left: 0; border-top: 2px solid var(--pill-line); }
+}
+@media (min-width: 1000px) {   /* the Pi on the left, as high as everything it carries */
+  .netz { display: flex; align-items: stretch; }
+  .netz-pi { flex: 0 0 200px; padding: 18px 16px; }
+  .netz-pi-in { position: sticky; top: 74px; display: block; }
+  .netz-pi-icon svg { width: 92px; height: 65px; margin-bottom: 14px; }
+  .netz-pi dl { display: block; margin-top: 14px; }
+  .netz-pi dl div { display: block; margin-bottom: 8px; }
+  .netz-root { flex: 1; margin-left: 0; }
+  .netz-root > .netz-item::before { display: none; }   /* the edge of the Pi is the trunk */
+}

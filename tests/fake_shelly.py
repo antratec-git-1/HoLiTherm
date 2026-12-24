@@ -93,7 +93,7 @@ class FakePill(FakeShelly):
     def __init__(self, ident: str = "shellypill-aabbccddeeff", name: str | None = None, mode: str = "onewire",
                  probes: dict | None = None, dht: tuple | None = (22.1, 48.5), password: bool = False,
                  restart_required: bool = False, update: str | None = None, in_status: bool = False, page: int = 20):
-        self.mode, self.pending = mode, None
+        self.mode, self.pending, self.rssi = mode, None, -48
         self.probes = {100: 21.4} if probes is None else dict(probes)
         self.dht = dht
         self.restart_required = restart_required
@@ -120,7 +120,7 @@ class FakePill(FakeShelly):
         st = {"ble": {}, "cloud": {"connected": False}, "pill": {},
               "sys": {"mac": self.info["mac"], "restart_required": False,
                       "available_updates": {"stable": {"version": self.update}} if self.update else {}},
-              "wifi": {"sta_ip": "127.0.0.1", "status": "got ip", "ssid": "Test", "rssi": -48}}
+              "wifi": {"sta_ip": "127.0.0.1", "status": "got ip", "ssid": "Test", "rssi": self.rssi}}
         if self.in_status:
             st.update(self.probe_components())
         return st
@@ -175,7 +175,7 @@ class FakePlug(FakeShelly):
     def __init__(self, ident: str = "shellyplugmg3-aabbccdd0001", name: str | None = None, on: bool = True,
                  power: float = 0.0, energy_wh: float = 12340.0, initial_state: str = "off", password: bool = False,
                  model: str = "S3PL-30110EU", app: str = "PlugMG3", switches: int = 1, errors: list | None = None):
-        self.on, self.load, self.energy_wh = on, power, energy_wh
+        self.on, self.load, self.energy_wh, self.rssi = on, power, energy_wh, -61
         self.initial_state = initial_state
         self.switches = switches
         self.errors = list(errors or [])
@@ -195,7 +195,7 @@ class FakePlug(FakeShelly):
     def current_status(self) -> dict:
         st = {"ble": {}, "cloud": {"connected": False}, "mqtt": {"connected": False}, "plugs_ui": {},
               "sys": {"mac": self.info["mac"], "restart_required": False, "available_updates": {}},
-              "wifi": {"sta_ip": "127.0.0.1", "status": "got ip", "ssid": "Test", "rssi": -61}}
+              "wifi": {"sta_ip": "127.0.0.1", "status": "got ip", "ssid": "Test", "rssi": self.rssi}}
         for cid in range(self.switches):
             st[f"switch:{cid}"] = self.switch_status(cid)
         return st
