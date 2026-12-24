@@ -1,0 +1,140 @@
+"""Tests for the page itself (web/): the four big tabs since 0.5.29 – Haustechnik, Video, Verbrauch, Einrichtung – and that
+its parts fit together: every place the script draws into is there, every button has something to do, and no text sends
+anyone to a place that is gone.
+
+They only read the files. How the page looks and what a tap really does, in Safari or on a phone, they do not know.
+"""
+from __future__ import annotations
+
+import re
+import unittest
+from collections import Counter
+from html.parser import HTMLParser
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PAGE = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+SCRIPT = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+LOOKS = (ROOT / "web" / "looks.js").read_text(encoding="utf-8")
+STYLE = (ROOT / "web" / "style.css").read_text(encoding="utf-8")
+
+VOID = {"meta", "link", "img", "input", "br", "hr"}
+
+
+class Tree(HTMLParser):
+    """Every element of index.html: its name, its attributes, the ids it lies in and its text."""
+
+    def __init__(self, page: str):
+        super().__init__()
+        self.found, self.open = [], []
+        self.feed(page)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        item = {"tag": tag, "attrs": attrs, "text": "", "inside": [x["attrs"].get("id") for x in self.open]}
+        self.found.append(item)
+        if tag not in VOID:
+            self.open.append(item)
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in VOID:
+            self.open.pop()
+
+    def handle_endtag(self, tag):
+        while self.open.pop()["tag"] != tag:
+            pass
+
+    def handle_data(self, data):
+        for item in self.open:
+            item["text"] += data
+
+    def with_attr(self, name: str) -> list[dict]:
+        return [x for x in self.found if name in x["attrs"]]
+
+
+TREE = Tree(PAGE)
+IDS = [x["attrs"]["id"] for x in TREE.with_attr("id")]
+
+
+def function(name: str) -> str:
+    """The source of one function of app.js, up to the brace at the start of a line that ends it."""
+    return re.search(rf"^(?:async )?function {name}\(.*?^}}", SCRIPT, re.M | re.S)[0]
+
+
+class PageTest(unittest.TestCase):
+    def test_four_big_tabs(self):
+        tabs = TREE.with_attr("data-view")
+        self.assertEqual([x["attrs"]["data-view"] for x in tabs], ["home", "video", "usage", "setup"])
+        for tab, word in zip(tabs, ("Haustechnik", "Video", "Verbrauch", "Einrichtung")):
+            self.assertEqual(tab["tag"], "button")
+            self.assertTrue(tab["text"].strip().startswith(word), tab["text"])
+            self.assertNotIn("front", tab["inside"])   # the same bar on every page, the setup too
+            self.assertNotIn("setup", tab["inside"])
+        where = {x["attrs"]["id"]: x["inside"] for x in TREE.with_attr("id")}
+        for view in ("home", "video", "usage"):   # what everyone sees lies outside the setup
+            self.assertIn("front", where[view])
+            self.assertNotIn("setup", where[view])
+        self.assertNotIn("front", where["setup"])
+        kept = re.search(r"let view = \[(.*?)\]", SCRIPT)[1]   # after a reload the same tab again
+        self.assertEqual(re.findall(r'"(\w+)"', kept), ["video", "usage", "setup"])
+
+    def test_the_tabs_of_the_setup(self):
+        tabs = TREE.with_attr("data-tab")
+        self.assertEqual([x["text"] for x in tabs],
+                         ["Räume", "Heizpläne", "Geräte", "Verbindungen", "Protokoll und Update", "Über"])
+        names = [x["attrs"]["data-tab"] for x in tabs]
+        self.assertEqual([i for i in IDS if i.startswith("tab-")], [f"tab-{n}" for n in names])   # each has its section …
+        for name in names:
+            self.assertIn("setup", next(x["inside"] for x in TREE.with_attr("id") if x["attrs"]["id"] == f"tab-{name}"))
+        drawn = re.search(r"for \(const name of \[(.*?)\]\) \{\s*const sec = document\.getElementById\(\"tab-\"", SCRIPT)[1]
+        self.assertEqual(re.findall(r'"(\w+)"', drawn), names)   # … and the script shows one and hides the others
+        self.assertIn("updateCardHTML(state.app) + logsCardHTML()", function("render"))   # the update button first
+        self.assertNotIn("updateCardHTML", function("renderAbout"))
+
+    def test_every_place_is_there(self):
+        self.assertEqual([i for i, n in Counter(IDS).items() if n > 1], [])
+        made = set(re.findall(r'\bid="([\w-]+)"', SCRIPT + LOOKS))   # drawn by the script itself
+        for name in set(re.findall(r'getElementById\("([\w-]+)"\)', SCRIPT + LOOKS)) - {"tab-"}:
+            self.assertIn(name, set(IDS) | made)
+        for name in set(re.findall(r"""querySelector(?:All)?\(["']#([\w-]+)""", SCRIPT + LOOKS)):
+            self.assertIn(name, set(IDS) | made)
+
+    def test_every_button_does_something(self):
+        asked = set(re.findall(r'data-action="([\w-]+)"', PAGE + SCRIPT + LOOKS))
+        done = set(re.findall(r'\bcase "([\w-]+)"', SCRIPT)) | set(re.findall(r'dataset\.action === "([\w-]+)"', SCRIPT))
+        self.assertGreater(len(asked), 100)
+        self.assertEqual(asked - done, set())
+
+    def test_no_picture_without_a_tap(self):
+        """„Video“ only draws cards: the picture of a camera is asked for in the sheet that a tap opens."""
+        cards = function("renderVideo")
+        self.assertIn('data-action="cam-open"', cards)
+        for picture in ("<img", "<video", "/live", "api("):
+            self.assertNotIn(picture, cards)
+        self.assertIn("state.remote.afar", cards)   # … and from afar there is not even a card
+
+    def test_no_text_names_a_place_that_is_gone(self):
+        gone = re.compile(r"Startseite|Heizungsansicht|einfachen? Ansicht|„Strom“ ›|Tab „Strom“|Einrichtung“ oben rechts")
+        files = [p for p in (ROOT / "web").iterdir() if p.suffix in (".html", ".js", ".css")]
+        files += [*(ROOT / "heizapp").glob("*.py"), ROOT / "install.py", ROOT / "freigeben.py", ROOT / "README.md"]
+        self.assertGreater(len(files), 20)
+        for path in files:
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if "bis 0.5.28" not in line:   # the README says what it was called before
+                    self.assertIsNone(gone.search(line), f"{path.name}:{number}: {line.strip()[:140]}")
+
+    def test_the_badge_is_on_haustechnik(self):
+        """The notices („… ist fertig“) are there – from the other tabs their number says so."""
+        where = {x["attrs"]["id"]: x["inside"] for x in TREE.with_attr("id")}
+        self.assertIn("home", where["notices"])
+        self.assertEqual([x["attrs"]["data-view"] for x in TREE.with_attr("data-view") if re.search(
+            rf'data-view="{x["attrs"]["data-view"]}".*?</button>', PAGE, re.S)[0].count('id="views-badge"')], ["home"])
+        for both in ("home-banner", "help-bar"):   # the red banner and the Fernhilfe above all three front tabs
+            self.assertIn("front", where[both])
+            self.assertNotIn("home", where[both])
+
+
+if __name__ == "__main__":
+    unittest.main()

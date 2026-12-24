@@ -10,7 +10,7 @@ QR-Code. Wer mit diesem Link die Anmeldung abschließt, bestimmt, in wessen Tail
 steht deshalb nur in der Einrichtung (hinter der PIN), nie in /api/state.
 
 Fernhilfe: In der Einstellung „ask“ (Vorgabe) ist Tailscale nur an, solange die Bewohner es erlaubt haben –
-„Fernhilfe erlauben“ in der Heizungsansicht schaltet es für zwei Stunden ein („on“ schaltet nur ein, was schon
+„Fernhilfe erlauben“ unter „Haustechnik“ schaltet es für zwei Stunden ein („on“ schaltet nur ein, was schon
 eingerichtet ist), danach schaltet ein Wächter es wieder aus. Erlauben und verlängern geht nur im Heimnetz, nicht
 aus der Ferne; beenden geht überall. Mit „always“ bleibt die Fernwartung dauerhaft an. Einstellung und Ende der
 Fernhilfe stehen in remote-settings.json, damit sie einen Neustart überstehen.

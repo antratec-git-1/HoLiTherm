@@ -1,8 +1,9 @@
 """PIN for the setup area ("Einrichtung").
 
-The simple view for residents needs no login: reading the state, warmer/colder, on/off and
-"back to the plan" always work. Everything that changes the setup (heaters, rooms, plans,
-calibration, clocks, the PIN itself) needs an unlocked session as soon as a PIN is set.
+The tabs in front (Haustechnik, Video, Verbrauch) need no login: reading the state, warmer/colder,
+on/off, "back to the plan", what the plugs measured always work. Everything that changes the setup
+(heaters, rooms, plans, calibration, clocks, the price, the PIN itself) needs an unlocked session as
+soon as a PIN is set.
 
 The PIN is stored as a salted PBKDF2 hash in data.json (key "settings"). Sessions live only in
 memory, so a restart of the app locks the setup again. After FREE_ATTEMPTS wrong PINs the app

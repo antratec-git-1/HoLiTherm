@@ -13,54 +13,68 @@
   <link rel="stylesheet" href="looks.css">
   <script src="looks.js"></script>
 </head>
-<body class="view-home">
-  <!-- simple view for residents: one big tile per room, no login -->
-  <div id="home">
-    <header class="home-head">
-      <div class="home-title">
-        <p class="brand"><span class="ho">Ho</span><span class="li">Li</span><span class="therm">Therm</span></p>
-        <h1>Heizung</h1>
-        <p id="clock" class="clock"></p>
-        <p id="remote-hint" class="remote-hint" hidden>Fernwartung ist eingeschaltet</p>
-      </div>
-      <button class="setup-link" data-action="open-setup">Einrichtung</button>
-    </header>
+<body class="view-front">
+  <!-- on every page: the name, the day and the time – then the four big tabs -->
+  <header class="top">
+    <h1 class="brand"><span class="ho">Ho</span><span class="li">Li</span><span class="therm">Therm</span></h1>
+    <p id="clock" class="clock"></p>
+    <p id="remote-hint" class="remote-hint" hidden>Fernwartung ist eingeschaltet</p>
+  </header>
+  <nav id="views" class="views" aria-label="Bereiche">
+    <button data-view="home" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.8 11.3 12 3.6l9.2
+      7.7M5.2 9.6v10.6h13.6V9.6M9.8 20.2v-6h4.4v6"/></svg><span>Haustechnik<small>Heizung und Licht</small></span><b
+      id="views-badge" class="views-badge" hidden></b></button>
+    <button data-view="video"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.4" y="6.4" width="13.4" height="11.2"
+      rx="2.6"/><path d="M15.8 10.7l5.8-3v8.6l-5.8-3"/></svg><span>Video<small>Kameras</small></span></button>
+    <button data-view="usage"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.6 18.9a9.2 9.2 0 1 1 14.8 0M12 13.4l3.9-4.6
+      M12 4.4v1.9M3 13.4h1.9M19.1 13.4H21"/><circle class="solid" cx="12" cy="13.6" r="1.9"/></svg><span
+      >Verbrauch<small>Strom</small></span></button>
+    <button data-view="setup"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.4 5.3
+      L10.6 2.4 13.4 2.4 13.6 5.3A6.9 6.9 0 0 1 15.7 6.1L17.8 4.2 19.8 6.2 17.9 8.3A6.9 6.9 0 0 1 18.7 10.4
+      L21.6 10.6 21.6 13.4 18.7 13.6A6.9 6.9 0 0 1 17.9 15.7L19.8 17.8 17.8 19.8 15.7 17.9A6.9 6.9 0 0 1 13.6 18.7
+      L13.4 21.6 10.6 21.6 10.4 18.7A6.9 6.9 0 0 1 8.3 17.9L6.2 19.8 4.2 17.8 6.1 15.7A6.9 6.9 0 0 1 5.3 13.6
+      L2.4 13.4 2.4 10.6 5.3 10.4A6.9 6.9 0 0 1 6.1 8.3L4.2 6.2 6.2 4.2 8.3 6.1z"/><circle cx="12" cy="12" r="3"/></svg><span
+      >Einrichtung<small>Geräte und Pläne</small></span></button>
+  </nav>
+
+  <!-- the first three tabs: for everyone at home, no login -->
+  <div id="front">
     <p id="home-banner" class="banner" role="alert" hidden></p>
     <div id="help-bar" class="help-bar" role="status" hidden></div>
-    <div id="notices" class="notices" aria-live="polite" hidden></div>
-    <div id="tiles-tools" class="tiles-tools" hidden></div>
-    <main id="tiles" class="tiles" aria-live="polite"></main>
-    <p id="home-power" class="home-power" hidden></p>
-    <div id="help-foot" class="help-foot" hidden></div>
-    <div id="log-foot" class="log-foot"></div>
+    <div id="home">   <!-- Haustechnik: what someone should see to, then one big tile per room -->
+      <div id="notices" class="notices" aria-live="polite" hidden></div>
+      <div id="tiles-tools" class="tiles-tools" hidden></div>
+      <main id="tiles" class="tiles" aria-live="polite"></main>
+      <p id="home-power" class="home-power" hidden></p>
+      <div id="help-foot" class="help-foot" hidden></div>
+      <div id="log-foot" class="log-foot"></div>
+    </div>
+    <main id="video" class="video" hidden></main>   <!-- Video: one card per camera -->
+    <main id="usage" class="usage" hidden></main>   <!-- Verbrauch: what every plug measured -->
   </div>
 
-  <!-- setup ("Einrichtung"): heaters, rooms, plans, calibration – behind the PIN once one is set -->
+  <!-- the fourth ("Einrichtung"): heaters, rooms, plans, calibration – behind the PIN once one is set -->
   <div id="setup" hidden>
     <header>
-      <h1>Einrichtung</h1>
       <span id="status" class="muted">verbinde …</span>
-      <span class="head-tools">
-        <button class="small" data-action="pin-settings" id="pin-button">PIN festlegen</button>
-        <button class="small primary" data-action="close-setup">Fertig</button>
-      </span>
+      <button class="small" data-action="pin-settings" id="pin-button" hidden>PIN ändern</button>
     </header>
     <p id="pin-warning" class="setup-warning" hidden>Noch keine PIN festgelegt – jeder kann die Einrichtung öffnen.
       <button class="small" data-action="pin-settings">PIN festlegen</button></p>
-    <nav id="tabs" role="tablist">
+    <nav id="tabs" class="tabs" role="tablist">
       <button data-tab="rooms" role="tab">Räume</button>
       <button data-tab="plans" role="tab">Heizpläne</button>
       <button data-tab="devices" role="tab">Geräte</button>
-      <button data-tab="power" role="tab">Strom</button>
       <button data-tab="connections" role="tab" hidden>Verbindungen</button>
+      <button data-tab="logs" role="tab">Protokoll und Update</button>
       <button data-tab="about" role="tab">Über</button>
     </nav>
     <main>
       <section id="tab-rooms" class="tab"></section>
       <section id="tab-plans" class="tab" hidden></section>
       <section id="tab-devices" class="tab" hidden></section>
-      <section id="tab-power" class="tab" hidden></section>
       <section id="tab-connections" class="tab" hidden></section>
+      <section id="tab-logs" class="tab" hidden></section>
       <section id="tab-about" class="tab" hidden></section>
     </main>
     <footer class="app-info" id="app-info">HoLiTherm</footer>

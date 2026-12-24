@@ -18,15 +18,57 @@ h2 { font-size: 17px; margin: 0; }
 .error-text { color: var(--danger); }
 a { color: var(--primary); }
 
-nav { display: flex; gap: 6px; padding: 6px 16px 10px; position: sticky; top: 0; background: var(--bg); z-index: 5;
-      overflow-x: auto; scrollbar-width: none; }   /* more tabs than fit (phone): the bar scrolls sideways */
-nav::-webkit-scrollbar { display: none; }
-nav button { flex: 1 0 auto; max-width: 160px; white-space: nowrap; }   /* never narrower than its word */
-@media (max-width: 480px) {
-  nav { gap: 4px; padding: 6px 8px 10px; }
-  nav button { padding: 7px 8px; font-size: 14px; }
+/* on every page: the name, the day and the time, then the four big tabs – in sizes of their own, so that nothing moves
+   from one tab to the next. In front the tabs stay in sight, in the setup its own bar does. */
+.top { gap: 0 14px; padding: 14px 16px 8px; }
+.brand { margin: 0; font-size: 27px; font-weight: 600; letter-spacing: .02em; }
+.brand .ho { color: var(--ho); }
+.brand .li { color: var(--li); }
+.brand .therm { color: var(--therm); }
+.clock { margin: 0; font-size: 18px; color: var(--muted); }
+.views { display: flex; gap: 8px; padding: 4px 16px 12px; background: var(--bg); }   /* two looks: frosted (looks.css) */
+.view-front .views { position: sticky; top: 0; z-index: 5; }
+.views button { position: relative; flex: 1 1 auto; display: grid; justify-items: center; align-content: center; gap: 4px;
+                min-height: 70px; padding: 8px 4px; border: 0; border-radius: 16px; background: var(--tile);
+                box-shadow: var(--tile-edge); font-size: clamp(13px, 4.1vw, 18px); font-weight: 600; line-height: 1.15;
+                touch-action: manipulation; }
+.views button[aria-current] { background: var(--primary); box-shadow: none; color: var(--on-primary); }
+.views button:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
+.views svg { display: block; width: 29px; height: 29px; fill: none; stroke: currentColor; stroke-width: 1.9;
+             stroke-linecap: round; stroke-linejoin: round; }
+.views .solid { fill: currentColor; stroke: none; }
+.views-badge { position: absolute; top: -3px; right: -3px; min-width: 22px; padding: 0 6px; border-radius: 99px;
+               background: var(--badge); color: var(--on-badge); font-size: 15px; line-height: 22px; text-align: center; }
+.views small { display: none; font-size: 15px; font-weight: 400; }
+.views button:not([aria-current]) small { color: var(--muted); }
+@media (max-width: 480px) { .views { gap: 5px; padding: 4px 8px 10px; } }
+@media (min-width: 700px) {   /* a tablet: the sign beside the word */
+  .views button { flex: 1 1 0; grid-template-columns: auto auto; justify-content: center; align-items: center; gap: 10px;
+                  padding: 8px 6px; font-size: 19px; text-align: left; }
+  .views svg { width: 34px; height: 34px; stroke-width: 1.8; }
 }
-nav button[aria-selected="true"] { background: var(--text); color: var(--bg); border-color: var(--text); }
+@media (min-width: 1000px) {   /* and below the word what is there */
+  .views button { gap: 14px; min-height: 78px; font-size: 21px; }
+  .views svg { width: 38px; height: 38px; stroke-width: 1.7; }
+  .views small { display: block; }
+}
+@media (max-height: 480px) and (min-width: 560px) {   /* a phone held sideways: little height – not one with its keyboard up */
+  .views button { grid-template-columns: auto auto; justify-content: center; align-items: center; gap: 8px; min-height: 48px;
+                  padding: 4px 6px; font-size: 17px; }
+  .views svg { width: 24px; height: 24px; }
+  .views small { display: none; }
+}
+
+/* the tabs of the setup; more than fit (phone): the bar scrolls sideways */
+.tabs { display: flex; gap: 6px; padding: 6px 16px 10px; position: sticky; top: 0; background: var(--bg); z-index: 5;
+        overflow-x: auto; scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; }
+.tabs button { flex: 1 0 auto; max-width: 220px; white-space: nowrap; }   /* never narrower than its word */
+@media (max-width: 480px) {
+  .tabs { gap: 4px; padding: 6px 8px 10px; }
+  .tabs button { padding: 7px 8px; font-size: 14px; }
+}
+.tabs button[aria-selected="true"] { background: var(--text); color: var(--bg); border-color: var(--text); }
 
 main { padding: 0 16px 24px; }
 .tab { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); align-items: start; }
@@ -249,17 +291,13 @@ dd { margin: 0; word-break: break-word; }
 .empty { color: var(--muted); }
 
 /* setup header */
-.head-tools { margin-left: auto; display: flex; gap: 6px; align-self: center; }
+#setup > header { justify-content: space-between; align-items: center; min-height: 40px; padding: 2px 16px 6px; }
 .setup-warning { margin: 0 16px 10px; padding: 8px 12px; border-radius: 10px; background: var(--accent-soft);
                  color: var(--text); font-size: 14px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 
-/* ---------- simple view for residents: big, calm, plain words ---------- */
-.view-home { font-size: 18px; }
-.home-head { display: flex; align-items: center; gap: 12px; padding: 18px 16px 10px; }
-.home-title { flex: 1; }
-.home-title h1 { font-size: 30px; font-weight: 500; }
-.clock { margin: 2px 0 0; font-size: 18px; color: var(--muted); }
-.setup-link { font-size: 15px; color: var(--muted); padding: 10px 14px; border-radius: 12px; }
+/* ---------- the tabs in front (Haustechnik, Video, Verbrauch): big, calm, plain words ---------- */
+.view-front { font-size: 18px; }
+#front { padding-top: 3px; }   /* the edge of the first tile stays clear of the bar above it */
 .banner { margin: 0 16px 14px; padding: 14px 16px; border-radius: 14px; background: var(--danger-fill); color: var(--on-danger);
           font-size: 18px; }
 .tiles { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); align-items: start; }
@@ -322,7 +360,7 @@ dd { margin: 0; word-break: break-word; }
 .tile-devices .dnone { grid-column: span 2; text-align: right; font-size: 15px; color: var(--muted); }
 /* the only thermostat of its room: how far its valve is open */
 .tile-valve { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 17px; color: var(--muted); }
-/* the plugs of the room: on or off – with „Strom auf der Startseite“ also what they draw */
+/* the plugs of the room: on or off – with „Strom … auch unter „Haustechnik“ zeigen“ also what they draw */
 .tile-plugs { list-style: none; margin: 0; padding: 10px 14px; border-radius: 14px; background: var(--inset);
               box-shadow: var(--inset-edge); display: grid; gap: 8px; font-size: 17px; }
 .tile-plugs li { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 2px 10px; align-items: baseline; }
@@ -433,7 +471,7 @@ dd { margin: 0; word-break: break-word; }
 @keyframes wave { to { transform: translateX(-50%); } }
 @media (prefers-reduced-motion: reduce) { .wave, .set-temp.pop { animation: none; } .chev { transition: none; } }
 .home-empty { font-size: 19px; color: var(--muted); grid-column: 1 / -1; }
-.view-home #toast { font-size: 18px; padding: 14px 20px; }
+.view-front #toast { font-size: 18px; padding: 14px 20px; }
 
 /* „Verlauf“ of a room (opened from its tile or its card in the setup) and „Strom und Kosten“. The colours of the charts
    stay apart for colour-blind eyes too (looks.css, tests/test_looks.py): heating, window open, plugs, valve and the sensor of
@@ -442,33 +480,65 @@ dd { margin: 0; word-break: break-word; }
 .tile-history { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 52px;
                 padding: 8px 14px; border: 0; border-radius: 14px; background: var(--inset); box-shadow: var(--inset-edge);
                 font-size: 17px; text-align: left; touch-action: manipulation; }
-.tile-history .go, .tile-camera .go { color: var(--primary); font-weight: 600; white-space: nowrap; }
-/* a camera of the room – a tap brings its picture, in a sheet that is as wide as the screen allows */
-.tile-camera { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: center; gap: 10px; width: 100%;
-               min-height: 60px; padding: 8px 14px; border: 1.5px solid var(--pill-line); border-radius: 14px;
-               background: var(--pill); font-size: 18px; text-align: left; touch-action: manipulation; }
-.tile-camera .dico svg { width: 24px; height: 24px; }
-.tile-camera .dname { overflow-wrap: anywhere; hyphens: auto; }
-/* „Strom“: one bar per device – one colour, the amount; the numbers stay in ink. The biggest first. */
-.power-nav { margin-bottom: 6px; }
-.day-label small { display: block; font-size: 14px; font-weight: 400; color: var(--muted); }
+.tile-history .go, .cam-line .go { color: var(--primary); font-weight: 600; white-space: nowrap; }
+/* „Video“: a card for each camera – a tap brings its picture, in a sheet that is as wide as the screen allows */
+.video { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(330px, 100%), 1fr)); align-items: start; }
+.cam-card { position: relative; display: block; width: 100%; padding: 0; border: 0; border-radius: 24px; background: var(--tile);
+            text-align: left; touch-action: manipulation; }
+.cam-card::after { content: ""; position: absolute; top: 0; right: 0; bottom: 0; left: 0; border-radius: inherit;
+                   box-shadow: var(--tile-edge); pointer-events: none; }   /* over the picture's place, not under it */
+.cam-card:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
+.cam-screen { display: grid; place-items: center; border-radius: 24px 24px 0 0; background: var(--chosen-soft); }
+.cam-screen::before { content: ""; grid-area: 1 / 1; width: 100%; padding-top: 56.25%; }   /* 16:9, like the picture */
+.cam-screen svg { grid-area: 1 / 1; width: 84px; height: 84px; padding: 20px; border-radius: 50%; background: var(--primary);
+                  color: var(--on-primary); }
+.cam-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 14px;
+            padding: 14px 18px 16px; }
+.cam-line .dname { min-width: 0; font-size: 24px; font-weight: 500; line-height: 1.2; overflow-wrap: anywhere; hyphens: auto; }
+.cam-line small { display: block; font-size: 17px; font-weight: 400; color: var(--muted); }
+.cam-last { display: block; margin: -6px 18px 16px; font-size: 16px; color: var(--muted); }
+.cam-hint { grid-column: 1 / -1; margin: 0; font-size: 16px; color: var(--muted); }
+/* „Verbrauch“: one bar per device – one colour, the amount; the numbers stay in ink. The biggest first. */
+.usage { display: grid; gap: 14px 16px; align-items: start; }
+.usage-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; }
+.usage-head h2 { font-size: 26px; font-weight: 500; }
+.usage-head .subtabs button { min-height: 48px; padding: 7px 20px; font-size: 18px; }
+.usage-main, .usage-side { display: grid; gap: 16px; min-width: 0; align-content: start; }
+.usage .card { padding: 16px; border-radius: 20px; }
+.usage .card-head h2 { font-size: 22px; font-weight: 500; }
+.usage .hint { font-size: 16px; }
+.usage-more summary { display: flex; align-items: center; min-height: 48px; cursor: pointer; font-size: 16px; color: var(--muted);
+                      text-decoration: underline; text-underline-offset: 4px; }
+.usage-more .hint { margin-top: 0; }
+.usage-foot { display: grid; gap: 8px; justify-items: start; font-size: 17px; color: var(--muted); }
+.usage-foot p { margin: 0; }
+.usage-foot button { min-height: 48px; padding: 8px 18px; color: var(--text); touch-action: manipulation; }
+@media (min-width: 1000px) {   /* the period on the left, runs, standby and the settings beside it */
+  .usage { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+  .usage-head { grid-column: 1 / -1; justify-content: flex-start; }
+}
+.power-nav { margin-bottom: 10px; }
+.day-label small { display: block; font-size: 16px; font-weight: 400; color: var(--muted); }
 .power-list, .standby-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .power-row { display: grid; grid-template-columns: minmax(9em, 1fr) auto; gap: 2px 12px; align-items: baseline; width: 100%;
-             padding: 10px 12px; border: 0; border-radius: 12px; background: var(--bg); text-align: left; font-size: 15px;
+             padding: 12px 14px; border: 0; border-radius: 14px; background: var(--bg); text-align: left; font-size: 18px;
              touch-action: manipulation; }
 button.power-row:hover:not(:disabled) { outline: 1px solid var(--muted); }
 .power-name { display: grid; min-width: 0; overflow-wrap: anywhere; }
-.power-name .muted { font-size: 13px; }
+.power-name .muted { font-size: 16px; }
 .power-value { text-align: right; font-variant-numeric: tabular-nums; }
-.power-before { display: block; font-size: 13px; color: var(--muted); }
-.pbar { grid-column: 1 / -1; height: 8px; margin-top: 6px; border-radius: 99px; background: var(--line); overflow: hidden; }
+.power-before { display: block; font-size: 16px; color: var(--muted); }
+.pbar { grid-column: 1 / -1; height: 9px; margin-top: 6px; border-radius: 99px; background: var(--line); overflow: hidden; }
 .pbar span { display: block; height: 100%; border-radius: 4px; background: var(--chart-power); }
-.power-sum { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-top: 10px; padding: 10px 12px 0;
-             border-top: 1px solid var(--line); font-size: 15px; }
+.power-sum { display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline; gap: 0 12px; margin: 0 0 14px;
+             font-size: 21px; font-variant-numeric: tabular-nums; }   /* all plugs together, big */
+.power-sum b { font-size: 46px; font-weight: 500; line-height: 1.15; }
+.power-sum .power-before { flex-basis: 100%; text-align: center; font-size: 17px; }
 .standby-list li { display: grid; grid-template-columns: minmax(9em, 1fr) auto; gap: 2px 12px; align-items: baseline;
-                   padding: 8px 0; border-top: 1px solid var(--line); font-size: 14px; }
+                   padding: 10px 0; border-top: 1px solid var(--line); font-size: 17px; }
 .standby-list li:first-child { border-top: 0; }
 .power-value .muted { white-space: nowrap; }   /* „etwa 0,98 €“ stays together */
+.standby-list .power-value .muted { display: block; }
 @media (max-width: 520px) {   /* phone: the values below the name, the whole width for them */
   .power-row, .standby-list li { grid-template-columns: minmax(0, 1fr); }
   .power-value { text-align: left; }
@@ -596,11 +666,15 @@ a.ip { color: inherit; text-decoration: underline; text-decoration-thickness: 1p
 .hist-table th, .hist-table td { padding: 4px 8px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
 .hist-table th:first-child, .hist-table td:first-child { text-align: left; }
 .hist-table th { color: var(--muted); font-weight: 500; }
-.costs-form { display: grid; gap: 12px; margin-top: 10px; }
-.costs-form label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
-.costs-form fieldset { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px 10px; margin: 0; display: grid; gap: 8px; }
-.costs-form legend { font-size: 13px; color: var(--muted); padding: 0 4px; }
-.costs-form .power-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text); font-size: 14px; }
+.costs-card { scroll-margin-top: 104px; }   /* below the big tabs, which stay in sight */
+.costs-form { display: grid; gap: 14px; margin-top: 10px; }
+.costs-form label { display: grid; gap: 4px; font-size: 16px; color: var(--muted); }
+.costs-form fieldset { border: 1px solid var(--line); border-radius: 14px; padding: 8px 12px 12px; margin: 0; display: grid;
+                       gap: 10px; }
+.costs-form legend { font-size: 16px; color: var(--muted); padding: 0 4px; }
+.costs-form .unit-input, .costs-form .unit-input input { font-size: 17px; }
+.costs-form .power-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0;
+                         background: none; color: var(--text); font-size: 17px; }
 .costs-form .pname { display: flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
 .costs-form .pname .dico svg { width: 18px; height: 18px; display: block; }
 .costs-form .power-item { display: grid; gap: 4px; }
@@ -609,10 +683,11 @@ a.ip { color: inherit; text-decoration: underline; text-decoration-thickness: 1p
 .costs-form .plug-pick select { font-size: 14px; max-width: 11em; }   /* next to its words, also with long options */
 .costs-form .plug-line { margin: 0; text-align: right; }
 .costs-form .plug-line button { margin-left: 4px; }
-.costs-form label.check { display: flex; align-items: flex-start; gap: 8px; color: var(--text); font-size: 14px; }
-.costs-form label.check small { display: block; margin-top: 2px; font-size: 13px; color: var(--muted); }
-.costs-form label.check input { margin-top: 3px; flex: none; }
+.costs-form label.check { display: flex; align-items: flex-start; gap: 10px; color: var(--text); font-size: 17px; }
+.costs-form label.check small { display: block; margin-top: 2px; font-size: 16px; color: var(--muted); }
+.costs-form label.check input { width: 20px; height: 20px; margin: 3px 0 0; flex: none; }
 .costs-form .row { margin-top: 0; }
+.costs-form .row button { min-height: 48px; padding: 8px 18px; }
 /* Geräte › Licht › „Licht bei Bewegung“: one block for each room with a motion sensor */
 .device dd label.check { display: inline-flex; align-items: center; gap: 8px; }
 .motion-room { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; display: grid; gap: 8px; }
@@ -650,13 +725,8 @@ button.danger-solid { background: var(--danger-fill); border-color: var(--danger
          box-shadow: 0 6px 24px rgba(0,0,0,.25); z-index: 20; font-size: 14px; }
 #toast.error { background: var(--danger-fill); color: var(--on-danger); }
 #toast button { margin: 6px 0 0 6px; background: var(--card); border-color: var(--card); color: var(--text); font-weight: 600; }
-.view-home #toast button { font-size: 16px; padding: 6px 12px; }
+.view-front #toast button { font-size: 16px; padding: 6px 12px; }
 
-/* app name: small label above "Heizung" and footer of the setup */
-.brand { margin: 0 0 2px; font-size: 16px; font-weight: 600; letter-spacing: .02em; }
-.brand .ho { color: var(--ho); }
-.brand .li { color: var(--li); }
-.brand .therm { color: var(--therm); }
 .app-info { padding: 4px 16px 28px; font-size: 13px; color: var(--muted); }
 .app-info a { color: inherit; }
 

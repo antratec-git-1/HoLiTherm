@@ -236,6 +236,17 @@ class ApiTest(PowerTest):
         self.fetch("GET", f"/api/power/year/{today}", expect=404)
         self.fetch("GET", "/api/power/day/2026-13-45", expect=400)
 
+    def test_everyone_may_read_what_was_used(self):
+        """„Verbrauch“ is a tab for everyone since 0.5.29 – the price and what hangs on a plug still need the PIN."""
+        today = self.service.now().date().isoformat()
+        self.fetch("PUT", "/api/costs", {"price_ct": "30"})
+        self.fetch("PUT", "/api/setup/pin", {"pin": "4711"})
+        for span in ("day", "week", "month"):
+            self.assertEqual(self.fetch("GET", f"/api/power/{span}/{today}")["price_ct"], 30.0)
+        self.assertTrue(self.fetch("PUT", "/api/costs", {"price_ct": "99"}, expect=403)["pin_required"])
+        self.fetch("PUT", f"/api/plugs/{PLUG}/appliance", {"appliance": "trockner"}, expect=403)
+        self.assertEqual(self.fetch("GET", "/api/state")["costs"]["price_ct"], 30.0)
+
     def test_what_hangs_on_a_plug(self):   # the service tests above are not run again over the API
         pass
 

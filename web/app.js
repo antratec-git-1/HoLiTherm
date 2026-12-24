@@ -15,11 +15,13 @@ const SETUP_IDLE_MS = 10 * 60 * 1000;  // the setup closes itself after 10 minut
 
 let state = null;
 let stateAt = 0;         // Date.now() when state arrived (state.now is the server's local time then)
-let view = sessionStorage.getItem("heizung.view") === "setup" ? "setup" : "home";  // "home" | "setup"
+let view = ["video", "usage", "setup"].includes(sessionStorage.getItem("heizung.view")) ? sessionStorage.getItem("heizung.view")
+  : "home";              // the big tab that is open: "home" (Haustechnik) | "video" | "usage" (Verbrauch) | "setup"
 let dialog = null;       // open dialog: {title, text, fields, buttons, onSubmit, error, resolve}
 let pinPromise = null;   // a PIN dialog that is already open
 let setupIdleTimer = null;
 let tab = localStorage.getItem("heizung.tab") || "rooms";
+if (tab === "power") tab = "rooms";   // until 0.5.28 „Strom“ was a tab of the setup
 let connTab = localStorage.getItem("heizung.connTab") || "network";   // sub-tab of "Verbindungen": "network" | "wifi" |
                                                                      // "zigbee" | "matter" | "camera" | "remote"
 if (["wifi", "remote", "zigbee"].includes(tab)) {   // until 0.4.14 each had a tab of its own
@@ -60,7 +62,7 @@ let deviceTab = ["sensors", "plugs", "lights", "buttons", "cameras"].includes(lo
   ? localStorage.getItem("heizung.deviceTab") : "heaters";
 const pillRestart = {};  // Pill id -> true while it restarts after „Einrichten“
 const UPDATE_MAX_MS = 6 * 60 * 1000;   // stop waiting for an update after 6 minutes
-let updateCheck = null;  // "Nach Updates suchen" in "Über": {running} | {result} | {error}
+let updateCheck = null;  // "Nach Updates suchen" in "Protokoll und Update": {running} | {result} | {error}
 let updateRun = loadUpdateRun();   // update started in this browser: {from: build, at}; survives the reload
 let loadedBuild = null;  // version|commit this page came with – another one answering means: reload
 const pending = {};      // debounced setpoint changes: cardKey -> {temp, timer}
@@ -159,7 +161,7 @@ async function act(cardKey, fn) {
 }
 
 function invalidate() {  // force a redraw, e.g. to undo a select the server refused
-  for (const el of document.querySelectorAll(".tab, .tiles")) el._html = null;
+  for (const el of document.querySelectorAll(".tab, .tiles, .video, .usage")) el._html = null;
 }
 
 // ------------------------------------------------------------------ data + rendering
@@ -203,7 +205,7 @@ async function setLook(look) {   // for everyone who opens the page
   recolour();
 }
 
-// ------------------------------------------------------------------ updates (button in "Über")
+// ------------------------------------------------------------------ updates (button in "Protokoll und Update")
 function buildOf(app) { return app ? `${app.version}|${app.commit || ""}` : ""; }
 function loadUpdateRun() {
   try { const r = JSON.parse(localStorage.getItem("heizung.update") || "null"); return r && r.from ? r : null; }
@@ -316,21 +318,22 @@ function setBanner(text, info = false) {  // info: blue note instead of a red wa
   el.hidden = !text;
 }
 
-function showView(name) {
-  closeHistory();   // a Verlauf from the setup shows the costs: it does not stay open on the home page
+function showView(name) {   // one of the four big tabs – openView asks before it leaves one
+  closeHistory();   // a Verlauf from the setup shows the costs: it does not stay open in front
   closeLightSheet();
+  closeCamera();
   view = name;
-  if (name === "setup") sessionStorage.setItem("heizung.view", "setup");
-  else sessionStorage.removeItem("heizung.view");
-  document.body.className = "view-" + name;
+  if (name === "home") sessionStorage.removeItem("heizung.view");
+  else sessionStorage.setItem("heizung.view", name);
+  document.body.className = name === "setup" ? "view-setup" : "view-front";
   if (name === "setup") openTab();
+  if (name === "usage") openUsage();
   touchSetup();
   window.scrollTo(0, 0);
 }
 
-function openTab() {   // what the chosen tab needs fresh from the Pi
+function openTab() {   // what the chosen tab of the setup needs fresh from the Pi
   if (tab === "connections") openConnTab();
-  if (tab === "power") loadPower();
   if ((tab === "devices" || (tab === "rooms" && roomView != null)) && state && state.app.zigbee) {
     loadZigbee();   // the Zigbee devices and whether Zigbee is ready
   }
@@ -402,11 +405,23 @@ function setStatus(text, error = false) {
 }
 
 function render() {
-  document.getElementById("home").hidden = view !== "home";
+  const now = new Date();
+  document.getElementById("clock").textContent =
+    now.toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long" }) + " · " +
+    now.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) + " Uhr";
+  for (const b of document.querySelectorAll("#views button")) {
+    if (b.dataset.view === view) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  }
+  const badge = document.getElementById("views-badge"), notes = ((state && state.notices) || []).length;
+  badge.hidden = view === "home" || !notes;   // from the other tabs: under „Haustechnik“ is something to see to
+  badge.textContent = notes;
+  badge.setAttribute("aria-label", notes === 1 ? "1 Hinweis" : `${notes} Hinweise`);
+  document.getElementById("front").hidden = view === "setup";
   document.getElementById("setup").hidden = view !== "setup";
-  if (view === "home") return renderHome();
-  if (state) {
-    document.getElementById("pin-button").textContent = state.setup.pin ? "PIN ändern" : "PIN festlegen";
+  if (state) renderHelp();
+  if (view !== "setup") return renderFront();
+  if (state) {   // without a PIN the note below has the button
+    document.getElementById("pin-button").hidden = !state.setup.pin;
     document.getElementById("pin-warning").hidden = state.setup.pin;
   }
   const parts = connTabs();   // „Verbindungen“ only on the Pi, set up with the installer
@@ -420,7 +435,7 @@ function render() {
     if (nav && (b.offsetLeft < nav.scrollLeft || b.offsetLeft + b.offsetWidth > nav.scrollLeft + nav.clientWidth))
       nav.scrollLeft = b.offsetLeft - 8;
   }
-  for (const name of ["rooms", "plans", "devices", "power", "connections", "about"]) {
+  for (const name of ["rooms", "plans", "devices", "connections", "logs", "about"]) {
     const sec = document.getElementById("tab-" + name);
     sec.hidden = name !== tab;
     // the room view shows the same device cards as "Geräte": a hidden one is emptied, so a form is only once on the page
@@ -433,8 +448,8 @@ function render() {
   if (tab === "rooms") renderRooms(el);
   else if (tab === "plans") { if (!editing) renderPlans(el); }       // the editor renders itself
   else if (tab === "about") renderAbout(el);
+  else if (tab === "logs") setHTML(el, updateCardHTML(state.app) + logsCardHTML());
   else if (tab === "connections") renderConnections(el);
-  else if (tab === "power") renderPower(el);
   else renderDevices(el);
 }
 
@@ -470,14 +485,12 @@ function renderAbout(el) {  // "Über": logo, what the app does, version, licenc
       Philips Hue, Aqara, Raspberry Pi oder anderen Herstellern, deren Geräte es nutzt. Die genannten Marken gehören
       ihren Inhabern.</p>
   </div>
-  ${lookCardHTML()}
-  ${updateCardHTML(app)}
-  ${logsCardHTML()}`);
+  ${lookCardHTML()}`);
 }
 
-// ------------------------------------------------------------------ „Protokoll speichern“ (residents' view and Über)
+// ------------------------------------------------------------------ „Protokoll speichern“ (Haustechnik; Protokoll und Update)
 let logsBusy = false;   // the file is being put together
-let logsEmail = null;   // the e-mail address being typed in Einrichtung › Über (null: as saved)
+let logsEmail = null;   // the e-mail address being typed in Einrichtung › Protokoll und Update (null: as saved)
 
 function fmtBytes(n) {
   if (n == null) return "–";
@@ -500,15 +513,15 @@ function logsCardHTML() {
   return `<div class="card about logs-card">
     <h2>Protokoll</h2>
     <p>Die App schreibt mit, was passiert: welche Heizung nicht antwortet, was wann eingestellt wurde, wie WLAN,
-      Fernwartung und Zigbee laufen. „Protokoll speichern“ – auch unten in der Heizungsansicht – macht daraus eine
+      Fernwartung und Zigbee laufen. „Protokoll speichern“ – auch ganz unten unter „Haustechnik“ – macht daraus eine
       Datei, die die Bewohner dir schicken können. Passwörter und Tokens stehen nicht darin.</p>
     <p class="muted">Gespeichert: ${esc(fmtBytes(l.size))}${l.oldest ? ` · ältester Eintrag ${esc(fmtLocal(l.oldest))}` : ""}${
       l.system ? " · dazu die Systemprotokolle des Pi" : ""}</p>
     <label class="logs-email">E-Mail-Adresse, an die die Bewohner das Protokoll schicken
       <span><input type="email" data-lfield="email" value="${esc(email)}" placeholder="name@beispiel.de" autocomplete="email"
         maxlength="120"><button data-action="logs-email">Speichern</button></span></label>
-    <p class="hint">Steht hier eine Adresse, bietet die Heizungsansicht nach dem Speichern an, eine E-Mail an sie
-      vorzubereiten. Die Datei hängen die Bewohner dann selbst an.</p>
+    <p class="hint">Steht hier eine Adresse, bietet die App nach dem Speichern an, eine E-Mail an sie vorzubereiten. Die
+      Datei hängen die Bewohner dann selbst an.</p>
     <div class="logs-detail">
       <p><b>Ausführliches Protokoll:</b> ${l.detail_until ? `an bis ${esc(fmtTime(l.detail_until))} Uhr` : "aus"}</p>
       <p class="hint">Schreibt zusätzlich jede Abfrage der Heizungen und Fühler und jeden Aufruf der Seite mit – für
@@ -585,11 +598,11 @@ async function logsSettings(body) {
   render();
 }
 function logsEmailSave() {
-  const input = document.querySelector('#tab-about [data-lfield="email"]');
+  const input = document.querySelector('#tab-logs [data-lfield="email"]');
   return logsSettings({ email: (input ? input.value : logsEmail ?? "").trim() });
 }
 
-// ------------------------------------------------------------------ simple view for residents
+// ------------------------------------------------------------------ the tabs in front: for everyone, without PIN
 function degShort(t) {  // targets come in 0.5 steps: 21 -> "21 °C", 21.5 -> "21,5 °C"
   if (t == null || Number.isNaN(t)) return "–";
   const r = Math.round(t * 10) / 10;
@@ -771,6 +784,8 @@ const ICONS = {   // drawn for this app: a radiator (heaters and thermostats), a
     'M15.8 8.2a5.4 5.4 0 0 1 0 7.6"/><path d="M5.2 5.2a9.6 9.6 0 0 0 0 13.6M18.8 5.2a9.6 9.6 0 0 1 0 13.6"/></svg>',
   camera: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" ' +
     'stroke-linejoin="round"><rect x="2.4" y="6.4" width="13.4" height="11.2" rx="2.6"/><path d="M15.8 10.7l5.8-3v8.6l-5.8-3"/></svg>',
+  play: '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round">' +
+    '<path d="M8.6 6.4v11.2l9-5.6z"/></svg>',
   button: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" ' +
     'stroke-linejoin="round"><rect x="4.4" y="2.8" width="15.2" height="18.4" rx="3"/><path d="M4.4 12h15.2M12 5.8v3"/>' +
     '<circle cx="12" cy="16.6" r="1.5"/></svg>',
@@ -844,8 +859,8 @@ function roomPlugs(g) {   // the plugs of a tile: the room's own and its heaters
 }
 
 function tilePlugsHTML(g) {
-  // the plugs of the room: on or off – with „Strom auf der Startseite“ (Strom › Strom und Kosten) also what they draw
-  // now and today, and since when a washing machine or a dryer runs
+  // the plugs of the room: on or off – with „Strom … auch unter „Haustechnik“ zeigen“ (Verbrauch › Strom und Kosten) also
+  // what they draw now and today, and since when a washing machine or a dryer runs
   const plugs = roomPlugs(g);
   if (!plugs.length) return "";
   const numbers = !!(state.costs && state.costs.show_power);
@@ -872,16 +887,6 @@ function roomLights(g) {   // the lamps of a room (a heater without room has non
 
 function roomDetectors(g) {   // the motion sensors of a room
   return g.kind === "room" ? (state.detectors || []).filter(x => x.room === g.id) : [];
-}
-
-function roomCameras(g) {   // the cameras of a room
-  return g.kind === "room" ? (state.cameras || []).filter(c => c.room === g.id) : [];
-}
-
-function tileCamerasHTML(g) {   // a line for each camera of the room – its picture comes only with a tap
-  return roomCameras(g).map(c => `<button class="tile-camera" data-action="cam-open" data-camera="${esc(c.id)}">
-    <span class="dico" aria-hidden="true">${ICONS.camera}</span><span class="dname">${esc(c.name)}</span>
-    <span class="go">Bild ansehen ›</span></button>`).join("");
 }
 
 function clockText(iso) {   // "21:45" – the server's local time
@@ -935,9 +940,8 @@ let tilesOpen = (() => {
   catch (e) { return {}; }
 })();
 
-function homeGroups() {   // the rooms with a tile: heaters, plugs, light, a motion sensor or a camera
-  return groups().filter(g => g.heaters.length || roomPlugs(g).length || roomLights(g).length || roomDetectors(g).length
-    || roomCameras(g).length);
+function homeGroups() {   // the rooms with a tile: heaters, plugs, light or a motion sensor
+  return groups().filter(g => g.heaters.length || roomPlugs(g).length || roomLights(g).length || roomDetectors(g).length);
 }
 
 function tileOpen(g, count) {
@@ -976,11 +980,6 @@ function lightSumParts(g) {   // the light and the motion of a room for its clos
     : ["Licht aus"];
   const words = motionWords(g, true);
   return [light, words && [words]];
-}
-
-function cameraSumParts(g) {   // … and that it has a camera
-  const n = roomCameras(g).length;
-  return n ? [[n === 1 ? "Kamera" : `${n} Kameras`]] : [];
 }
 
 function plugSumParts(g) {   // the plugs of a room for its closed tile: what runs, what is on
@@ -1041,13 +1040,13 @@ function tileStyle(g, tint) {   // the warmth of the room – and the colour tha
 }
 
 function plainTile(g, open = true) {   // a room without heaters: its name, a fresh sensor's temperature, its plugs, its
-  const felt = roomTemp(g);                // light, its motion and its cameras
+  const felt = roomTemp(g);                // light and its motion
   const start = `<article class="tile cool${open ? "" : " collapsed"}${busy.has("light:" + g.id) ? " busy" : ""}${
     roomColorOf(g) ? " colored" : ""}" data-kind="${g.kind}" data-id="${esc(g.id)}"${
     tileStyle(g, felt != null ? warmColor(felt) : "")}>`;
   if (!open) {
     return `${start}${tileHeadHTML(g, false, felt == null ? "" : `<span class="mini-temp">${degBig(felt)}</span>`)}
-      ${tileSumHTML([...plugSumParts(g), ...lightSumParts(g), ...cameraSumParts(g)])}</article>`;
+      ${tileSumHTML([...plugSumParts(g), ...lightSumParts(g)])}</article>`;
   }
   return `${start}
     ${tileHeadHTML(g, true)}
@@ -1055,7 +1054,6 @@ function plainTile(g, open = true) {   // a room without heaters: its name, a fr
     ${tilePlugsHTML(g)}
     ${tileLightsHTML(g)}
     ${tileMotionHTML(g)}
-    ${tileCamerasHTML(g)}
   </article>`;
 }
 
@@ -1121,7 +1119,7 @@ function homeTile(g, open = true) {
          [unplugged.length ? "Steckdose aus" : "", "warn"], [low.length ? "Batterie bald wechseln" : "", "warn"]];
     return `<article class="${classes}" data-kind="${g.kind}" data-id="${esc(g.id)}"${tileStyle(g, tint)}>
       ${tileHeadHTML(g, false, felt == null ? "" : `<span class="mini-temp">${degBig(felt)}</span>`)}
-      ${tileSumHTML([...heat, ...plugSumParts(g), ...lightSumParts(g), ...cameraSumParts(g)])}</article>`;
+      ${tileSumHTML([...heat, ...plugSumParts(g), ...lightSumParts(g)])}</article>`;
   }
   return `<article class="${classes}" data-kind="${g.kind}" data-id="${esc(g.id)}"${tileStyle(g, tint)}>
     ${tileHeadHTML(g, true, badge)}
@@ -1139,23 +1137,26 @@ function homeTile(g, open = true) {
     ${actions.length ? `<div class="tile-actions">${actions.join("")}</div>` : ""}
     ${tileLightsHTML(g)}
     ${tileMotionHTML(g)}
-    ${tileCamerasHTML(g)}
     ${heating && !isOff ? WAVE : ""}
   </article>`;
 }
 
-function renderHome() {
-  const now = new Date();
-  document.getElementById("clock").textContent =
-    now.toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long" }) + " · " +
-    now.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) + " Uhr";
+function renderFront() {   // Haustechnik, Video or Verbrauch
+  for (const name of ["home", "video", "usage"]) document.getElementById(name).hidden = name !== view;
   if (!state) return;
-  renderHelp();
+  if (view === "video") renderVideo(); else if (view === "usage") renderUsage(); else renderHome();
+}
+
+function renderHome() {   // „Haustechnik“: the notices, then a tile per room
   renderLogFoot();
-  const gs = homeGroups(), opens = gs.map(g => tileOpen(g, gs.length));   // only plugs, light, motion or a camera: a tile too
+  const notices = state.notices || [], box = document.getElementById("notices");   // „… ist fertig“ until OK
+  box.hidden = !notices.length;
+  setHTML(box, notices.map(n => `<div class="notice" role="status"><p>${esc(n.text)}</p><button class="big-btn primary"
+    data-action="notice-ok" data-notice="${esc(n.id)}" ${busy.has("notice:" + n.id) ? "disabled" : ""}>OK</button></div>`).join(""));
+  const gs = homeGroups(), opens = gs.map(g => tileOpen(g, gs.length));   // only plugs, light or motion: a tile too
   const tiles = document.getElementById("tiles");
   const html = gs.length ? gs.map((g, i) => g.heaters.length ? homeTile(g, opens[i]) : plainTile(g, opens[i])).join("")
-    : '<p class="home-empty">Noch keine Heizung eingerichtet. Das geht über „Einrichtung“ oben rechts.</p>';
+    : '<p class="home-empty">Noch kein Gerät in einem Raum. Räume und Geräte kommen oben unter „Einrichtung“ dazu.</p>';
   const tools = document.getElementById("tiles-tools");   // with several tiles: all open or all closed at once
   tools.hidden = gs.length <= TILES_OPEN_UPTO;
   if (!tools.hidden) setHTML(tools, `<button class="link-btn" data-action="tiles-all" data-open="${opens.every(Boolean)
@@ -1163,10 +1164,6 @@ function renderHome() {
   if (html !== tiles._html)   // new tiles: their heat waves go on where the old ones were, instead of starting over
     document.documentElement.style.setProperty("--wave-delay", `-${(performance.now() % 8000 / 1000).toFixed(2)}s`);
   setHTML(tiles, html);
-  const notices = state.notices || [], box = document.getElementById("notices");   // „… ist fertig“ until OK
-  box.hidden = !notices.length;
-  setHTML(box, notices.map(n => `<div class="notice" role="status"><p>${esc(n.text)}</p><button class="big-btn primary"
-    data-action="notice-ok" data-notice="${esc(n.id)}" ${busy.has("notice:" + n.id) ? "disabled" : ""}>OK</button></div>`).join(""));
   const pt = state.power_today, line = document.getElementById("home-power");   // only with its switch
   line.hidden = !(pt && pt.wh != null);
   if (!line.hidden) setHTML(line, `Strom heute <b>${esc(kwhText(pt.wh / 1000))}</b>${pt.eur != null
@@ -1317,14 +1314,28 @@ function lampHueHTML(l) {   // a lamp with colours: eight of them, each by its n
 }
 
 // ------------------------------------------------------------------ the live picture of a camera (from 0.5.25)
-// It comes only with a tap and is never drawn anew by the refresh. The app passes the camera's picture on as an MP4 without
-// an end (api/cameras/<id>/live: H.264, no sound), and the page hands it to the <video> piece by piece: MediaSource, on the
-// iPhone from iOS 17.1 ManagedMediaSource. The picture ends with „Schließen“, when the page is left – and by itself after
-// five minutes, so that no camera sends for nobody.
+// Every camera has a card in „Video“. Its picture comes only with a tap and is never drawn anew by the refresh. The app
+// passes it on as an MP4 without an end (api/cameras/<id>/live: H.264, no sound), and the page hands it to the <video>
+// piece by piece: MediaSource, on the iPhone from iOS 17.1 ManagedMediaSource. The picture ends with „Schließen“, when the
+// page is left – and by itself after five minutes, so that no camera sends for nobody.
 const CAM_MINUTES = 5;
 const CAM_FIRST_MS = 40000;    // the app says after 20 s that no picture came, and it may look for the camera before that
 const CAM_SILENT_MS = 13000;   // … and it ends a picture after 10 s without a new one: longer means the way to the app is cut
 const CAM_NOTE = `Das Livebild wird nicht gespeichert. Nach ${CAM_MINUTES} Minuten geht es von selbst aus.`;
+
+function renderVideo() {   // „Video“: every camera as a card – its picture comes only with a tap, and never from afar
+  const cameras = state.cameras || [], rooms = Object.fromEntries(state.rooms.map(r => [r.id, r.name]));
+  const far = state.remote && state.remote.afar, words = text => `<p class="home-empty">${text}</p>`;
+  setHTML(document.getElementById("video"), !cameras.length ? words(state.app.camera ? `Noch keine Kamera. Sie kommt oben unter
+      „Einrichtung“ dazu: „Geräte“, dann „+ Gerät hinzufügen“.` : "Kameras zeigt HoLiTherm nur, wenn es auf einem Raspberry Pi läuft.")
+    : far ? words("Kamerabilder gibt es nur zu Hause, im Heimnetz – nie über die Fernhilfe.")
+    : cameras.map(c => `<button class="cam-card" data-action="cam-open" data-camera="${esc(c.id)}">
+      <span class="cam-screen" aria-hidden="true">${ICONS.play}</span>
+      <span class="cam-line"><span class="dname">${esc(c.name)}${rooms[c.room] ? `<small>${esc(rooms[c.room])}</small>` : ""}</span>
+        <span class="go">Bild ansehen ›</span></span>${c.problem ? `
+      <span class="cam-last">Zuletzt kam kein Bild (${esc(agoText(c.problem.at))}). ${esc(c.problem.text)}</span>` : ""}</button>`).join("")
+      + `<p class="cam-hint">${CAM_NOTE}</p>`);
+}
 
 function openCamera(id) {   // „Bild ansehen“ – anyone may try, the app decides
   const c = (state.cameras || []).find(x => x.id === id);
@@ -1552,7 +1563,8 @@ let lightSheet = null; // the open „Einstellen ›“ of a room's light on the
 let lampDrag = false;  // a finger or the mouse on a slider of a lamp: nothing is redrawn under it
 let histHover = null;  // start (s) of the five minutes under the finger or the mouse
 let histResize = 0;
-let costForm = null;   // „Strom und Kosten“ while it is being typed in: {price, show, show_power, powers: {heater id: text}}
+let costsOpen = false; // „Strom und Kosten“ at the end of „Verbrauch“ is open (costsFormHTML)
+let costForm = null;   // … while it is being typed in: {price, show, show_power, powers: {heater id: text}}
 const POWER_VALUES = [650, 1200, 1300, 1600, 1950, 2000, 2450];   // W, the FlexiSmart Pro models A01–A14 (manual)
 
 function durText(s) {  // 7800 -> "2 Std. 10 Min."
@@ -1699,7 +1711,7 @@ function runBodyHTML(d) {   // one run: how long, how much – and the power of 
   if (!d.minutes.length) notes.push("Für diesen Durchgang gibt es keine Kurve.");
   notes.push("Jeder Balken ist eine Minute: wie viel Strom das Gerät darin im Schnitt gezogen hat. Über 1.000 W heizt es " +
     "(das Wasser, die Luft) – wie warm, weiß die App nicht.");
-  if (d.price_ct == null) notes.push("Ohne Strompreis keine Kosten. Eintragen unter „Strom“ › „Strom und Kosten“.");
+  if (d.price_ct == null) notes.push("Ohne Strompreis keine Kosten. Eintragen unter „Verbrauch“, ganz unten.");
   return `<dl class="hist-stats">${stats.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>
     <div class="hist-chart" id="hist-chart"></div>
     <ul class="hist-legend"><li><span class="key power" aria-hidden="true"></span>Leistung je Minute</li>${
@@ -1810,8 +1822,8 @@ function historyBodyHTML(d, from) {
     notes.push(`Strom und Kosten sind geschätzt: Heizdauer × Leistung der Heizung${d.price_ct != null
       ? ` × Strompreis (${ctText(d.price_ct)} ct/kWh)` : ""}.`);
   if (setup && d.power_missing.length)
-    notes.push(`Ohne Leistung kein Strom: ${d.power_missing.join(", ")}. Eintragen unter „Strom“ › „Strom und Kosten“.`);
-  if (setup && d.kwh != null && d.price_ct == null) notes.push("Ohne Strompreis keine Kosten. Eintragen unter „Strom“ › „Strom und Kosten“.");
+    notes.push(`Ohne Leistung kein Strom: ${d.power_missing.join(", ")}. Eintragen unter „Verbrauch“, ganz unten.`);
+  if (setup && d.kwh != null && d.price_ct == null) notes.push("Ohne Strompreis keine Kosten. Eintragen unter „Verbrauch“, ganz unten.");
   if (costs && d.devices.some(x => x.kind === "zigbee")) notes.push("Thermostate zählen nur die Heizdauer, die Wärme kommt vom Heizkessel.");
   if (m.hasValve) {   // the Aqara says its opening itself, the SONOFF's follows from its settings
     const them = state.heaters.filter(h => h.kind === "zigbee" && (own ? h.id === d.id : h.room === d.id));
@@ -1853,7 +1865,7 @@ function energyBodyHTML(d) {  // „Strom“ of a plug: what flowed through it i
     notes.push("Gerade wird nichts aufgezeichnet. Nach dem Einschalten wartet die App, bis die Uhrzeit stimmt.");
   notes.push("Jeder Balken ist eine Viertelstunde, gemessen vom Zähler der Steckdose. Meldet sie sich eine Weile nicht, " +
     "verteilt die App, was in der Zeit floss, gleichmäßig auf die Viertelstunden.");
-  if (d.kwh != null && d.price_ct == null) notes.push("Ohne Strompreis keine Kosten. Eintragen unter „Strom“ › „Strom und Kosten“.");
+  if (d.kwh != null && d.price_ct == null) notes.push("Ohne Strompreis keine Kosten. Eintragen unter „Verbrauch“, ganz unten.");
   const month = d.day.slice(0, 8) + "01";
   return `${where ? `<p class="hist-where">${esc(where)}</p>` : ""}
     <dl class="hist-stats">${stats.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>
@@ -2176,7 +2188,24 @@ function hourTableHTML(d) {  // „Stunde für Stunde“: the same day as a tabl
       anySteps ? `<td>${r.steps || "–"}</td>` : ""}</tr>`).join("")}</tbody></table></details>`;
 }
 
-// „Strom und Kosten“ at the end of „Strom“: one price for the household, the power of every AeroFlow, the switches
+// „Strom und Kosten“ at the end of „Verbrauch“: one price for the household, the power of every AeroFlow, the switches.
+// Everyone may see what was used – changing these needs the PIN, like the setup, and locks again when it is closed.
+async function openCosts() {
+  if (!(await unlockSetup(false)) || view !== "usage") return;
+  costsOpen = true;
+  touchSetup();
+  await refresh();
+  const card = document.querySelector(".costs-card");
+  if (card) card.scrollIntoView({ block: "start" });
+}
+
+async function closeCosts() {
+  costsOpen = false;
+  costForm = null;
+  render();
+  await lockSetup();
+}
+
 function costValues() {
   if (costForm) return costForm;
   const c = state.costs || {}, heaters = state.heaters.filter(h => h.kind !== "zigbee");
@@ -2202,7 +2231,15 @@ function plugLineHTML(h) {   // the heater's plug: what it measures – and „�
 }
 function editCosts() { if (!costForm) costForm = clone(costValues()); return costForm; }
 
+function costsFootHTML() {   // closed: the price it counts with, and the way to change it
+  const price = state.costs && state.costs.price_ct, heaters = state.heaters.some(h => h.kind !== "zigbee");
+  return `<div class="usage-foot"><p>${price == null ? "Noch kein Strompreis eingetragen – ohne ihn stehen hier keine Kosten."
+    : `Gerechnet mit ${esc(ctText(price))} ct je kWh.`}</p>
+    <button data-action="costs-open">Strompreis ${heaters ? "und Leistung " : ""}einstellen …</button></div>`;
+}
+
 function costsCardHTML() {
+  if (!costsOpen) return costsFootHTML();
   const heaters = state.heaters.filter(h => h.kind !== "zigbee"), plugs = state.plugs || [];
   const f = costValues(), saving = busy.has("costs");
   const powers = heaters.map(h => `<div class="power-item"><label class="power-row"><span class="pname">${deviceIcon(h)}${esc(h.name)}</span>
@@ -2220,19 +2257,20 @@ function costsCardHTML() {
       ${heaters.length ? `<fieldset><legend>Leistung der Heizungen</legend>${powers}
         <p class="hint">Steht auf dem Typenschild, bei der FlexiSmart Pro je nach Größe 650 bis 2450 W. ${anyPlug
           ? `Hängt eine Heizung an einer Steckdose mit Strommessung, misst die App beim Heizen nach – „Übernehmen“
-          trägt den Wert ein. Welche Steckdose zu welcher Heizung gehört, wählst du unter „Geräte“ › „Steckdosen“.`
-          : `Genauer wird es, wenn du einmal einen Tag lang mit einem Zwischenstecker mit Strommessung nachmisst – oder
-          die Heizung an eine Steckdose mit Strommessung hängst: unter „Geräte“ mit „+ Gerät hinzufügen“.`}</p></fieldset>
+          trägt den Wert ein. Welche Steckdose zu welcher Heizung gehört, wählst du unter „Einrichtung“ › „Geräte“ ›
+          „Steckdosen“.` : `Genauer wird es, wenn du einmal einen Tag lang mit einem Zwischenstecker mit Strommessung
+          nachmisst – oder die Heizung an eine Steckdose mit Strommessung hängst: unter „Einrichtung“ › „Geräte“ mit
+          „+ Gerät hinzufügen“.`}</p></fieldset>
       <datalist id="power-values">${POWER_VALUES.map(w => `<option value="${w}">`).join("")}</datalist>
       <label class="check"><input type="checkbox" data-cfield="show" ${f.show ? "checked" : ""}>
-        <span>Strom und Kosten der Heizungen auch auf der Startseite zeigen</span></label>` : ""}
+        <span>Strom und Kosten der Heizungen auch unter „Haustechnik“ zeigen</span></label>` : ""}
       ${plugs.length ? `<label class="check"><input type="checkbox" data-cfield="show_power" ${f.show_power ? "checked" : ""}>
-        <span>Strom der Steckdosen auch auf der Startseite zeigen<small>„Strom heute“ unter den Räumen, an jedem Raum
+        <span>Strom der Steckdosen auch unter „Haustechnik“ zeigen<small>„Strom heute“ unter den Räumen, an jedem Raum
           Watt und kWh seiner Steckdosen und seit wann Waschmaschine oder Trockner laufen. An und aus und „fertig“ stehen
           immer da.</small></span></label>` : ""}
       <div class="row">
         <button class="primary" data-action="costs-save" ${saving ? "disabled" : ""}>${saving ? "speichere …" : "Speichern"}</button>
-        ${costForm ? '<button data-action="costs-cancel">Verwerfen</button>' : ""}
+        <button data-action="costs-cancel">${costForm ? "Verwerfen" : "Schließen"}</button>
       </div>
     </div>
   </article>`;
@@ -2244,16 +2282,18 @@ async function saveCosts() {
   render();
   try {
     const res = await api("PUT", "api/costs", { price_ct: f.price, show: f.show, show_power: f.show_power, powers: f.powers });
-    costForm = null;
     toast(res.message || "Gespeichert.", !!res.warning);
+    await closeCosts();
   } catch (e) { toast(e.message, true); }
   busy.delete("costs");
   await refresh();
+  if (view === "usage") loadPower();   // the same period with the new price
 }
 
-// ------------------------------------------------------------------ „Strom“: what every plug measured (setup tab)
-// A day, a week (Monday to Sunday) or a month: per device kWh and „etwa … €“, the biggest first – a tap opens its
-// quarter hours; a week and a month with the one before. Below: the standby of every device and „Strom und Kosten“.
+// ------------------------------------------------------------------ „Verbrauch“: what every plug measured
+// A day, a week (Monday to Sunday) or a month: all plugs together, then per device kWh and „etwa … €“, the biggest first –
+// a tap opens its quarter hours; a week and a month with the one before. Then the runs of washing machine and dryer, the
+// standby of every device and „Strom und Kosten“.
 const APPLIANCES = [["heizung", "Heizung"], ["waschmaschine", "Waschmaschine"], ["trockner", "Trockner"],
                     ["kuehlschrank", "Kühlschrank"], ["gefriergeraet", "Gefriergerät"], ["klimaanlage", "Klimaanlage"],
                     ["sonstiges", "Sonstiges"]];   // „Angeschlossen“ at a plug – like Service.APPLIANCES
@@ -2283,10 +2323,16 @@ async function loadPower(day) {   // the period with `day` in it – without one
   render();
 }
 
-function powerAgain() {   // a period still running comes again every minute while it is shown
+function openUsage() {   // „Verbrauch“ starts with today – what was shown of it stays until the fresh numbers are there
+  if (!state) return;   // right after a reload: powerAgain
+  const today = state.now.slice(0, 10), d = power && power.span === powerSpan && power.data;
+  loadPower(d && d.first <= today && today <= d.last ? undefined : today);
+}
+
+function powerAgain() {   // a period still running comes again every minute while it is shown – past midnight the new day
   const p = power;
-  if (p && !p.loading && p.data && p.data.running && view === "setup" && tab === "power" && !document.hidden
-      && Date.now() - p.at > 60000) loadPower();
+  if (view !== "usage" || document.hidden || (p && p.loading)) return;
+  if (!p || (Date.now() - p.at > 60000 && (!p.data || p.data.running))) openUsage();
 }
 
 function powerKwh(wh) { return wh > 0 && wh < 5 ? "unter 0,01 kWh" : kwhText(wh / 1000); }   // not „0,00 kWh“
@@ -2333,16 +2379,15 @@ function powerCardHTML() {
   const max = Math.max(0, ...d.devices.map(x => x.wh || 0)), t = d.total;
   const notes = [];
   if (t.wh != null) notes.push("Gezählt ist nur, was durch die Steckdosen fließt – nicht der ganze Haushalt. Antippen zeigt die Viertelstunden.");
-  if (t.wh != null && d.price_ct == null) notes.push("Ohne Strompreis keine Kosten. Eintragen unten bei „Strom und Kosten“.");
   if (d.before && d.running && d.before.cut != null)
     notes.push(`Verglichen wird mit der gleichen Zeit davor – bis ${powerCutText(d.before.cut, d)}.`);
   if (d.before && d.devices.some(x => x.wh != null && x.before_wh == null))
     notes.push("Einen Vergleich gibt es, sobald eine Steckdose beide Male fast durchgehend gemessen hat.");
   if (t.wh == null) notes.push(`In dieser Zeit hat die App ${d.running ? "noch " : ""}nichts gemessen.`);
   return `<article class="card power-card">${head}
+    ${t.wh == null ? "" : `<div class="power-sum"><b>${esc(powerKwh(t.wh))}</b><span>${
+      esc(powerEur(t.eur, t.wh).replace(/^ · /, ""))}</span>${compareHTML(t.wh, t.before_wh, d)}</div>`}
     <ul class="power-list">${d.devices.map(x => powerRowHTML(x, d, max)).join("")}</ul>
-    ${t.wh == null ? "" : `<div class="power-sum"><span>Zusammen</span><span class="power-value"><b>${esc(powerKwh(t.wh))}</b><span
-      class="muted">${esc(powerEur(t.eur, t.wh))}</span>${compareHTML(t.wh, t.before_wh, d)}</span></div>`}
     ${notes.map(n => `<p class="hint">${esc(n)}</p>`).join("")}
   </article>`;
 }
@@ -2360,9 +2405,14 @@ function standbyCardHTML() {   // „Bereitschaft“: what a device draws while 
   }).join("") : "";
   if (!rows) return "";
   return `<article class="card"><div class="card-head"><h2>Bereitschaft</h2></div>
-    <p class="hint">Was ein Gerät auch dann zieht, wenn es nichts tut: die niedrigsten Werte der letzten ${d.standby_days} Tage.
-      Erst nach einem Tag Messung. Heizung, Kühlschrank und Gefriergerät fehlen hier – sie haben keine Bereitschaft.</p>
-    <ul class="standby-list">${rows}</ul></article>`;
+    <p class="hint">Was ein Gerät auch dann zieht, wenn es nichts tut.</p>
+    <ul class="standby-list">${rows}</ul>
+    ${usageMoreHTML("standby", `Es sind die niedrigsten Werte der letzten ${d.standby_days} Tage. Die ersten kommen nach einem
+      Tag Messung. Heizung, Kühlschrank und Gefriergerät fehlen hier – sie haben keine Bereitschaft.`)}</article>`;
+}
+
+function usageMoreHTML(key, text) {   // how the app knows – folded in, so that the numbers stay in front
+  return `<details class="usage-more" data-keep="${esc(key)}"><summary>Woher die App das weiß</summary><p class="hint">${text}</p></details>`;
 }
 
 const RUN_WORDS = { waschmaschine: ["Wäsche", "Wäschen", "keine Wäsche"],
@@ -2399,24 +2449,24 @@ function runsCardHTML(x, d) {   // a washing machine or a dryer: its runs in the
     : "nach 5 Minuten fast ohne Strom";
   return `<article class="card"><div class="card-head"><h2>${esc(words[1])} – ${esc(x.name)}</h2></div>
     ${now}<p class="run-sum">${sum}</p>${before}
-    ${items ? `<ul class="power-list">${items}</ul>` : ""}
-    <p class="hint">Die App erkennt das an der Leistung: Es läuft, sobald das Gerät eine Minute lang mehr als 15 W zieht,
-      und ist fertig ${esc(rule)}. Auf der Startseite steht dann „fertig“, bis jemand OK tippt. Antippen zeigt die Leistung
-      Minute für Minute.</p>
+    ${items ? `<ul class="power-list">${items}</ul><p class="hint">Antippen zeigt die Leistung Minute für Minute.</p>` : ""}
+    ${usageMoreHTML("runs-" + x.id, `Sie erkennt es an der Leistung: Das Gerät läuft, sobald es eine Minute lang mehr als 15 W
+      zieht, und ist fertig ${esc(rule)}. Unter „Haustechnik“ steht dann „fertig“, bis jemand OK tippt.`)}
   </article>`;
 }
 
-function renderPower(el) {
-  el.className = "tab single";
-  const plugs = state.plugs || [], d = power && power.data;
-  const spans = `<div class="subtabs" role="tablist" aria-label="Zeitraum">${POWER_SPANS.map(([id, label]) =>
+function renderUsage() {
+  const el = document.getElementById("usage"), focus = document.activeElement;
+  if (el.contains(focus) && focus.matches("input, select")) return;   // never disturb typing
+  const plugs = state.plugs || [], d = power && power.data, any = plugs.length || (d && d.devices.length);
+  const spans = !any ? "" : `<div class="subtabs" role="tablist" aria-label="Zeitraum">${POWER_SPANS.map(([id, label]) =>
     `<button data-powerspan="${id}" role="tab" aria-selected="${powerSpan === id}">${label}</button>`).join("")}</div>`;
-  const none = `<article class="card"><div class="card-head"><h2>Strom der Geräte</h2></div><p class="hint">Noch keine
-    Steckdose mit Strommessung in der App. Unter „Geräte“ kommt eine mit „+ Gerät hinzufügen“ dazu – dann zeigt die App
-    hier, was jedes Gerät braucht und kostet.</p></article>`;
+  const none = `<article class="card"><p>Noch keine Steckdose mit Strommessung in der App. Sie kommt unter „Einrichtung“
+    dazu: „Geräte“, dann „+ Gerät hinzufügen“. Dann steht hier, was jedes Gerät braucht und kostet.</p></article>`;
   const runs = d ? d.devices.map(x => runsCardHTML(x, d)).join("") : "";   // washing machines and dryers
-  setHTML(el, (plugs.length || (d && d.devices.length) ? spans + powerCardHTML() + runs + standbyCardHTML() : none)
-    + costsCardHTML());
+  setHTML(el, `<div class="usage-head"><h2>Strom</h2>${spans}</div>
+    <div class="usage-main">${any ? powerCardHTML() : none}</div>
+    <div class="usage-side">${any ? runs + standbyCardHTML() : ""}${costsCardHTML()}</div>`);
 }
 
 // ------------------------------------------------------------------ dialog (confirmations and PIN)
@@ -2477,7 +2527,7 @@ async function dialogButton(i) {
   closeDialog(values);
 }
 
-// ------------------------------------------------------------------ setup: PIN, open / close
+// ------------------------------------------------------------------ the four big tabs: open, leave – and the PIN
 function unlockSetup(force) {
   if (!force && state && state.setup.unlocked) return Promise.resolve(true);
   if (pinPromise) return pinPromise;
@@ -2494,34 +2544,45 @@ function unlockSetup(force) {
   return pinPromise;
 }
 
-async function openSetup() {
-  if (!(await unlockSetup(false))) return;
-  showView("setup");
-  await refresh();
+function lockSetup() {   // with a PIN it is asked for again the next time
+  if (state) state.setup.unlocked = !state.setup.pin;
+  return api("POST", "api/setup/lock", undefined, true).catch(() => { /* offline: the session runs out anyway */ });
 }
 
-async function closeSetup(auto) {
-  if ((editing || roomForm || deviceForm || calibForm || sensorForm || pillForm || (wifiForm && !wifiForm.job)) && !auto) {
-    const yes = await ask({ title: "Einrichtung schließen?", text: "Nicht gespeicherte Änderungen gehen dabei verloren.",
-      buttons: [{ label: "Weiter bearbeiten", value: null }, { label: "Schließen", value: "yes", cls: "primary" }] });
+function unsaved() {   // something typed in that leaving would throw away
+  return !!(costForm || editing || roomForm || deviceForm || calibForm || sensorForm || pillForm || (wifiForm && !wifiForm.job));
+}
+
+async function openView(name) {   // a tap on one of the four big tabs – the open one: back to its top
+  if (name === view) return window.scrollTo(0, 0);
+  if (unsaved()) {
+    const yes = await ask({ title: "Ohne Speichern verlassen?", text: "Nicht gespeicherte Änderungen gehen dabei verloren.",
+      buttons: [{ label: "Weiter bearbeiten", value: null }, { label: "Verlassen", value: "yes", cls: "primary" }] });
     if (!yes) return;
   }
-  closeRoom();
-  editing = roomForm = deviceForm = calibForm = sensorForm = pillForm = wifiForm = null;
+  if (name === "setup" && !(await unlockSetup(false))) return;
+  await changeView(name);
+}
+
+async function changeView(name) {   // what was open closes – and what needed the PIN is locked again
+  const lock = name !== "setup" && (view === "setup" || costsOpen);
+  if (view === "setup") closeRoom(true);
+  costForm = editing = roomForm = deviceForm = calibForm = sensorForm = pillForm = wifiForm = null;
+  costsOpen = false;
   invalidate();
-  showView("home");
+  showView(name);
   render();
-  try { await api("POST", "api/setup/lock", undefined, true); } catch (_) { /* offline: the session runs out anyway */ }
+  if (lock) await lockSetup();
   await refresh();
 }
 
 function touchSetup() {  // the setup closes itself after SETUP_IDLE_MS without a touch (not while something is being edited)
   clearTimeout(setupIdleTimer);
-  if (view !== "setup") return;
+  if (view !== "setup" && !costsOpen) return;
   setupIdleTimer = setTimeout(() => {
-    if (view !== "setup") return;
-    if (editing || roomForm || deviceForm || calibForm || sensorForm || pillForm || wifiForm || dialog) return touchSetup();
-    closeSetup(true);
+    if (view !== "setup" && !costsOpen) return;
+    if (unsaved() || wifiForm || dialog) return touchSetup();
+    if (view === "setup") changeView("home"); else closeCosts();
   }, SETUP_IDLE_MS);
 }
 
@@ -2532,7 +2593,8 @@ async function pinSettings() {
   buttons.push({ label: "Speichern", value: "submit", cls: "primary" });
   const result = await ask({
     title: has ? "PIN ändern" : "PIN festlegen",
-    text: "4 bis 8 Ziffern. Die PIN schützt nur die Einrichtung – die einfache Ansicht bleibt für alle bedienbar.",
+    text: "4 bis 8 Ziffern. Die PIN schützt die Einrichtung und den Strompreis – „Haustechnik“, „Video“ und „Verbrauch“ " +
+      "bleiben für alle offen.",
     fields: [{ id: "pin", label: "Neue PIN" }, { id: "again", label: "Neue PIN wiederholen" }],
     buttons,
     onSubmit: async v => {
@@ -2646,11 +2708,12 @@ function leaveRoomState() {   // what belongs to the room ends with it: its „+
   if (roomForm && roomForm.mode === "edit") roomForm = null;
 }
 
-function closeRoom() {   // back to the list of rooms – the entry openRoom made goes from the history again
+function closeRoom(leaving) {   // back to the list of rooms – the entry openRoom made goes from the history again
   if (roomView == null) return;
   leaveRoomState();
   roomView = null;
-  if (history.state && history.state.raum) history.back();   // popstate then finds no room in the address
+  // leaving the setup, going back would scroll the next page to where the list was
+  if (!leaving && history.state && history.state.raum) history.back();   // popstate then finds no room in the address
   else if (location.hash) history.replaceState(null, "", location.pathname + location.search);
   invalidate();
 }
@@ -2751,7 +2814,7 @@ function roomColorsHTML(f) {   // in the room form: no colour, one of ROOM_COLOR
     <div class="room-swatches">${swatch("", "Keine Farbe")}${ROOM_COLORS.map(([c, name]) => swatch(c, name)).join("")}</div>
     <label class="room-own${own ? " chosen" : ""}"><input type="color" data-field="color" value="${esc(own ? f.color
       : "#3b6fd6")}" aria-label="Eigene Farbe"><span>Eigene Farbe …${own ? ' <span class="muted">(gewählt)</span>' : ""}</span></label>
-    <p class="hint">Die Farbe steht in der Raumliste, oben im Raum und als Streifen an seiner Kachel auf der Startseite.</p>
+    <p class="hint">Die Farbe steht in der Raumliste, oben im Raum und als Streifen an seiner Kachel unter „Haustechnik“.</p>
   </fieldset>`;
 }
 
@@ -3399,12 +3462,12 @@ function plugSearchPanelHTML() {   // the WLAN part of „+ Gerät hinzufügen�
 function plugsCardHTML() {
   const plugs = state.plugs || [];
   return `<article class="card"><div class="card-head"><h2>Steckdosen${plugs.some(p => p.meter === false) ? "" : " mit Strommessung"}</h2></div>
-    <p class="hint">Was an einer Steckdose hängt, wählst du bei „Angeschlossen“ – unter „Strom“ zeigt die App dann, was
+    <p class="hint">Was an einer Steckdose hängt, wählst du bei „Angeschlossen“ – oben unter „Verbrauch“ steht dann, was
       jedes Gerät braucht und kostet. Hängt eine AeroFlow an einer Steckdose mit Strommessung, misst die App beim Heizen,
       wie viel Strom sie wirklich zieht. Zu welcher Heizung eine Steckdose gehört – oder ohne Heizung, in welchem Raum
-      sie ist –, wählst du hier bei der Steckdose. „Viertelstunden ansehen“ zeigt, wie viel Strom sie in jeder Viertelstunde gezählt hat. Ist
-      die Steckdose aus, zeigt die Startseite das und schaltet sie mit einem Tipp wieder ein. Ausschalten geht nur hier
-      bei „Schalten“ – zum Testen.</p>
+      sie ist –, wählst du hier bei der Steckdose. „Viertelstunden ansehen“ zeigt, wie viel Strom sie in jeder
+      Viertelstunde gezählt hat. Ist die Steckdose aus, steht das unter „Haustechnik“, und ein Tipp schaltet sie dort
+      wieder ein. Ausschalten geht nur hier bei „Schalten“ – zum Testen.</p>
     ${plugs.map(plugTileHTML).join("")}
     ${plugs.length ? "" : '<p class="empty">Noch keine Steckdose in der App.</p>'}
   </article>`;
@@ -3522,7 +3585,7 @@ async function switchPlug(id, on) {   // „Einschalten“ / „Ausschalten“ a
   if (!on && owner) {
     const yes = await ask({ title: "Steckdose ausschalten?",
       text: `${owner.name} hat dann keinen Strom und heizt nicht, bis die Steckdose wieder an ist. Einschalten kannst du ` +
-        "sie hier, auf der Startseite oder an ihrer Taste.",
+        "sie hier, unter „Haustechnik“ oder an ihrer Taste.",
       buttons: [{ label: "Abbrechen", value: null }, { label: "Ausschalten", value: "yes", cls: "danger-solid" }] });
     if (!yes) return;
   }
@@ -3588,8 +3651,7 @@ function cameraTileHTML(c) {
       <button class="small" data-action="cam-remove">Entfernen …</button></div>
     <dl>
       <dt>Name</dt><dd>${esc(c.name)} <button class="small" data-action="cam-rename">Ändern …</button></dd>
-      <dt>Raum</dt><dd><select data-action="camera-room" aria-label="Raum von ${esc(c.name)}">${plugRoomOptions(c.room)}</select>${
-        c.room ? "" : ' <span class="muted">– ohne Raum nicht auf der Startseite</span>'}</dd>
+      <dt>Raum</dt><dd><select data-action="camera-room" aria-label="Raum von ${esc(c.name)}">${plugRoomOptions(c.room)}</select></dd>
       <dt>Livebild</dt><dd><button class="small" data-action="cam-open" data-camera="${esc(c.id)}">Bild ansehen</button></dd>
       <dt>Adresse</dt><dd${f ? ' class="lamp-wide"' : ""}>${f ? cameraMoveHTML(f) : `<span data-nolink>${esc(c.host || "–")}</span>
         <button class="small" data-action="cam-move">Ändern …</button>`}</dd>
@@ -3609,7 +3671,7 @@ function cameraMoveHTML(f) {   // „Ändern …“ at the address: the camera g
 function camerasCardHTML() {
   const cameras = state.cameras || [];
   return `<article class="card"><div class="card-head"><h2>Kameras</h2></div>
-    <p class="hint">Auf der Startseite steht eine Kamera in ihrem Raum. Ihr Livebild kommt erst, wenn dort jemand „Bild ansehen“
+    <p class="hint">Alle Kameras stehen oben unter „Video“. Ihr Livebild kommt erst, wenn dort jemand „Bild ansehen“
       antippt. Sehen kann es jeder, der HoLiTherm zu Hause öffnet, auch ohne PIN – über die Fernhilfe niemand. Es wird nichts
       gespeichert, und Ton gibt es nicht.</p>
     ${cameras.map(cameraTileHTML).join("")}
@@ -3703,7 +3765,7 @@ function lightTileHTML(l) {
       <dt>Name</dt><dd>${esc(l.name)} <button class="small" data-action="light-rename">Ändern …</button></dd>
       <dt>Raum</dt><dd><select data-action="light-room-set" aria-label="Raum von ${esc(l.name)}" ${
         busy.has("lightroom:" + l.id) ? "disabled" : ""}>${plugRoomOptions(l.room)}</select>${l.room ? ""
-        : ' <span class="muted">– ohne Raum nicht auf der Startseite</span>'}</dd>
+        : ' <span class="muted">– ohne Raum nicht unter „Haustechnik“</span>'}</dd>
       <dt>Schalten</dt><dd>${lightSwitchHTML(l)}</dd>
       ${l.dim ? `<dt>Helligkeit</dt><dd class="lamp-wide">${lampBrightnessHTML(l)}</dd>` : ""}
       ${l.kelvins ? `<dt>Lichtfarbe</dt><dd>${lampWhiteHTML(l)}</dd>` : ""}
@@ -3720,7 +3782,7 @@ function lightsCardHTML() {
   return `<article class="card"><div class="card-head"><h2>Licht</h2></div>
     <p class="hint">Lampen mit Zigbee – Hue, IKEA, Innr und andere – hängen direkt am Pi, ohne Bridge.${state.app.matter
       ? " Lampen mit Matter gehen auch." : ""} Wähle für jede
-      Lampe ihren Raum: Auf der Startseite schalten die Bewohner dann das Licht des Raums ein und aus, heller und dunkler
+      Lampe ihren Raum: Unter „Haustechnik“ schalten die Bewohner dann das Licht des Raums ein und aus, heller und dunkler
       – und mit „Einstellen ›“ jede Lampe für sich. Damit die Lampen immer Strom haben, bleibt der Lichtschalter an der
       Wand an.</p>
     ${lamps.map(lightTileHTML).join("")}
@@ -5292,7 +5354,7 @@ function addWhereHTML(roomOptions) {   // step 4: the room – for a plug the he
           autocomplete="off"></label>
         <label>Raum<select data-afield="room">${roomOptions(f.room)}</select></label>
         <p class="hint">${state.rooms.length ? "" : "Noch kein Raum angelegt – Räume legst du im Tab „Räume“ über „+ Raum“ an. "
-          }Im Raum erscheint die Lampe auf der Startseite: mit „Licht einschalten“, „heller“ und „dunkler“.</p>
+          }Mit einem Raum steht die Lampe unter „Haustechnik“: mit „Licht einschalten“, „heller“ und „dunkler“.</p>
       </div>${done}`;
   }
   if (w.type === "button") {
@@ -5316,7 +5378,7 @@ function addWhereHTML(roomOptions) {   // step 4: the room – for a plug the he
           autocomplete="off"></label>
         <label>Raum<select data-afield="room">${roomOptions(f.room)}</select></label>
         <p class="hint">${state.rooms.length ? "" : "Noch kein Raum angelegt – Räume legst du im Tab „Räume“ über „+ Raum“ an. "
-          }Im Raum zeigt die Startseite dann seine Temperatur.</p>
+          }Mit einem Raum steht seine Temperatur unter „Haustechnik“.</p>
       </div>${done}`;
   }
   if (w.type === "detector") {
@@ -5345,8 +5407,8 @@ function addWhereHTML(roomOptions) {   // step 4: the room – for a plug the he
           Raum …</option></select></label>
         ${f.room === "+" ? `<label>Name des neuen Raums<input data-afield="newroom" value="${esc(f.newroom || "")}" maxlength="40"
           placeholder="zum Beispiel Eingang" autocomplete="off"></label>` : ""}
-        <p class="hint">Mit einem Raum steht die Kamera auf der Startseite: „Bild ansehen“ kann dort jeder antippen, der HoLiTherm
-          zu Hause öffnet, auch ohne PIN. Über die Fernhilfe gibt es kein Bild.</p>
+        <p class="hint">Die Kamera steht dann oben unter „Video“: „Bild ansehen“ kann dort jeder antippen, der HoLiTherm zu
+          Hause öffnet, auch ohne PIN. Über die Fernhilfe gibt es kein Bild.</p>
       </div>${done}`;
   }
   if (w.type === "plug") {
@@ -6223,8 +6285,8 @@ async function remoteMode(mode) {
   if (!remote || remote.mode === mode || remoteBusy()) return;
   if (mode === "always") {
     const yes = await ask({ title: "Immer erreichbar?",
-      text: "Der Pi ist dann dauerhaft aus der Ferne erreichbar, ohne dass die Bewohner es jedes Mal erlauben. Sie sehen in " +
-        "der Heizungsansicht nur den Hinweis „Fernwartung ist eingeschaltet“.",
+      text: "Der Pi ist dann dauerhaft aus der Ferne erreichbar, ohne dass die Bewohner es jedes Mal erlauben. Sie sehen " +
+        "ganz oben nur den Hinweis „Fernwartung ist eingeschaltet“.",
       buttons: [{ label: "Abbrechen", value: null }, { label: "Immer erreichbar", value: "yes", cls: "primary" }] });
     if (!yes) return;
   }
@@ -6316,7 +6378,7 @@ function remoteStatusHTML(r) {
       ${t.daemon && ["Running", "Stopped"].includes(t.state) ? remoteFactsHTML(t) : ""}
       ${r.error ? `<p class="error-text">${esc(r.error)}</p>` : ""}
       <div class="row">${remoteButtonsHTML(t, busy, r)}</div>
-      ${r.via_tailscale && helpUntil(r) ? `<p class="hint">Verlängern können nur die Bewohner, in der Heizungsansicht mit
+      ${r.via_tailscale && helpUntil(r) ? `<p class="hint">Verlängern können nur die Bewohner, unter „Haustechnik“ mit
         „Fernhilfe verlängern“.</p>` : ""}`;
   }
   const failed = j && !remoteRunning() && j.state === "failed" && j.id !== remoteSeen && j.finished &&
@@ -6357,10 +6419,10 @@ function remoteModeHTML(r) {
   return `<div class="card remote-mode">
     <h2>Wann ist der Pi erreichbar?</h2>
     <div class="choices">
-      ${choice("ask", "Nur nach Freigabe (empfohlen)", `Die Bewohner tippen in der Heizungsansicht auf „Fernhilfe erlauben“. Dann
+      ${choice("ask", "Nur nach Freigabe (empfohlen)", `Die Bewohner tippen unter „Haustechnik“ auf „Fernhilfe erlauben“. Dann
         ist der Pi ${esc(helpTime(r.help_minutes))} lang erreichbar, danach schaltet er die Fernwartung von selbst aus.`)}
-      ${choice("always", "Immer", "Der Pi ist dauerhaft aus der Ferne erreichbar. Die Bewohner sehen in der Heizungsansicht " +
-        "„Fernwartung ist eingeschaltet“.")}
+      ${choice("always", "Immer", "Der Pi ist dauerhaft aus der Ferne erreichbar. Die Bewohner sehen ganz oben „Fernwartung " +
+        "ist eingeschaltet“.")}
     </div>
     ${r.via_tailscale ? `<p class="hint">Das lässt sich nur im Heimnetz ändern, nicht aus der Ferne.</p>` : ""}
   </div>`;
@@ -7495,10 +7557,9 @@ document.addEventListener("click", e => {
   const t = e.target.closest("button");
   if (!t || t.disabled) return;
   if (t.dataset.dialogButton !== undefined) return dialogButton(Number(t.dataset.dialogButton));
+  if (t.dataset.view) return openView(t.dataset.view);
   const tile = t.closest("article.tile");
   switch (t.dataset.action) {
-    case "open-setup": return openSetup();
-    case "close-setup": return closeSetup(false);
     case "pin-settings": return pinSettings();
     case "home-sp": return changeSetpoint(tile, parseFloat(t.dataset.delta));
     case "home-on": return homeMode(groupFor(tile), "on", "eingeschaltet");
@@ -7530,8 +7591,9 @@ document.addEventListener("click", e => {
     case "power-day": return t.dataset.day ? loadPower(t.dataset.day) : undefined;
     case "power-plug": return openPlugEnergy(t.dataset.plug);
     case "run-open": return openRun(t.dataset.plug, t.dataset.start);
+    case "costs-open": return openCosts();
     case "costs-save": return saveCosts();
-    case "costs-cancel": costForm = null; return render();
+    case "costs-cancel": return closeCosts();
     case "cpower-take": editCosts().powers[t.dataset.heater] = t.dataset.watts; return render();   // saved with „Speichern“
   }
   if (t.dataset.subtab) {
@@ -7880,8 +7942,8 @@ document.addEventListener("pointerdown", touchSetup, true);
 document.addEventListener("keydown", touchSetup, true);
 
 (async () => {
-  const wanted = view;   // after a reload: back into the setup only if its session is still open
-  showView("home");
+  const wanted = view;   // after a reload the same tab again – the setup only if its session is still open
+  showView(wanted === "setup" ? "home" : wanted);
   await refresh();
   if (wanted === "setup" && state && state.setup.unlocked) { showView("setup"); render(); }
 })();

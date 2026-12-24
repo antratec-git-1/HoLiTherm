@@ -61,6 +61,14 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c
         ("GET", rf"/api/heaters/{h}/history/(\d{{4}}-\d{{2}}-\d{{2}})",
          lambda m, b, r: s.history_view("heater", m[1], m[2]), PUBLIC),
         ("GET", rf"/api/cameras/{i}/live", lambda m, b, r: c.live(m[1], r.local_ip(), r.client_ip()), PUBLIC),   # a camera
+        # „Verbrauch“ is for everyone since 0.5.29 – only its settings need the PIN (PUT /api/costs)
+        ("GET", r"/api/power/(day|week|month)/(\d{4}-\d{2}-\d{2})",   # every plug in a day, week, month
+         lambda m, b, r: s.power_view(m[1], m[2]), PUBLIC),
+        ("GET", rf"/api/plugs/{i}/energy/(\d{{4}}-\d{{2}}-\d{{2}})",   # a plug: one day in quarter hours
+         lambda m, b, r: s.energy_view(m[1], m[2]), PUBLIC),
+        ("GET", r"/api/energy/(\d{4}-\d{2}-\d{2})/(\d{4}-\d{2}-\d{2})",   # „Als Tabelle“: all plugs, for Excel
+         lambda m, b, r: Download(*s.energy_table(m[1], m[2])), PUBLIC),
+        ("GET", rf"/api/plugs/{i}/runs/(\d+)", lambda m, b, r: s.run_view(m[1], m[2]), PUBLIC),   # one wash, minute by minute
         ("POST", r"/api/setup/unlock", lambda m, b, r: r.unlock(b.get("pin")), PUBLIC),
         ("POST", r"/api/setup/lock", lambda m, b, r: r.lock(), PUBLIC),
         # „Protokoll speichern“ – residents send it to their helper when something goes wrong
@@ -117,13 +125,6 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c
         ("PATCH", rf"/api/cameras/{i}", lambda m, b, r: c.change(m[1], b), SETUP),   # name, room
         ("PUT", rf"/api/cameras/{i}/address", lambda m, b, r: c.move(m[1], b), SETUP),
         ("DELETE", rf"/api/cameras/{i}", lambda m, b, r: c.remove(m[1]), SETUP),
-        ("GET", rf"/api/plugs/{i}/energy/(\d{{4}}-\d{{2}}-\d{{2}})",   # „Strom“: one day in quarter hours
-         lambda m, b, r: s.energy_view(m[1], m[2]), SETUP),
-        ("GET", r"/api/energy/(\d{4}-\d{2}-\d{2})/(\d{4}-\d{2}-\d{2})",   # „Als Tabelle“: all plugs, for Excel
-         lambda m, b, r: Download(*s.energy_table(m[1], m[2])), SETUP),
-        ("GET", r"/api/power/(day|week|month)/(\d{4}-\d{2}-\d{2})",   # Strom: every plug in a day, week, month
-         lambda m, b, r: s.power_view(m[1], m[2]), SETUP),
-        ("GET", rf"/api/plugs/{i}/runs/(\d+)", lambda m, b, r: s.run_view(m[1], m[2]), SETUP),   # one wash, minute by minute
         ("POST", rf"/api/sensors/{i}/calibration", lambda m, b, r: s.start_calibration(m[1], b), SETUP),
         ("POST", rf"/api/sensors/{i}/calibration/finish", lambda m, b, r: s.finish_calibration(m[1]), SETUP),
         ("POST", rf"/api/sensors/{i}/calibration/apply", lambda m, b, r: s.apply_calibration(m[1], b), SETUP),
@@ -173,7 +174,7 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c
         ("POST", r"/api/camera/service", lambda m, b, r: z.camera_service(b.get("on")), SETUP),
         ("POST", r"/api/camera/remove", lambda m, b, r: z.remove_camera(), SETUP),
         ("PUT", r"/api/logs/settings", lambda m, b, r: p.change(b), SETUP),
-        # Fernhilfe in the residents' view, without PIN: allowing works only in the home network, ending everywhere
+        # Fernhilfe under „Haustechnik“, without PIN: allowing works only in the home network, ending everywhere
         ("POST", r"/api/remote/help", lambda m, b, r: t.help(r.local_ip()), PUBLIC),
         ("POST", r"/api/remote/help/end", lambda m, b, r: t.end(r.local_ip()), PUBLIC),
     ]

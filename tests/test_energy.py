@@ -288,6 +288,10 @@ class ApiTest(PlugTest):
         self.assertIn(";Küche;Werkstatt;;125,0;500", raw.decode("utf-8-sig"))
         self.fetch("GET", "/api/energy/2026-01-01/2027-06-01", expect=400)
         self.fetch("GET", f"/api/plugs/{PLUG}/energy/2026-13-45", expect=400)
+        self.fetch("PUT", "/api/setup/pin", {"pin": "4711"})   # „Verbrauch“ is for everyone, the setup is not
+        self.assertEqual(json.loads(self.fetch("GET", f"/api/plugs/{PLUG}/energy/{day}")[1])["points"], view["points"])
+        self.assertEqual(self.fetch("GET", f"/api/energy/{day}/{day}")[1], raw)
+        self.fetch("PUT", f"/api/plugs/{PLUG}/room", {"room": ""}, expect=403)
 
     def test_the_energy_of_a_day(self):   # the service tests above are not run again over the API
         pass

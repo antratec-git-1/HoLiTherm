@@ -2876,7 +2876,7 @@ class Service:
                 else:
                     meta["plug"] = ieee
                     d.setdefault("plug_appliances", {})[ieee] = "heizung"
-        log.info("Strom und Kosten gespeichert: Strompreis %s, auf der Startseite Heizkosten %s, Strom heute %s%s",
+        log.info("Strom und Kosten gespeichert: Strompreis %s, unter „Haustechnik“ Heizkosten %s, Strom heute %s%s",
                  f"{_num(price, '.2f')} ct/kWh" if price is not None else "keiner", "ja" if show else "nein",
                  "ja" if show_power else "nein",
                  "".join(f", {self._name(self._entry(i))} {f'{w} W' if w else 'ohne Leistung'}" for i, w in clean.items()))
@@ -5150,8 +5150,8 @@ class Service:
         return name if first.year == today.year else f"{name} {first.year}"
 
     def _power_today(self, data: dict, plugs: list[dict]) -> dict | None:
-        """„Strom heute“ on the start page – only with its switch (Strom › Strom und Kosten): what the plugs measured
-        today."""
+        """„Strom heute“ on the start page – only with its switch (Verbrauch › Strom und Kosten): what the plugs
+        measured today."""
         costs = self._costs(data)
         if not costs["show_power"] or not plugs:
             return None

@@ -9,8 +9,8 @@ Geheimnisse kommen nie hinein: Tokens der Heizungen, Passwörter und Anmelde-Lin
 ersetzt – die Werte, die die App kennt (keep_secret), und alles, was wie eines aussieht („token=…“, "password": "…",
 der Anmelde-Link von Tailscale).
 
-Ausführliches Protokoll (Einrichtung › Über): für 24 Stunden auch jede Abfrage der Heizungen und Fühler und jeden
-Aufruf der Seite (Stufe DEBUG) – nur in die Datei, nicht ins Journal. Es endet von selbst (support.py).
+Ausführliches Protokoll (Einrichtung › Protokoll und Update): für 24 Stunden auch jede Abfrage der Heizungen und Fühler
+und jeden Aufruf der Seite (Stufe DEBUG) – nur in die Datei, nicht ins Journal. Es endet von selbst (support.py).
 """
 from __future__ import annotations
 

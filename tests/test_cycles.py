@@ -316,8 +316,9 @@ class ApiTest(ServiceTest):
         self.fetch("GET", f"/api/plugs/{PLUG}/runs/{start + 1}", expect=404)
         [notice] = self.service.cycles.notices(T0 + 3 * 3600)
         self.fetch("PUT", "/api/setup/pin", {"pin": "4711"})   # from now on the setup needs the PIN …
-        self.fetch("GET", f"/api/plugs/{PLUG}/runs/{start}", expect=403)
-        self.fetch("POST", f"/api/notices/{notice['id']}/ok")   # … „OK“ on the start page does not
+        self.fetch("PUT", f"/api/plugs/{PLUG}/appliance", {"appliance": "trockner"}, expect=403)
+        self.fetch("GET", f"/api/plugs/{PLUG}/runs/{start}")   # … a run in „Verbrauch“ does not
+        self.fetch("POST", f"/api/notices/{notice['id']}/ok")   # … and „OK“ on the start page neither
         self.fetch("POST", f"/api/notices/{notice['id']}/ok", expect=404)
 
     def test_a_wash_on_the_start_page(self):   # the service tests above are not run again over the API

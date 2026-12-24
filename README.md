@@ -18,11 +18,24 @@ Bis Version 0.4.25 hieß das Projekt FlowThermPi, auf dem Pi hieß bis 0.4.28 no
 heißt auch dort alles `holitherm` – ein älterer Pi zieht beim nächsten Update von selbst um
 ([Umzug von FlowThermPi](#umzug-von-flowthermpi)). Die alte Adresse auf GitHub leitet auf die neue weiter.
 
-## Zwei Ansichten: einfach für Bewohner, Einrichtung mit PIN
+## Vier große Tabs: Haustechnik, Video, Verbrauch, Einrichtung
 
-**Einfache Ansicht** (Startseite) – gedacht für Menschen, die einfach nur heizen möchten:
-eine große Kachel pro Raum mit der Raumtemperatur, großen Knöpfen **kälter / wärmer** und dem
-Zustand in Worten, z. B. „Nach Plan: 21 °C bis 22 Uhr, danach 17 °C“.
+Ab 0.5.29 stehen oben auf jeder Seite vier große Tabs, jeder mit Symbol und Wort:
+
+- **Haustechnik** – Heizung, Licht und Steckdosen, Raum für Raum. Damit geht die App auf (bis 0.5.28: Startseite).
+- **Video** – das Livebild der [Kameras](#kameras).
+- **Verbrauch** – was jedes Gerät an einer Steckdose mit Strommessung braucht und kostet, siehe
+  [Strom](#strom-was-jedes-gerät-braucht). Wasser und Gas kommen nicht vor: Dafür hat die App noch keinen Zähler.
+- **Einrichtung** – Räume, Heizpläne, Geräte, Verbindungen, Protokoll und Update; mit PIN, wenn eine festgelegt ist.
+
+Die ersten drei kann jeder benutzen, der HoLiTherm öffnet, ohne PIN. Ein Tipp auf den offenen Tab führt an den Anfang
+der Seite, und nach dem Neuladen ist derselbe Tab wieder offen. Wartet unter *Haustechnik* ein Hinweis (etwa „Die
+Waschmaschine ist fertig“), steht in den anderen Tabs eine kleine Zahl daran.
+
+### Haustechnik
+
+Gedacht für Menschen, die einfach nur heizen möchten: eine große Kachel pro Raum mit der Raumtemperatur, großen Knöpfen
+**kälter / wärmer** und dem Zustand in Worten, z. B. „Nach Plan: 21 °C bis 22 Uhr, danach 17 °C“.
 
 - **wärmer / kälter** im Plan-Betrieb gilt wie an der Heizung selbst nur **bis zum nächsten
   Planwechsel** („Bis 22 Uhr auf 22 °C gestellt, danach wieder nach Plan.“), sonst dauerhaft.
@@ -49,17 +62,17 @@ Zustand in Worten, z. B. „Nach Plan: 21 °C bis 22 Uhr, danach 17 °C“.
   10 Min. geheizt“. Ein Tipp darauf öffnet den **Verlauf** des Tages: die Raumtemperatur als Linie, das Eingestellte
   gestrichelt, darunter warme Balken, wann geheizt wurde, blau „Fenster offen“ und schraffiert, wo es keine Werte
   gibt. Mit ‹ › geht es zu den Tagen davor; ein Tipp auf die Kurve zeigt die Werte dieser fünf Minuten, „Stunde für
-  Stunde“ dasselbe als Tabelle. Strom und Kosten („etwa 0,90 €“) stehen nur dabei, wenn sie in der Einrichtung
+  Stunde“ dasselbe als Tabelle. Strom und Kosten („etwa 0,90 €“) stehen nur dabei, wenn sie unter *Verbrauch*
   eingeschaltet sind – siehe [Verlauf und Kosten](#verlauf-und-kosten).
-- **Strom heute** (ab 0.4.19, nur wenn in der Einrichtung eingeschaltet – ab Werk aus): unter den Kacheln eine Zeile
+- **Strom heute** (ab 0.4.19, nur wenn unter *Verbrauch* eingeschaltet – ab Werk aus): unter den Kacheln eine Zeile
   „Strom heute 4,2 kWh · etwa 1,30 € · gemessen an 3 Steckdosen“ – was alle
   [Steckdosen mit Strommessung](#strom-was-jedes-gerät-braucht) heute gezählt haben.
 - **Steckdosen auf den Kacheln** (ab 0.4.20): Unten auf jeder Raum-Kachel stehen ihre Steckdosen mit Strommessung –
   Name, was daran hängt, und „an“, „aus“ oder „keine Verbindung“. Zum Raum gehört eine Steckdose, wenn ihre Heizung im
   Raum hängt oder sie dem Raum zugeordnet ist (*Geräte › Steckdosen*). Ein Raum ohne Heizung, aber mit Steckdose (etwa
-  der Keller mit der Waschmaschine) bekommt eine eigene Kachel. Mit dem Schalter „Strom der Steckdosen auch auf der
-  Startseite zeigen“ (ab Werk aus) steht darunter „jetzt 240 W · heute 0,8 kWh“, bei Waschmaschine und Trockner
-  „läuft“ und „seit 23 Min.“.
+  der Keller mit der Waschmaschine) bekommt eine eigene Kachel. Mit dem Schalter „Strom der Steckdosen auch unter
+  „Haustechnik“ zeigen“ (unter *Verbrauch*, ab Werk aus) steht darunter „jetzt 240 W · heute 0,8 kWh“, bei
+  Waschmaschine und Trockner „läuft“ und „seit 23 Min.“.
 - **„Fertig“** (ab 0.4.20): Ist die Waschmaschine oder der Trockner fertig, steht oben „Die Waschmaschine ist fertig –
   seit 10:42.“ mit **OK** (ohne PIN). Siehe [Wäschen und Trockengänge](#wäschen-und-trockengänge).
 - **Licht** (ab 0.4.21): Hat ein Raum [Zigbee-Lampen](#licht-zigbee-lampen), steht unten auf seiner Kachel „Licht“
@@ -83,9 +96,6 @@ Zustand in Worten, z. B. „Nach Plan: 21 °C bis 22 Uhr, danach 17 °C“.
   „Bewegung gerade“ oder „Bewegung vor 5 Min.“ und beim Licht „An durch Bewegung · aus um 21:45 Uhr“ oder „Geht bei
   Bewegung an“. Ist die Batterie eines Melders fast leer, steht oben „Die Batterie im Bewegungsmelder „Flur“ ist fast
   leer (12 %) – bitte bald wechseln.“ mit **OK**.
-- **Kamera** (ab 0.5.25): Hat ein Raum eine [Kamera](#kameras), steht unten auf seiner Kachel ihr Name mit **Bild
-  ansehen ›**. Erst ein Tipp darauf holt das Livebild, und beim Schließen geht es wieder aus. Alles ohne PIN – aber nur
-  zu Hause, nie über die Fernhilfe. Ein Raum, der nur eine Kamera hat, bekommt eine eigene Kachel.
 - **Steckdose aus** (ab 0.4.14): Hängt eine AeroFlow an einer Steckdose mit Strommessung
   ([Zigbee](#zigbee-steckdosen-mit-strommessung) oder [WLAN](#wlan-steckdosen-mit-strommessung)) und hat jemand die
   Steckdose an ihrer Taste ausgeschaltet, sagt die Kachel „Die Steckdose ist aus – die Heizung hat
@@ -96,12 +106,27 @@ Zustand in Worten, z. B. „Nach Plan: 21 °C bis 22 Uhr, danach 17 °C“.
 - **Protokoll speichern** (ganz unten, klein, ohne PIN): Klappt etwas nicht, speichern die Bewohner damit eine Datei
   und schicken sie dem Helfer – auf Wunsch mit vorbereiteter E-Mail. Siehe [Protokoll](#protokoll-wenn-etwas-schiefgeht).
 
-**Einrichtung** (Knopf oben rechts): Heizungen, Räume, Heizpläne, Kalibrierung, Uhren – alles
-Folgende. Mit **PIN festlegen** (4–8 Ziffern) wird sie geschützt; die einfache Ansicht bleibt
-ohne PIN bedienbar. **Fertig** sperrt die Einrichtung wieder; nach 10 Minuten ohne Bedienung
-sperrt sie sich selbst (nicht, solange ein Formular offen ist). Nach 5 falschen PINs wartet die
-App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener Hash in
-`data/data.json`. **PIN vergessen?** App stoppen, `python3 run.py --reset-pin`, App starten.
+### Video
+
+Für jede [Kamera](#kameras) eine große Karte mit ihrem Namen und ihrem Raum, auch für eine ohne Raum. Erst ein Tipp
+darauf holt das Livebild, und beim Schließen geht es wieder aus. Ohne PIN – aber nur zu Hause, nie über die Fernhilfe.
+Bis 0.5.28 standen die Kameras unten auf den Kacheln der Räume.
+
+### Verbrauch
+
+Tag, Woche oder Monat: oben, was alle Steckdosen mit Strommessung zusammen gemessen haben, darunter jedes Gerät, die
+Wäschen und Trockengänge und die Bereitschaft (Standby) – siehe [Strom](#strom-was-jedes-gerät-braucht). Ansehen kann
+das jeder. **Strompreis und Leistung einstellen …** ganz unten braucht die PIN; nach dem Speichern oder Schließen ist
+sie wieder nötig.
+
+### Einrichtung
+
+Heizungen, Räume, Heizpläne, Kalibrierung, Uhren – alles Folgende. Mit **PIN festlegen** (4–8 Ziffern) wird sie
+geschützt; die drei anderen Tabs bleiben ohne PIN offen. Ein Tipp auf einen von ihnen verlässt die Einrichtung und
+sperrt sie wieder (bis 0.5.28 gab es dafür den Knopf „Fertig“); ist etwas noch nicht gespeichert, fragt die App vorher.
+Nach 10 Minuten ohne Bedienung sperrt sie sich selbst (nicht, solange ein Formular offen ist). Nach 5 falschen PINs
+wartet die App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener Hash in `data/data.json`.
+**PIN vergessen?** App stoppen, `python3 run.py --reset-pin`, App starten.
 
 ## Funktionen der Einrichtung
 
@@ -122,7 +147,7 @@ App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener 
     Abweichung zum Fühler, dann die Fühler mit ihrer letzten Messung) und **Verlauf**. Ab 0.5.13 öffnet ein Tipp auf
     den Namen einer Heizung oder eines Thermostats in dieser Liste seinen eigenen Verlauf mit allen Schritten (siehe
     [Verlauf und Kosten](#verlauf-und-kosten)). Die große „Raumtemperatur“
-    kommt wie auf der Startseite vom Fühler, wenn er frisch gemessen hat. Kommt eine Heizung neu in einen Raum, steht
+    kommt wie unter *Haustechnik* vom Fühler, wenn er frisch gemessen hat. Kommt eine Heizung neu in einen Raum, steht
     da, dass der Heizplan noch gesendet werden muss;
   - unter Licht: Lampen, Schalter, Bewegungsmelder und „Licht bei Bewegung“.
 
@@ -133,19 +158,17 @@ App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener 
   der Raum-Ansicht steht alles Licht zusammen.
 - **Farbe je Raum** (ab 0.4.25): unter **Bearbeiten** eine von 24 Farben oder mit **Eigene Farbe …** jede andere. Sie
   steht als Streifen in der Raumliste, als Punkt vor dem Namen in der Raum-Ansicht und als schmaler Streifen links an
-  der Kachel des Raums auf der Startseite. Ab Werk hat kein Raum eine Farbe (`data.json`: `rooms.<id>.color`;
+  der Kachel des Raums unter *Haustechnik*. Ab Werk hat kein Raum eine Farbe (`data.json`: `rooms.<id>.color`;
   Schnittstelle: `color` bei `POST /api/rooms` und `PATCH /api/rooms/<id>`, `"#rrggbb"` oder `null`).
-- **Strom** (Tab, ab 0.4.19): was jedes Gerät an einer Steckdose mit Strommessung braucht und kostet – Tag, Woche
-  oder Monat, mit der Woche bzw. dem Monat davor, dazu die Bereitschaft (Standby) jedes Geräts. Siehe
-  [Strom: was jedes Gerät braucht](#strom-was-jedes-gerät-braucht).
-- **Strom und Kosten** (ab 0.4.13 im Tab „Räume“, ab 0.4.19 im Tab „Strom“, jeweils ganz unten): einen Strompreis für
-  den Haushalt (ct/kWh) und die Leistung jeder AeroFlow in Watt eintragen (steht auf dem Typenschild); ein Schalter
-  zeigt Strom und Kosten der Heizungen auch auf der Startseite (ab Werk aus), ab 0.4.19 ein zweiter den Strom der
-  Steckdosen (ab Werk aus; „Strom heute“, ab 0.4.20 auch Watt und kWh an den Kacheln). Jeder Raum zeigt unter „Heizen“ „Heute … geheizt · etwa … kWh · … €“ und hat den Knopf
-  **Verlauf**. Siehe [Verlauf und Kosten](#verlauf-und-kosten). Hängt eine AeroFlow an einer Steckdose mit
+- **Strom und Kosten** (ab 0.4.13, ab 0.5.29 nicht mehr in der Einrichtung, sondern ganz unten unter *Verbrauch*:
+  **Strompreis und Leistung einstellen …**, mit PIN): einen Strompreis für den Haushalt (ct/kWh) und die Leistung jeder
+  AeroFlow in Watt eintragen (steht auf dem Typenschild); ein Schalter zeigt Strom und Kosten der Heizungen auch unter
+  *Haustechnik* (ab Werk aus), ab 0.4.19 ein zweiter den Strom der Steckdosen (ab Werk aus; „Strom heute“, ab 0.4.20
+  auch Watt und kWh an den Kacheln). Jeder Raum zeigt unter „Heizen“ „Heute … geheizt · etwa … kWh · … €“ und hat den
+  Knopf **Verlauf**. Siehe [Verlauf und Kosten](#verlauf-und-kosten). Hängt eine AeroFlow an einer Steckdose mit
   Strommessung ([Zigbee](#zigbee-steckdosen-mit-strommessung) oder [WLAN](#wlan-steckdosen-mit-strommessung), ab
-  0.4.14), steht hier, was sie misst, und **Übernehmen** trägt die beim Heizen gemessene Leistung ein. Welche
-  Steckdose zu welcher Heizung gehört, wählt man ab 0.4.15 an der Steckdose (Tab „Geräte“ → „Steckdosen“).
+  0.4.14), steht hier, was sie misst, und **Übernehmen** trägt die beim Heizen gemessene Leistung ein. Welche Steckdose
+  zu welcher Heizung gehört, wählt man ab 0.4.15 an der Steckdose (Tab „Geräte“ → „Steckdosen“).
 - **Heizpläne:** in der App verwalten (bis zu 10 Zeitfenster pro Tag, Viertelstunden-Raster)
   und an die Heizungen eines Raums **senden**. Die Heizung führt den Plan im Modus
   „Automatik“ selbst aus – auch wenn die App aus ist. Ab 0.5.12 stellt **Senden** jede Heizung, die den Plan
@@ -214,8 +237,9 @@ App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als gesalzener 
   [Kameras](#kameras).
 - **Aussehen** (Tab „Über“, ab 0.5.22): eines von sieben Farbschemas für alle, die die App öffnen, und hell oder dunkel
   für das eigene Gerät – siehe [Farbschemas](#aussehen-farbschemas).
-- **Protokoll** (Tab „Über“): die E-Mail-Adresse des Helfers eintragen, das ausführliche Protokoll für 24 Stunden
-  einschalten, selbst ein Protokoll speichern – siehe [Protokoll](#protokoll-wenn-etwas-schiefgeht).
+- **Protokoll und Update** (Tab, ab 0.5.29; bis 0.5.28 stand beides unter „Über“): nach Updates suchen und
+  aktualisieren; die E-Mail-Adresse des Helfers eintragen, das ausführliche Protokoll für 24 Stunden einschalten, selbst
+  ein Protokoll speichern – siehe [Protokoll](#protokoll-wenn-etwas-schiefgeht).
 - **IP-Adressen** (ab 0.4.17): Jede angezeigte IP-Adresse ist ein Link und öffnet die Seite des Geräts (Shelly, Pill,
   Router …) in einem neuen Tab. Netze wie „192.168.1.0/24“ sind keine Links.
 - Ausgelegt für bis zu 10 Heizungen (mehr gehen auch).
@@ -260,8 +284,8 @@ Adresse an – z. B. `http://holitherm.local`.
   das nicht, den Browser ganz beenden (⌘Q) und neu öffnen. Safari braucht die Freigabe nicht, Browser auf
   iPhone und iPad auch nicht
   ([Apple TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)).
-- **Update per Knopf:** in der App *Einrichtung › Über › Nach Updates suchen*, dann *Jetzt
-  aktualisieren*. Ab 0.5.11 kommt so nur eine Version, die der Betreuer
+- **Update per Knopf:** in der App *Einrichtung › Protokoll und Update › Nach Updates suchen* (bis 0.5.28 unter
+  *Einrichtung › Über*), dann *Jetzt aktualisieren*. Ab 0.5.11 kommt so nur eine Version, die der Betreuer
   [freigegeben und unterschrieben](#updates-freigeben-betreuer-am-mac) hat – was nur auf `main` gepusht ist,
   kommt nicht auf die Pis. Der Pi prüft die Unterschrift, holt genau diese Version, vergleicht jede Datei und
   startet neu (etwa eine Minute, die Heizungen heizen weiter); die Seite lädt danach von selbst neu. Startet die
@@ -422,18 +446,18 @@ getaggte Geräte; aktuelle Bedingungen auf [tailscale.com/pricing](https://tails
 
 ### Fernhilfe: nur, wenn die Bewohner es erlauben
 
-- Ruft ein Haushalt an, tippen die Bewohner in der Heizungsansicht ganz unten auf **Fernhilfe erlauben** und
+- Ruft ein Haushalt an, tippen die Bewohner unter *Haustechnik* ganz unten auf **Fernhilfe erlauben** und
   bestätigen. Zwei Stunden lang ist der Pi dann aus der Ferne erreichbar; oben steht „Fernhilfe ist an – bis 16:30
   Uhr“ mit **Beenden**. **Fernhilfe verlängern** lässt die zwei Stunden neu beginnen.
 - Auf dem eigenen Mac oder Handy Tailscale einschalten und die App unter der Adresse des Pis öffnen. Fertig?
-  **Beenden** – das geht auch aus der Ferne, in der Heizungsansicht oder unter *Verbindungen › Fernwartung*.
+  **Beenden** – das geht auch aus der Ferne, oben auf der Seite oder unter *Verbindungen › Fernwartung*.
 - Nach zwei Stunden schaltet die App Tailscale von selbst aus (`tailscale down`), auch nach einem Neustart der App
   oder des Pis – und ebenso, wenn jemand es auf dem Pi von Hand eingeschaltet hat.
 - Erlauben und verlängern geht nur im Heimnetz, nicht aus der Ferne (über Tailscale). So kann sich niemand selbst
   mehr Zeit geben, als die Bewohner erlaubt haben.
 - Die Fernhilfe schaltet nur ein, was eingerichtet ist: Sie installiert nichts und startet keine neue Anmeldung.
 - *Verbindungen › Fernwartung › Wann ist der Pi erreichbar?:* **Nur nach Freigabe** (Vorgabe) oder **Immer** – dann
-  bleibt die Fernwartung dauerhaft an, und in der Heizungsansicht steht „Fernwartung ist eingeschaltet“. Ändern lässt
+  bleibt die Fernwartung dauerhaft an, und ganz oben auf jeder Seite steht „Fernwartung ist eingeschaltet“. Ändern lässt
   sich das nur im Heimnetz.
 - Ein Pi, der schon vor Version 0.4.1 eingerichtet wurde, ist danach ebenfalls auf „Nur nach Freigabe“ und schaltet
   die Fernwartung gleich nach dem Update aus. Wer sie dort dauerhaft möchte, wählt im Heimnetz „Immer“.
@@ -443,8 +467,8 @@ getaggte Geräte; aktuelle Bedingungen auf [tailscale.com/pricing](https://tails
 - **Name:** Im Tailscale-Netz heißt der Pi `holitherm-` + **Gerätenummer** (die letzten 8 Zeichen seiner
   Seriennummer), damit sich mehrere Pis auseinanderhalten lassen. Die Gerätenummer steht unter *Einrichtung › Über*
   und *Verbindungen › Fernwartung*, am besten auch als Aufkleber auf dem Pi. Im Heimnetz bleibt er `holitherm.local`.
-- **Die Bewohner sehen es:** Während einer Fernhilfe steht in der Heizungsansicht, bis wann sie läuft; bei „Immer“
-  steht dort „Fernwartung ist eingeschaltet“.
+- **Die Bewohner sehen es:** Während einer Fernhilfe steht oben, bis wann sie läuft; bei „Immer“ steht dort
+  „Fernwartung ist eingeschaltet“.
 - **Ausschalten** (bei „Nur nach Freigabe“: **Fernhilfe beenden**) trennt den Pi vom Tailscale-Netz
   (`tailscale down`); angemeldet bleibt er. **Einschalten** geht ohne neue Anmeldung, aber nur im Heimnetz – bei „Nur
   nach Freigabe“ als Fernhilfe für zwei Stunden. **Abmelden** (`tailscale logout`) nimmt ihn ganz heraus; danach
@@ -458,7 +482,7 @@ getaggte Geräte; aktuelle Bedingungen auf [tailscale.com/pricing](https://tails
 - **Wie es abgesichert ist:** wie beim Update-Knopf. Die App legt nur eine Anfrage mit der gewünschten Aktion in
   ihren Datenordner. Der Dienst `holitherm-remote` (root) kennt genau fünf: nachsehen, einschalten (beim ersten Mal
   mit Installieren und Anmelden), nur einschalten (Fernhilfe), ausschalten, abmelden. Namen, Tag und Einstellungen
-  bestimmt er selbst, ohne Shell. Den Anmelde-Link zeigt nur die Einrichtung, nie die Heizungsansicht. Die
+  bestimmt er selbst, ohne Shell. Den Anmelde-Link zeigt nur die Einrichtung. Die
   Einstellung und das Ende der Fernhilfe stehen in `/var/lib/holitherm/remote-settings.json`. Meldungen:
   `journalctl -u holitherm-remote`.
 - Voraussetzung: Raspberry Pi OS (Debian) mit Internet. Die Fernwartung gibt es ab Version 0.4.0, die Fernhilfe ab
@@ -536,9 +560,10 @@ jeder eingesteckte Fühler misst. Die Pill meldet jeden Fühler als eigene Kompo
 
 **Übernehmen und Raum:** Bei einem gefundenen Fühler **Übernehmen** drücken, optional einen Namen eintragen, einen Raum
 wählen, speichern. Jeder Fühler einer Pill wird ein eigener Fühler in der App, mit eigenem Raum. Gespeicherte Fühler
-stehen unter *Geräte › Sensoren* (bis 0.4.30 „Raumfühler“; Raum direkt umstellbar, „Bearbeiten“ für Name und Entfernen), auf der Raumkachel der
-Einrichtung mit ihrem letzten Messwert und auf der Startseite in der Kachel ihres Raums. **Aktualisieren** liest sofort. Antwortet eine Pill nicht mehr unter ihrer Adresse, sucht die
-App sie im Heimnetz (höchstens alle 15 Minuten) und übernimmt die neue Adresse.
+stehen unter *Geräte › Sensoren* (bis 0.4.30 „Raumfühler“; Raum direkt umstellbar, „Bearbeiten“ für Name und Entfernen),
+auf der Raumkachel der Einrichtung mit ihrem letzten Messwert und unter *Haustechnik* in der Kachel ihres Raums.
+**Aktualisieren** liest sofort. Antwortet eine Pill nicht mehr unter ihrer Adresse, sucht die App sie im Heimnetz
+(höchstens alle 15 Minuten) und übernimmt die neue Adresse.
 
 **Einrichten** (bei jeder gefundenen Pill und bei jedem gespeicherten Fühler): Hier stellt man ein, was in der Pill
 steckt – DS18B20 oder DHT22 (`Pill.SetConfig`, Betriebsart `onewire` bzw. `dht22`). Braucht die Pill dafür einen
@@ -547,13 +572,13 @@ erkannt wird; nach etwa 15 Sekunden sieht die App wieder nach. Nur hier schickt 
 prüft sie, dass unter der Adresse noch dieselbe Pill antwortet. Eine Pill mit Passwort kann die App weder lesen noch
 einrichten.
 
-**Kalibrierung – Vergleich:** Ist der Fühler einem Raum zugeordnet, zeigt er unter „Kalibrierung“ seine
-Isttemperatur neben der Isttemperatur jeder Heizung des Raums und die Abweichung (Heizung − Fühler).
-Beide Werte stammen vom selben Zeitpunkt: Bei jedem Auslesen des Fühlers (jede Minute, Suche, „Aktualisieren“)
-merkt sich die App die Raumtemperatur der Heizungen dieses Moments. Bis ±0,5 °C gilt als „passt“,
-sonst „zeigt zu viel“ oder „zeigt zu wenig“. Die Heizung meldet ihren Wert schon mit ihrer Korrektur. Ab 0.4.12
-steht dieselbe Abweichung auch in den Gerätelisten der Räume (Startseite und *Einrichtung › Räume*), dort nur, solange
-der Messwert des Fühlers höchstens 15 Minuten alt ist; mit mehreren Fühlern im Raum ihr Mittel.
+**Kalibrierung – Vergleich:** Ist der Fühler einem Raum zugeordnet, zeigt er unter „Kalibrierung“ seine Isttemperatur
+neben der Isttemperatur jeder Heizung des Raums und die Abweichung (Heizung − Fühler). Beide Werte stammen vom selben
+Zeitpunkt: Bei jedem Auslesen des Fühlers (jede Minute, Suche, „Aktualisieren“) merkt sich die App die Raumtemperatur
+der Heizungen dieses Moments. Bis ±0,5 °C gilt als „passt“, sonst „zeigt zu viel“ oder „zeigt zu wenig“. Die Heizung
+meldet ihren Wert schon mit ihrer Korrektur. Ab 0.4.12 steht dieselbe Abweichung auch in den Gerätelisten der Räume
+(*Haustechnik* und *Einrichtung › Räume*), dort nur, solange der Messwert des Fühlers höchstens 15 Minuten alt ist; mit
+mehreren Fühlern im Raum ihr Mittel.
 
 **Kalibrierlauf:** Genauer als ein einzelner Vergleich. Den Fühler in die Raummitte auf 1–1,5 m Höhe legen, nicht in
 die Sonne und nicht neben Fenster oder Heizung. Dann unter „Kalibrierung“ die Dauer wählen (6 Stunden bis 3 Tage,
@@ -593,7 +618,7 @@ kein Thermostat, keine Lampe, keine Steckdose, kein Bewegungsmelder und kein Sch
   und Raum. Ohne Namen heißt er „Fühler“ mit den letzten vier Zeichen seiner Adresse.
 - **Messwerte:** Ein Zigbee-Fühler schläft und meldet sich von selbst, wenn sich Temperatur oder Luftfeuchte ändern,
   sonst in Abständen (bei vielen Fühlern höchstens stündlich – wie oft genau, hängt vom Gerät ab). Fragen kann man ihn
-  nicht, darum hat er kein **Aktualisieren**. Die App nimmt jede Minute seinen letzten Wert – für die Startseite, den
+  nicht, darum hat er kein **Aktualisieren**. Die App nimmt jede Minute seinen letzten Wert – für die Kachel, den
   Raum, den [Verlauf](#verlauf-und-kosten), den Vergleich mit den Heizungen und den Kalibrierlauf, genau wie beim
   Fühler einer Pill. Die Luftfeuchte steht beim Fühler und in der Geräteliste seines Raums. Dort steht ab 0.5.1 auch
   „gemeldet …“: wann er sich zuletzt gemeldet hat (bis 0.5.0 stand dort, wann die App zuletzt nachgesehen hatte).
@@ -608,7 +633,7 @@ kein Thermostat, keine Lampe, keine Steckdose, kein Bewegungsmelder und kein Sch
 - **Keine Verbindung:** Hat er sich 2 Stunden nicht gemeldet, steht bei ihm „Der Fühler meldet sich nicht mehr – ist
   die Batterie leer oder ist er zu weit weg?“, und das Protokoll sagt es einmal. Sein letzter Wert bleibt zu sehen,
   zählt aber nicht mehr. Meldet er sich wieder, ist alles wie vorher.
-- **Batterie:** Hat er 15 % oder weniger, steht auf der Startseite „Die Batterie im Raumfühler „…“ ist fast leer“ mit
+- **Batterie:** Hat er 15 % oder weniger, steht unter *Haustechnik* „Die Batterie im Raumfühler „…“ ist fast leer“ mit
   **OK**, in der Raumliste „Batterie bald wechseln“. Nach OK kommt die Meldung erst wieder, wenn eine neue Batterie
   drin war (mindestens 40 %).
 - **Entfernen …** meldet den Fühler im Zigbee-Netz ab, und die App vergisst ihn (kurz vorher die Taste am Fühler
@@ -691,7 +716,7 @@ SONOFF-Thermostate (beim W600 geht das).
 - **Zigbee neu starten** (ab 0.4.30): startet Zigbee2MQTT in einem Zug neu, das setzt auch den Stick zurück – ob es
   mit dem Pi startet, bleibt, wie es ist. Den Knopf gibt es unter *Verbindungen › Zigbee* („Neu starten“), in der
   Meldung, wenn eine Lampe nicht geantwortet hat, und am Schalter, wenn er eine Lampe noch nicht direkt schaltet –
-  auch auf der Startseite ohne PIN, darum höchstens alle 5 Minuten. Die Seite wartet, bis Zigbee2MQTT wieder läuft
+  auch unter *Haustechnik*, ohne PIN, darum höchstens alle 5 Minuten. Die Seite wartet, bis Zigbee2MQTT wieder läuft
   (etwa eine halbe Minute). Grund: Am 29.11.2026 kam nach dem neuen Anlernen einer Lampe nichts mehr von ihr an – sie
   schaltete, aber ihre Antworten verwarf der Stick als veraltet (in einer Stunde 530 Mal, sonst 0 bis 4 Mal);
   Anhalten und Starten half sofort.
@@ -712,7 +737,7 @@ SONOFF-Thermostate (beim W600 geht das).
   zwei Stunden lang nicht mehr (sonst mindestens alle 30 Minuten), bis jemand seine Taste drückte – die Fragen der App
   kamen nicht bei ihm an. Darum achtet die App nach jedem Neustart von Zigbee2MQTT (von Hand, von selbst, nach einem
   Stromausfall) 70 Minuten lang darauf, dass sich jedes Thermostat, jeder Zigbee-Raumfühler und jeder Bewegungsmelder
-  wieder meldet, der sich in den 70 Minuten davor gemeldet hatte. Fehlt eins, steht auf der Startseite zum Beispiel:
+  wieder meldet, der sich in den 70 Minuten davor gemeldet hatte. Fehlt eins, steht unter *Haustechnik* zum Beispiel:
   „Das Thermostat „Bad“ meldet sich seit dem Zigbee-Neustart um 08:15 nicht mehr – bitte einmal die mittlere Taste
   am Thermostat drücken.“ (beim Raumfühler und Bewegungsmelder: „bitte kurz die Taste … drücken“). Ab 0.5.17 steht beim
   Thermostat dabei: Blinkt danach das Verbindungszeichen, muss es
@@ -785,7 +810,7 @@ SONOFF-Thermostate (beim W600 geht das).
   Störungen und wann es sich zuletzt gemeldet hat. Dort bekommt es einen Namen und einen Raum. In `heizungen.conf`
   steht es nie; Name und Raum merkt sich die App in `data.json`, auch wenn es kurz aus dem Zigbee-Netz verschwindet.
   Neue kommen mit **+ Gerät hinzufügen** dazu (bis 0.4.14 „+ Heizung“).
-- Auf der Startseite und unter *Räume* geht alles wie bei der AeroFlow: kälter/wärmer, Ausschalten/Einschalten,
+- Unter *Haustechnik* und unter *Räume* geht alles wie bei der AeroFlow: kälter/wärmer, Ausschalten/Einschalten,
   Wieder nach Plan, volle Kraft (Boost, 30 Minuten), Heizplan senden. Ein Raum darf AeroFlow-Heizungen und
   Thermostate mischen.
 - Ein Befehl braucht ein paar Sekunden, weil das Thermostat nur alle paar Sekunden beim Stick nachfragt. Er gilt erst
@@ -796,7 +821,7 @@ SONOFF-Thermostate (beim W600 geht das).
   die App das vorher und sendet nichts.
 - **Kalibrieren** geht von Hand, in Schritten von 0,2 °C bis ±10 °C. Den Kalibrierlauf mit der Shelly Pill gibt es
   nur für AeroFlow-Heizungen: Das Thermostat meldet seine Temperatur nur, wenn sie sich um 0,5 °C ändert.
-- **Batterie:** Bei 20 % oder weniger – oder wenn das Thermostat selbst warnt – steht auf der Startseite „Batterie im
+- **Batterie:** Bei 20 % oder weniger – oder wenn das Thermostat selbst warnt – steht unter *Haustechnik* „Batterie im
   Thermostat bald wechseln“.
 - **Erreichbar** ist ein Thermostat, solange es sich in den letzten 2 Stunden gemeldet hat. Nach 30 Minuten Stille
   fragt die App einmal nach seiner Temperatur. Schweigt es länger, einmal die mittlere Taste drücken. Blinkt dann das
@@ -842,7 +867,7 @@ SONOFF-Thermostate (beim W600 geht das).
     Thermostat ausprobiert (23.12.2026): Mit 100 % und 1 °C Spielraum bekam es fünfmal eine neue Öffnung für die Pausen,
     bei 23,7 bis 24,3 °C und 24 °C Sollwert, und blieb jedes Mal in seiner Pause. Die neue Steuerung selbst und der
     Ausfall des Pi sind nur simuliert geprüft.
-- **Ventil** (ab 0.5.7, Zeile „Ventil“ und im [Verlauf](#verlauf-und-kosten), ab 0.5.23 auch auf der Startseite und
+- **Ventil** (ab 0.5.7, Zeile „Ventil“ und im [Verlauf](#verlauf-und-kosten), ab 0.5.23 auch unter *Haustechnik* und
   beim Raum): wie weit das Ventil gerade offen ist. Das Thermostat meldet das nicht selbst; die App nimmt die Werte,
   die es bekommen hat: beim Heizen die Öffnung fürs Heizen, sonst die für die Pausen. Bei „Sanft“ findet das
   Thermostat die Öffnung selbst – dann steht dort nichts.
@@ -888,7 +913,7 @@ mit diesen Unterschieden:
   nach dem Anlernen aus; bis der Heizplan der App kommt, hält der W600 seine Temperatur. Schaltet jemand ihn danach auf
   der Seite von Zigbee2MQTT wieder ein, bleibt er an, und beim W600 steht „Sein eigener Wochenplan ist eingeschaltet“.
 - **Ventil:** Der W600 sagt, wie weit sein Ventil offen ist. Die App fragt ihn alle 5 Minuten danach; die Antwort
-  steht auf der Startseite und beim Raum („Ventil 35 % offen“, ab 0.5.23), unter „Ventil“ mit der Uhrzeit der Messung
+  steht unter *Haustechnik* und beim Raum („Ventil 35 % offen“, ab 0.5.23), unter „Ventil“ mit der Uhrzeit der Messung
   und im [Verlauf](#verlauf-und-kosten). Ein Wert gilt 15 Minuten.
 - **Regelung:** Sein Ventil regelt der W600 selbst – „Ab Werk“, „Sanft“, „Stufen“ und „Gleichmäßig“ gibt es bei ihm
   nicht.
@@ -954,8 +979,10 @@ unter *Geräte*.
   hören (RSSI in dBm), beim Pi steht es im Linux-Kern. 10 ist ab −50 dBm, 7 ab −67, 4 ab −76, 2 ab −85. WLAN und Zigbee
   messen verschieden; gleich ist, was die Zahl bedeutet.
 - **Es kostet keinen Funk:** Das Bild entsteht aus dem, was die App ohnehin weiß. Sie fragt dafür kein Gerät.
-- **Geprüft:** nur simuliert, mit `tests/test_netzbild.py` und in der Demo in Chromium und WebKit (der Technik von
-  Safari), auf Handy- und Mac-Breite. Noch nicht geprüft: auf einem echten Pi und auf einem echten iPhone.
+- **Geprüft:** auf dem echten Pi am 24.12.2026: Alle 18 Geräte standen an der richtigen Stelle, und die Prüfung des
+  Funknetzes war nach 42 Sekunden fertig, obwohl eine Lampe keinen Strom hatte. Sonst nur simuliert, mit
+  `tests/test_netzbild.py` und in der Demo in Chromium und WebKit (der Technik von Safari), auf Handy- und Mac-Breite.
+  Noch nicht geprüft: auf einem echten iPhone.
 - **Schnittstelle** (mit PIN): `GET /api/network` nennt unter `pi` den Pi selbst, unter `zigbee`, `home.devices` und
   `thread` die Geräte und unter `unknown` die mit unbekanntem Weg. Je Gerät: `id`, `name`, `kind`, `room`, `link`
   (`zigbee`, `wifi`, `lan`, `thread`), `score` (0 bis 10), `gone` (warum es nicht erreichbar ist), `note` und `devices`
@@ -1002,11 +1029,11 @@ Thermostat an einer Lampe, die jemand an der Wand ausschaltet, hat es so lange k
   beim Thermostat unter *Geräte* und in seinem Verlauf. Einen Schalter koppelt die App beim nächsten Druck neu, und ein
   Raumfühler, der auf 0,2 °C gestellt war, wird es wieder.
 - **Geprüft:** Auf dem echten Pi lief die erste Prüfung am 22.12.2026 mit 0.5.17 ohne Fehler, mit 11 Geräten in weniger
-  als zwei Minuten. Die SONOFF-Steckdose (S60ZBTPF) nannte für die Geräte, die über sie funken, echte Werte (109 bis 221),
-  und eine Lampe ohne Strom stand unter „Keine Antwort“. Nur simuliert geprüft – mit erfundenen Netzkarten und
+  als zwei Minuten. Die SONOFF-Steckdose (S60ZBTPF) nannte für die Geräte, die über sie funken, echte Werte (109 bis
+  221), und eine Lampe ohne Strom stand unter „Keine Antwort“. Nur simuliert geprüft – mit erfundenen Netzkarten und
   nachgebauten Geräten (`tests/test_funknetz.py`) und in der Demo – sind die Tipps, **Anlernen über** und **Neu anlernen
-  …**. Offen ist, was echte Lampen über schlafende Geräte sagen und ob sich echte Geräte immer über die gewählte Station
-  anmelden.
+  …**. Zwei echte IKEA-Lampen (FLOALT) sagen über die Geräte, die über sie funken, keinen brauchbaren Wert (sie melden
+  255); dort steht deshalb keine Zahl. Offen ist, ob sich echte Geräte immer über die gewählte Station anmelden.
 - **Schnittstelle** (mit PIN): `POST /api/zigbee/check` startet die Prüfung und antwortet sofort (409, wenn gerade etwas
   anderes läuft); `POST /api/zigbee/search` nimmt neben `on` auch `via`: `"pi"` oder die IEEE-Adresse einer Steckdose oder
   Lampe. In `GET /api/zigbee` steht unter `net.check`: `running`, `seconds`, `error`, `at` und `result` – mit `stations`
@@ -1035,11 +1062,11 @@ misst, was die Heizung wirklich zieht. Das geht nur bei Heizungen mit Stecker, n
 - **Messen:** Solange die Heizung heizt und die Steckdose mehr als 50 W durchlässt, merkt sich die App alle
   10 Sekunden den Wert (höchstens die letzte Stunde Heizen, nur im Speicher – nach einem Neustart misst sie neu).
   Nach einer Minute Heizen steht unter der Heizung „Beim Heizen gemessen: etwa … W“ (der mittlere Wert, einzelne
-  Ausreißer zählen nicht; zu sehen unter *Strom › Strom und Kosten*, bis 0.4.18 unter *Räume*). **Übernehmen** trägt ihn als Leistung ein;
-  gespeichert ist er erst mit **Speichern**.
-- **Ausgeschaltet:** Die Taste der Steckdose schaltet sie aus – dann hat die Heizung keinen Strom. Die Startseite
-  sagt das und hat **Steckdose einschalten** (ohne PIN). Ausschalten kann man sie in der App nur unter *Geräte ›
-  Steckdosen* › **Schalten** (ab 0.4.18, zum Testen); gehört sie zu einer Heizung, fragt die App vorher nach.
+  Ausreißer zählen nicht; zu sehen unter *Verbrauch* › **Strompreis und Leistung einstellen …**). **Übernehmen** trägt
+  ihn als Leistung ein; gespeichert ist er erst mit **Speichern**.
+- **Ausgeschaltet:** Die Taste der Steckdose schaltet sie aus – dann hat die Heizung keinen Strom. Das steht unter
+  *Haustechnik*, mit dem Knopf **Steckdose einschalten** (ohne PIN). Ausschalten kann man sie in der App nur unter
+  *Geräte › Steckdosen* › **Schalten** (ab 0.4.18, zum Testen); gehört sie zu einer Heizung, fragt die App vorher nach.
 - **Name** (ab 0.4.18): *Geräte › Steckdosen* › Name › **Ändern …**. Der Name einer Zigbee-Steckdose steht nur in der
   App (`data.json`, `plug_names`); ihr Name in Zigbee2MQTT bleibt, wie er ist. Leer gelassen heißt sie wieder
   „Steckdose“ mit den letzten vier Zeichen ihrer Adresse. Wird sie im Zigbee-Netz entfernt, vergisst die App den Namen.
@@ -1087,7 +1114,7 @@ Shelly-Steckdose im WLAN. Die App fragt sie direkt im Heimnetz (wie die Pill) �
 - **Lesen:** alle 10 Sekunden (`Shelly.GetStatus`); die MAC-Adresse muss passen. Antwortet sie nicht mehr unter ihrer
   Adresse (der Router kann ihr eine neue geben), sucht die App sie höchstens alle 15 Minuten im Heimnetz und merkt sich
   die neue Adresse. Antwortet sie eine Minute lang nicht, steht das bei der Steckdose.
-- **Schreiben** nur drei Dinge: `Switch.Set` (**Steckdose einschalten** auf der Startseite; ab 0.4.18 an und aus
+- **Schreiben** nur drei Dinge: `Switch.Set` (**Steckdose einschalten** unter *Haustechnik*; ab 0.4.18 an und aus
   unter *Geräte › Steckdosen* › **Schalten**), `Switch.SetConfig` mit `initial_state: on` (beim Speichern) und ab
   0.4.18 `Sys.SetConfig` mit dem Namen. Vorher prüft die App, dass unter der Adresse wirklich diese Steckdose
   antwortet.
@@ -1225,9 +1252,10 @@ ihrer eigenen App und in Apple Home bleibt die Kamera, wie sie ist.
 
 - **Nur ansehen:** Ton, Aufnahmen, Schwenken und Meldungen bei Bewegung gibt es nicht. HoLiTherm speichert kein Bild,
   auch kein einzelnes.
-- **Nur beim Antippen:** Das Livebild kommt erst, wenn jemand auf der Startseite **Bild ansehen ›** antippt (oder in der
+- **Nur beim Antippen:** Das Livebild kommt erst, wenn jemand unter *Video* **Bild ansehen ›** antippt (oder in der
   Einrichtung unter *Geräte › Kameras*). Es geht aus, wenn man es schließt oder die Seite verlässt, und spätestens nach
-  5 Minuten; **Weiter ansehen** holt es wieder. Sieht niemand zu, ist der Pi nicht mit der Kamera verbunden.
+  5 Minuten; **Weiter ansehen** holt es wieder. Sieht niemand zu, ist der Pi nicht mit der Kamera verbunden. Kam zuletzt
+  kein Bild, steht das auf der Karte der Kamera.
 - **Wer es sieht:** jeder, der HoLiTherm zu Hause öffnet, auch ohne PIN. **Über die
   [Fernhilfe](#fernhilfe-nur-wenn-die-bewohner-es-erlauben) gibt es nie ein Bild**, auch nicht in der Einrichtung;
   hinzufügen und entfernen lässt sich eine Kamera auch von dort. Eine Kamera nur mit Einverständnis aller aufnehmen, die
@@ -1278,10 +1306,10 @@ ihrer eigenen App und in Apple Home bleibt die Kamera, wie sie ist.
 Ab 0.4.17. Für jede Steckdose mit Strommessung schreibt die App mit, wie viel Strom in jeder Viertelstunde durch sie
 geflossen ist – ob an ihr eine Heizung hängt oder ein anderes Gerät.
 
-- **Ansehen:** *Einrichtung › Geräte › Steckdosen* › **Viertelstunden ansehen**: der Tag als Balken, ein Balken je
-  Viertelstunde, darüber Strom, Kosten (mit eingetragenem Strompreis) und die höchste Leistung des Tages; mit ‹ ›
-  andere Tage; darunter „Viertelstunde für Viertelstunde“ als Tabelle. Ein Tipp auf einen Balken zeigt Wh, den Schnitt
-  in W und die höchste gemessene Leistung. Gestreift heißt: keine Werte.
+- **Ansehen:** ein Tipp auf das Gerät unter *Verbrauch* oder *Einrichtung › Geräte › Steckdosen* › **Viertelstunden
+  ansehen**: der Tag als Balken, ein Balken je Viertelstunde, darüber Strom, Kosten (mit eingetragenem Strompreis) und
+  die höchste Leistung des Tages; mit ‹ › andere Tage; darunter „Viertelstunde für Viertelstunde“ als Tabelle. Ein Tipp
+  auf einen Balken zeigt Wh, den Schnitt in W und die höchste gemessene Leistung. Gestreift heißt: keine Werte.
 - **Als Tabelle für Excel:** „dieser Tag“ oder „dieser Monat“ lädt eine CSV-Datei mit allen Steckdosen herunter
   (Semikolon und Dezimalkomma, so öffnet sie ein deutsches Excel direkt): Tag, Beginn, Ende, Steckdose, Raum, Heizung,
   Strom (Wh), Höchste Leistung (W).
@@ -1302,43 +1330,46 @@ geflossen ist – ob an ihr eine Heizung hängt oder ein anderes Gerät.
 - **Datenschutz:** wie beim Verlauf – die Werte bleiben auf dem Pi und kommen nicht in „Protokoll speichern“.
 - **Nur simuliert geprüft:** mit erfundenen Zählerständen (`tests/test_energy.py`) und in der Demo. Wie die echte
   Steckdose ihren Zähler meldet, zeigt sich erst am Gerät.
-- **Schnittstelle** (alle mit PIN): `GET /api/plugs/<Kennung>/energy/JJJJ-MM-TT` (ein Tag in Viertelstunden),
-  `GET /api/energy/JJJJ-MM-TT/JJJJ-MM-TT` (die CSV-Datei, alle Steckdosen, höchstens 366 Tage),
-  `PUT /api/plugs/<Kennung>/room` (`{"room": "<Raum>"}`, `null` für keinen; nur ohne Heizung).
+- **Schnittstelle:** `GET /api/plugs/<Kennung>/energy/JJJJ-MM-TT` (ein Tag in Viertelstunden) und `GET
+  /api/energy/JJJJ-MM-TT/JJJJ-MM-TT` (die CSV-Datei, alle Steckdosen, höchstens 366 Tage), beide ab 0.5.29 ohne PIN; mit
+  PIN `PUT /api/plugs/<Kennung>/room` (`{"room": "<Raum>"}`, `null` für keinen; nur ohne Heizung).
 
 ## Strom: was jedes Gerät braucht
 
-Ab 0.4.19. Der Tab **Strom** in der Einrichtung zeigt, was jedes Gerät an einer Steckdose mit Strommessung braucht und
-kostet – aus den [Viertelstunden](#strom-der-steckdosen-in-viertelstunden), die die App ohnehin mitschreibt.
+Ab 0.4.19. Der große Tab **Verbrauch** zeigt, was jedes Gerät an einer Steckdose mit Strommessung braucht und kostet –
+aus den [Viertelstunden](#strom-der-steckdosen-in-viertelstunden), die die App ohnehin mitschreibt. Ansehen kann das ab
+0.5.29 jeder ohne PIN; bis 0.5.28 war es der Tab „Strom“ in der Einrichtung.
 
 - **Was hängt dran:** An jeder Steckdose (*Geräte › Steckdosen* und im Schritt „Wohin?“) steht **Angeschlossen**:
   Heizung, Waschmaschine, Trockner, Kühlschrank, Gefriergerät, Klimaanlage oder Sonstiges (ab Werk). Hängt eine
   AeroFlow daran, ist es eine Heizung; die AeroFlow wählt man darunter bei „Heizung“. Für ein anderes Gerät dort erst
   „– keine –“ wählen. Gespeichert in `data.json` unter `plug_appliances`; „Sonstiges“ wird nicht gespeichert.
-- **Tag · Woche · Monat:** je Gerät kWh und „etwa … €“ (mit eingetragenem Strompreis) und ein Balken, das größte oben;
-  darunter „Zusammen“. Mit ‹ › die Zeit davor und danach. Die Woche geht von Montag bis Sonntag. Ein Tipp auf ein
-  Gerät öffnet seine Viertelstunden. Gezählt ist nur, was durch die Steckdosen fließt – nicht der ganze Haushalt.
+- **Tag · Woche · Monat:** oben groß, was alle Geräte zusammen gebraucht haben, darunter je Gerät kWh und „etwa … €“
+  (mit eingetragenem Strompreis) und ein Balken, das größte zuerst. Mit ‹ › die Zeit davor und danach. Die Woche geht
+  von Montag bis Sonntag. Ein Tipp auf ein Gerät öffnet seine Viertelstunden. Gezählt ist nur, was durch die Steckdosen
+  fließt – nicht der ganze Haushalt.
 - **Vergleich** (Woche und Monat): mit der Woche bzw. dem Monat davor, „Woche davor 2,4 kWh · 26 % mehr“. Solange die
   Woche oder der Monat noch läuft, nur bis zur gleichen Uhrzeit davor (beim Monat höchstens bis zu dessen Ende). Nur
   wenn die Steckdose beide Male in mindestens 9 von 10 Viertelstunden gemessen hat – eine neue Steckdose oder ein
-  Pi, der Tage aus war, gäbe sonst falsche Prozente. „Zusammen“ wird nur verglichen, wenn jedes Gerät verglichen wird.
+  Pi, der Tage aus war, gäbe sonst falsche Prozente. Die Summe wird nur verglichen, wenn jedes Gerät verglichen wird.
 - **Bereitschaft (Standby):** was ein Gerät auch dann zieht, wenn es nichts tut – der Wert, unter dem es in einem
   Zehntel der Viertelstunden der letzten 7 Tage lag (Durchschnitt der Viertelstunde), erst nach einem Tag Messung.
   Dazu, was das rund um die Uhr im Jahr macht (W × 8,76 kWh, mit Strompreis in €). Nicht bei Heizung, Kühlschrank und
   Gefriergerät – deren niedrigster Wert ist keine Bereitschaft. Die Auflösung ist 0,4 W (0,1 Wh je Viertelstunde).
-- **Strom auf der Startseite:** *Strom › Strom und Kosten* › „Strom der Steckdosen auch auf der Startseite zeigen“
-  (ab Werk aus; bis 0.4.19 „„Strom heute“ der Steckdosen …“): die Zeile „Strom heute“, die alle Steckdosen zählt, die
-  heute gemessen haben, und ab 0.4.20 an jeder Raum-Kachel Watt und kWh ihrer Steckdosen. An und aus stehen immer da.
+- **Einstellen:** **Strompreis und Leistung einstellen …** ganz unten (mit PIN). Dort ist auch der Schalter „Strom der
+  Steckdosen auch unter „Haustechnik“ zeigen“ (ab Werk aus): Er zeigt dort die Zeile „Strom heute“, die alle Steckdosen
+  zählt, die heute gemessen haben, und ab 0.4.20 an jeder Raum-Kachel Watt und kWh ihrer Steckdosen. An und aus stehen
+  immer da.
 - **Waschmaschine und Trockner** (ab 0.4.20): ihre Durchgänge – siehe
   [Wäschen und Trockengänge](#wäschen-und-trockengänge).
 - **Nur simuliert geprüft:** mit erfundenen Zählerständen (`tests/test_power.py`) und in der Demo mit einer
   erfundenen Waschmaschine und einem Trockner (`uebergabe/demo_server.py … strom`). Am echten Gerät noch nicht.
-- **Schnittstelle** (mit PIN): `PUT /api/plugs/<Kennung>/appliance` (`{"appliance": "waschmaschine"}`; `heizung`,
-  `trockner`, `kuehlschrank`, `gefriergeraet`, `klimaanlage`, `sonstiges`; 409, wenn eine AeroFlow daran hängt und es
-  keine Heizung sein soll), `GET /api/power/<day|week|month>/JJJJ-MM-TT` (der Zeitraum mit diesem Tag: je Gerät `wh`,
-  `eur`, `before_wh`, `standby_w`, `standby_eur_year`; dazu `total`, `prev`, `next`). `PUT /api/costs` nimmt
-  `show_power`; in `GET /api/state` stehen je Steckdose `appliance` und `power_today` (`null`, solange der Schalter aus
-  ist).
+- **Schnittstelle:** ab 0.5.29 ohne PIN `GET /api/power/<day|week|month>/JJJJ-MM-TT` (der Zeitraum mit diesem Tag: je
+  Gerät `wh`, `eur`, `before_wh`, `standby_w`, `standby_eur_year`; dazu `total`, `prev`, `next`); mit PIN
+  `PUT /api/plugs/<Kennung>/appliance` (`{"appliance": "waschmaschine"}`; `heizung`, `trockner`, `kuehlschrank`,
+  `gefriergeraet`, `klimaanlage`, `sonstiges`; 409, wenn eine AeroFlow daran hängt und es keine Heizung sein soll) und
+  `PUT /api/costs` (`price_ct`, `show`, `show_power`, `powers`). In `GET /api/state` stehen je Steckdose `appliance` und
+  `power_today` (`null`, solange der Schalter aus ist).
 
 ## Wäschen und Trockengänge
 
@@ -1353,12 +1384,13 @@ meldet nur Änderungen).
 - **Fertig:** die Waschmaschine nach 5 Minuten unter 8 W, der Trockner nach 3 Minuten ohne Dauerlast – die kurzen
   Stöße des Knitterschutzes (unter einer Minute) zählen nicht. Das Ende ist da, wo die Ruhe begann. Was kürzer als 5
   Minuten lief (etwa nur Abpumpen), zählt nicht.
-- **„Fertig“ auf der Startseite:** „Die Waschmaschine ist fertig – seit 10:42.“ (vom Vortag „seit gestern 22:10“) mit
-  **OK**, ohne PIN. Bei zwei gleichen Geräten steht der Name der Steckdose dabei. Der Hinweis geht weg mit OK, wenn
+- **„Fertig“ unter *Haustechnik*:** „Die Waschmaschine ist fertig – seit 10:42.“ (vom Vortag „seit gestern 22:10“) mit
+  **OK**, ohne PIN. In den anderen Tabs zeigt eine kleine Zahl an *Haustechnik*, dass dort etwas wartet. Bei zwei
+  gleichen Geräten steht der Name der Steckdose dabei. Der Hinweis geht weg mit OK, wenn
   dasselbe Gerät wieder 5 Minuten läuft, oder nach 12 Stunden – nicht schon bei 0 W, weil viele Maschinen sich nach
   dem Ende selbst ausschalten. Hängt an der Steckdose etwas anderes (Angeschlossen geändert, Heizung gewählt,
   Steckdose entfernt), geht er auch.
-- **Im Tab „Strom“:** unter den Geräten je Waschmaschine und Trockner eine Karte „Wäschen“ bzw. „Trockengänge“: wie
+- **Unter *Verbrauch*:** unter den Geräten je Waschmaschine und Trockner eine Karte „Wäschen“ bzw. „Trockengänge“: wie
   viele im Zeitraum, kWh, „etwa … €“ und im Schnitt je Durchgang, dazu der Zeitraum davor; während eines Durchgangs
   „Läuft gerade – seit 13:21 Uhr, bisher 0,52 kWh“. Darunter jeder Durchgang mit Uhrzeit, Dauer, kWh, € und Heizzeit.
   Ein Tipp öffnet die Leistung Minute für Minute, mit ‹ › zum Durchgang davor und danach. Minuten über 1.000 W sind
@@ -1377,8 +1409,8 @@ meldet nur Änderungen).
   und ein Trockner, der vor 25 Minuten fertig wurde). Am echten Gerät noch nicht.
 - **Schnittstelle:** `GET /api/state` hat `notices` (`[{id, plug, at, text}]`) und je Steckdose `run` (`{since,
   minutes, wh}` oder `null`); `POST /api/notices/<id>/ok` (ohne PIN); `GET /api/power/…` hat je Gerät `runs`
-  (`count`, `wh`, `eur`, `avg_wh`, `before`, `items`, `running`); `GET /api/plugs/<Kennung>/runs/<beginn>` (mit PIN) –
-  ein Durchgang Minute für Minute, mit `prev` und `next`.
+  (`count`, `wh`, `eur`, `avg_wh`, `before`, `items`, `running`); `GET /api/plugs/<Kennung>/runs/<beginn>` (ab 0.5.29
+  ohne PIN) – ein Durchgang Minute für Minute, mit `prev` und `next`.
 
 ## Licht: Zigbee-Lampen
 
@@ -1400,7 +1432,7 @@ bleibt an, geschaltet wird in der App. Lampen mit Matter gehen ab 0.5.20 auch, s
   gerade an ist, bleibt, wie sie ist. Name, Raum und „Beim Einschalten“ stehen nur in der App (`data.json`:
   `light_names`, `light_rooms`, `light_colors`, `light_levels`); wird die Lampe im Zigbee-Netz entfernt, vergisst die
   App sie.
-- **Einstellen ›** (ab 0.4.22): Auf der Startseite öffnet „Einstellen ›“ am Licht eines Raums ein Fenster mit jeder
+- **Einstellen ›** (ab 0.4.22): Unter *Haustechnik* öffnet „Einstellen ›“ am Licht eines Raums ein Fenster mit jeder
   Lampe für sich, ohne PIN. **Helligkeit:** dunkler und heller in Schritten von 10 % und ein Schieberegler von 1 bis
   100 %. **Lichtfarbe:** Knöpfe für Kerzenlicht (2.200 K), warmweiß (2.700 K), neutralweiß (4.000 K), kaltweiß
   (5.000 K) und Tageslicht (6.500 K) – nur, was die Lampe kann – und ein Regler von warm bis kühl über ihren ganzen
@@ -1472,7 +1504,7 @@ einer Wechselschaltung.
   geschaltet, geht ein Druck ins Leere. Läuft der Pi, merkt die App das und schaltet um, etwa eine Sekunde später
   (beim Dimmschalter fragt sie dafür die Lampen). Für zwei Schalter im selben Raum passt der IKEA RODRET besser: Er hat
   eigene Tasten für an und aus.
-- **Batterie:** Hat ein Schalter 15 % oder weniger, steht auf der Startseite „Die Batterie im Schalter „…“ ist fast
+- **Batterie:** Hat ein Schalter 15 % oder weniger, steht unter *Haustechnik* „Die Batterie im Schalter „…“ ist fast
   leer“ mit **OK**. Nach OK kommt die Meldung erst wieder, wenn eine neue Batterie drin war (mindestens 40 %).
 - **Einrichtung:** *Geräte › Schalter* (bis 0.4.30 *Geräte › Licht* › „Schalter“) – je Schalter Name, **Schaltet das Licht im Raum**, Zustand
   (gekoppelt, noch nicht gekoppelt, über die App – und warum Koppeln nicht geklappt hat), Batterie, wann zuletzt
@@ -1520,7 +1552,7 @@ wieder aus, wenn eine Weile nichts mehr los ist – auch mehrere Melder im selbe
     wann es für ihn dunkel ist, steckt im Melder und lässt sich nicht einstellen.
   - **Licht, das jemand von Hand eingeschaltet hat,** bleibt an (ab Werk) oder geht auch aus. Schaltet jemand ein Licht
     von Hand ein, das die Bewegung eingeschaltet hatte, gilt es als von Hand eingeschaltet.
-  - **Von Hand ausgeschaltet:** Schaltet jemand das Licht aus (Startseite, Einrichtung, Schalter oder ein Licht, das
+  - **Von Hand ausgeschaltet:** Schaltet jemand das Licht aus (Haustechnik, Einrichtung, Schalter oder ein Licht, das
     plötzlich aus ist), schaltet die App es erst nach einer Pause wieder bei Bewegung ein (ab Werk 1 Minute, 0 bis 30)
     – so kann man im Dunkeln hinausgehen. Ab 0.4.30 gilt das auch für eine einzelne Lampe, und bewegt sich nach der
     Pause noch jemand, geht das Licht dann an (vorher erst bei der nächsten neuen Bewegung). Bei „sofort“ bleibt es
@@ -1608,7 +1640,7 @@ Heizungen werden dafür nicht öfter gefragt.
   Tabelle speichern“ und das Aufräumen (5-Minuten-Werte 13 Monate, Tagessummen unbegrenzt). Bis dahin bleiben alle
   Dateien liegen.
 - **Schnittstelle:** `GET /api/rooms/<id>/history/JJJJ-MM-TT` und `GET /api/heaters/<id>/history/JJJJ-MM-TT` (ohne
-  PIN, wie die Startseite; bei einer Heizung ab 0.5.13 dazu `room`, `device`, `steps` und je fünf Minuten `fuehler`),
+  PIN, wie *Haustechnik*; bei einer Heizung ab 0.5.13 dazu `room`, `device`, `steps` und je fünf Minuten `fuehler`),
   `PUT /api/costs` (Einrichtung); in `GET /api/state` stehen `costs`, `history` und je Raum und Heizung `today`.
 
 ## Aussehen: Farbschemas
@@ -1647,10 +1679,11 @@ eingestellt wurde (Temperatur, Modus, Heizplan, Uhren, Räume, PIN), was sich an
 Display oder durch den Plan), wie Update, WLAN, Fernwartung und Zigbee laufen, jeden Start – und ob die App vorher
 sauber beendet wurde oder etwa der Strom weg war.
 
-- **Protokoll speichern** – unten in der Heizungsansicht (ohne PIN, damit die Bewohner es können) und in
-  *Einrichtung › Über*: Die App stellt eine ZIP-Datei zusammen, der Browser speichert sie (meist im Ordner
-  „Downloads“). Ist in der Einrichtung eine E-Mail-Adresse eingetragen, bietet die Seite danach an, eine E-Mail an sie
-  vorzubereiten – mit Betreff und kurzem Text. Die Datei hängen die Bewohner selbst an; das kann ein Browser nicht.
+- **Protokoll speichern** – ganz unten unter *Haustechnik* (ohne PIN, damit die Bewohner es können) und unter
+  *Einrichtung › Protokoll und Update*: Die App stellt eine ZIP-Datei zusammen, der Browser speichert sie (meist im
+  Ordner „Downloads“). Ist in der Einrichtung eine E-Mail-Adresse eingetragen, bietet die Seite danach an, eine E-Mail
+  an sie vorzubereiten – mit Betreff und kurzem Text. Die Datei hängen die Bewohner selbst an; das kann ein Browser
+  nicht.
 - **In der Datei:** `LIESMICH.txt`; `uebersicht.txt` (Version, Heizungen mit Zustand, Räume, Pläne, Fühler, WLAN,
   Fernwartung, Zigbee, die letzten Warnungen); `app.log` (das Protokoll der App, ältester Eintrag zuerst);
   `system.txt` (nur auf dem Pi: das Journal seiner Dienste aus den letzten 7 Tagen, Kernel, Neustarts, Netz,
@@ -1659,9 +1692,9 @@ sauber beendet wurde oder etwa der Strom weg war.
   Tailscale.
   Sie werden schon beim Schreiben jeder Zeile durch `•••` ersetzt und beim Zusammenstellen noch einmal. **Wohl aber**
   Namen von Räumen und Geräten, Adressen im Heimnetz und WLAN-Namen – darauf weist der Dialog hin.
-- **Ausführliches Protokoll** (*Einrichtung › Über*), für Fehler, die nur ab und zu auftreten: schreibt 24 Stunden
-  lang zusätzlich jede Abfrage der Heizungen und Fühler und jeden Aufruf der Seite mit und schaltet sich dann von
-  selbst ab, auch wenn die App zwischendurch neu startet.
+- **Ausführliches Protokoll** (*Einrichtung › Protokoll und Update*), für Fehler, die nur ab und zu auftreten: schreibt
+  24 Stunden lang zusätzlich jede Abfrage der Heizungen und Fühler und jeden Aufruf der Seite mit und schaltet sich dann
+  von selbst ab, auch wenn die App zwischendurch neu startet.
 - **Wo es liegt:** `logs/holitherm.log` neben `data.json` (auf dem Pi in `/var/lib/holitherm/data/logs/`). Ist die
   Datei 2 MB groß, beginnt eine neue; die zehn neuesten bleiben, zusammen höchstens etwa 20 MB. Anderer Ordner:
   `--log-dir` bzw. `HEIZAPP_LOG_DIR`. Jede Zeile beginnt mit Datum, Uhrzeit (mit Millisekunden und Zeitzone), Stufe und
@@ -1764,7 +1797,7 @@ Steckdosen spielt `tests/fake_mqtt.py` wie eine SONOFF S60ZBTPF (`tests/test_plu
 `tests/fake_shelly.py` wie eine Shelly Plug M Gen3 – auch eine mit Passwort und eine Steckdosenleiste
 (`tests/test_wifi_plug.py`); wie oft und wie genau die echten melden, prüfen die Tests nicht. Den Strom in
 Viertelstunden prüft `tests/test_energy.py` mit erfundenen Zählerständen – auch Neustart, Lücken, zurückspringende
-Zähler und die Datei für Excel. Den Tab „Strom“ prüft `tests/test_power.py` mit erfundenen Viertelstunden – eine
+Zähler und die Datei für Excel. Den *Verbrauch* prüft `tests/test_power.py` mit erfundenen Viertelstunden – eine
 laufende Woche mit der Woche davor, ein kürzerer Monat, eine Steckdose, die erst seit gestern misst (kein Vergleich),
 Bereitschaft und „Strom heute“. Die Wäschen und Trockengänge prüft `tests/test_cycles.py` mit erfundenen
 Leistungskurven – eine Wäsche mit Einweichpause, ein Trockner mit Knitterschutz, Bereitschaft und kurze Stöße, eine
@@ -1870,11 +1903,17 @@ und ein unbekanntes Schema wird nicht genommen. Dazu liest er `web/looks.css` un
 dunkel, den Kontrast von Schrift, Symbolen und Rändern auf jedem Grund, auf dem sie stehen können – auch durch die
 durchscheinenden Kacheln von „Glas“ – und wie weit die Farben der Diagramme für farbenblinde Augen auseinanderliegen.
 Wie die Seite auf einem echten Handy oder einem alten Tablet aussieht, prüfen die Tests nicht.
+Den Aufbau der Seite (ab 0.5.29) prüft `tests/test_page.py`, ohne Browser, nur an den Dateien: die vier großen Tabs und
+die der Einrichtung, dass es jeden Platz gibt, in den die Seite schreibt, dass jeder Knopf etwas tut, dass unter „Video“
+kein Bild ohne Antippen geholt wird und dass kein Text auf einen Ort verweist, den es nicht mehr gibt. Dass sich
+„Verbrauch“ ohne PIN lesen, aber nicht einstellen lässt, prüfen `tests/test_power.py`, `tests/test_energy.py` und
+`tests/test_cycles.py`. Was beim Antippen wirklich geschieht, prüfen die Tests nicht.
 
 ## Ideen für später
 
 - Paket für das NAS (Docker); automatische Updates (nur freigegebener Versionen).
-- Raum-Ansicht, Teil 2: von der Startseite in den Raum (nach PIN); der Strom des Raums (heute, Woche).
+- Raum-Ansicht, Teil 2: von *Haustechnik* in den Raum (nach PIN); der Strom des Raums (heute, Woche).
+- Verbrauch: Wasser und Gas – dafür braucht es einen Zähler oder einen Aufsatz, den die App auslesen kann.
 - Licht: ein Schalter nur für einzelne Lampen eines Raums; das Sicherheitsnetz in der Lampe (`on_time`) nach einem
   Test mit einer echten Lampe.
 - Regelung über einen Raumfühler auch für die SONOFF-Thermostate und die AeroFlow-Heizungen (beim Aqara W600 ab 0.5.9).
