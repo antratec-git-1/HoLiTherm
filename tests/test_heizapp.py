@@ -522,6 +522,14 @@ class ApiTest(unittest.TestCase):
         self.call("POST", heater + "/mode", {"mode": "on"})
         self.assertEqual(self.a.values["operating_mode"], 1)               # back to the plan
 
+        self.call("POST", heater + "/mode", {"mode": "boost"})
+        self.call("POST", heater + "/mode", {"mode": "off"})               # during a boost: what was before it
+        self.call("POST", heater + "/mode", {"mode": "boost"})             # … and a boost from off forgets nothing
+        self.call("POST", heater + "/mode", {"mode": "boost_off"})
+        self.assertEqual((self.a.values["operating_mode"], self.a.values["manual_sp"]), (0, 50))
+        self.call("POST", heater + "/mode", {"mode": "on"})
+        self.assertEqual(self.a.values["operating_mode"], 1)
+
         self.a.values.update(operating_mode=0, manual_sp=50, setpoint=50)  # switched off at the heater itself
         self.call("POST", heater + "/mode", {"mode": "on"})
         self.assertEqual((self.a.values["operating_mode"], self.a.values["setpoint"]), (0, 200))

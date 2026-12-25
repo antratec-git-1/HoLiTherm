@@ -309,6 +309,11 @@ class W600Test(Base):
         self.service.set_mode("heater", IEEE, "boost_off")   # … ends off
         self.assertEqual((self.sets()[-1], self.heater()["mode"]), ({"system_mode": "off"}, "off"))
         self.assertNotIn("boost", self.memo())
+        for _ in range(2):   # „Ein“ brings back its temperature, not the boost's 30 °C – also after „Aus“ during a boost
+            answer = self.service.set_mode("heater", IEEE, "on")
+            self.assertEqual(self.results(answer), [("Thermostat A600", True, "Eingeschaltet – 21,5 °C")])
+            self.service.set_mode("heater", IEEE, "boost", 10)
+            self.service.set_mode("heater", IEEE, "off")
 
     def test_the_valve_opening_is_asked_for(self):
         e = self.service._entry(IEEE)

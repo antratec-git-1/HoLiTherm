@@ -281,6 +281,40 @@ class ThermostatTest(Base):
         self.assertEqual(self.sets()[-1], {"temporary_mode_mode": "disabled"})
         self.assertEqual(self.heater()["mode"], "manual")
 
+    def test_full_power_from_off(self):
+        """It goes on saying „off“ then – the app shows „Volle Kraft“ all the same, and off afterwards."""
+        room = self.room()
+        self.service.set_setpoint("room", room, 21.5)
+        self.service.set_mode("room", room, "off")
+        self.service.set_mode("room", room, "boost", 30)
+        self.assertEqual(self.sets()[-1], {"temporary_mode_mode": "boost", "temporary_mode_duration": 30})
+        h = self.heater()
+        self.assertEqual((h["mode"], h["heating"]), ("boost", True))
+        self.assertIn(h["boost_remaining"], ("30:00", "29:59", "29:58"))
+        self.service.set_mode("room", room, "boost_off")   # a second tap …
+        self.assertEqual((self.sets()[-1], self.heater()["mode"]), ({"temporary_mode_mode": "disabled"}, "off"))
+        self.service.set_mode("room", room, "boost", 30)
+        self.service._entry(IEEE).device._boost_started = time.time() - 31 * 60   # … or the 30 minutes are over
+        self.service.poll_all()
+        self.assertEqual(self.heater()["mode"], "off")
+        answer = self.service.set_mode("room", room, "on")   # and „Ein“ still knows its temperature
+        self.assertEqual(self.results(answer), [("Thermostat 00AA", True, "Eingeschaltet – 21,5 °C")])
+
+    def test_off_during_full_power(self):
+        room = self.room()
+        self.service.set_mode("room", room, "auto")
+        self.service.set_mode("room", room, "boost", 30)
+        self.service.set_mode("room", room, "off")
+        self.assertEqual((self.sets()[-1], self.heater()["mode"]),
+                         ({"system_mode": "off", "temporary_mode_mode": "disabled"}, "off"))
+        self.assertEqual(self.results(self.service.set_mode("room", room, "on")),
+                         [("Thermostat 00AA", True, "Eingeschaltet – nach Plan")])
+        self.service.set_mode("room", room, "boost", 30)
+        self.z2m.report(IEEE, system_mode="off")   # someone turns it off at the thermostat: off is what it is
+        until(lambda: self.net.thermostat(IEEE)["values"]["system_mode"] == "off")
+        self.service.poll_all()
+        self.assertEqual(self.heater()["mode"], "off")
+
     def test_a_boost_ends_with_another_mode_and_by_itself(self):
         self.service.set_mode("heater", IEEE, "boost", 30)
         self.service.set_mode("heater", IEEE, "auto")

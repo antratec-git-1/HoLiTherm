@@ -33,7 +33,7 @@ VIEWER_PATIENCE = 10.0   # seconds a browser may take nothing of a live picture 
 PUBLIC, SETUP = True, False   # PUBLIC: usable from the simple view without PIN
 # When someone switches the light is none of the protocol's business: these requests go to the detailed log only
 # (failures are logged as always)
-QUIET = re.compile(r"/api/(rooms/[\w\-]+/light(/dim)?|lights/(0x[0-9a-f]{16}|matter-\d+-\d+)/(switch|set))")
+QUIET = re.compile(r"/api/(rooms/[\w\-]+/light(/dim)?|lights/(all|(0x[0-9a-f]{16}|matter-\d+-\d+)/(switch|set)))")
 # A card with „Vorschaubild“ on asks for its picture again and again, also while the camera is gone: kamera.py says that once
 PREVIEW = re.compile(r"/api/cameras/[\w\-]+/preview")
 
@@ -54,8 +54,10 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c
          lambda m, b, r: s.set_mode("heater", m[1], b.get("mode"), b.get("minutes")), PUBLIC),
         ("POST", rf"/api/heaters/{h}/plug/on", lambda m, b, r: s.plug_on(m[1]), PUBLIC),   # its plug was switched off
         ("POST", rf"/api/notices/{i}/ok", lambda m, b, r: s.notice_ok(m[1]), PUBLIC),   # „Die Waschmaschine ist fertig“
+        ("POST", rf"/api/heaters/{h}/silent-ok", lambda m, b, r: s.silent_ok(m[1]), PUBLIC),   # „Keine Antwort“: „OK“
         ("POST", rf"/api/rooms/{i}/light", lambda m, b, r: s.switch_room_light(m[1], b), PUBLIC),   # „Licht an“ / „aus“
         ("POST", rf"/api/rooms/{i}/light/dim", lambda m, b, r: s.dim_room_light(m[1], b), PUBLIC),  # „heller“ / „dunkler“
+        ("POST", r"/api/lights/all", lambda m, b, r: s.set_all_lights(b), PUBLIC),   # the start picture: every lamp
         ("POST", rf"/api/lights/{lamp}/switch", lambda m, b, r: s.switch_light(m[1], b), PUBLIC),     # one lamp
         ("POST", rf"/api/lights/{lamp}/set", lambda m, b, r: s.set_light(m[1], b), PUBLIC),   # „Einstellen“: brightness, colour
         ("GET", rf"/api/rooms/{i}/history/(\d{{4}}-\d{{2}}-\d{{2}})",   # Verlauf of one day
@@ -69,6 +71,7 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c
         # „Verbrauch“ is for everyone since 0.5.29 – only its settings need the PIN (PUT /api/costs)
         ("GET", r"/api/power/(day|week|month)/(\d{4}-\d{2}-\d{2})",   # every plug in a day, week, month
          lambda m, b, r: s.power_view(m[1], m[2]), PUBLIC),
+        ("GET", r"/api/power/curve", lambda m, b, r: s.power_curve(), PUBLIC),   # the start picture: all plugs, 24 hours
         ("GET", rf"/api/plugs/{i}/energy/(\d{{4}}-\d{{2}}-\d{{2}})",   # a plug: one day in quarter hours
          lambda m, b, r: s.energy_view(m[1], m[2]), PUBLIC),
         ("GET", r"/api/energy/(\d{4}-\d{2}-\d{2})/(\d{4}-\d{2}-\d{2})",   # „Als Tabelle“: all plugs, for Excel
@@ -83,6 +86,7 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c
         ("PUT", r"/api/setup/pin", lambda m, b, r: r.set_pin(b.get("pin")), SETUP),
         ("DELETE", r"/api/setup/pin", lambda m, b, r: r.remove_pin(), SETUP),
         ("PUT", r"/api/look", lambda m, b, r: s.set_look(b), SETUP),   # Aussehen: the colours of the page
+        ("PUT", r"/api/start", lambda m, b, r: s.set_start_picture(b), SETUP),   # … and the start picture
         ("PUT", r"/api/costs", lambda m, b, r: s.set_costs(b), SETUP),   # Strom und Kosten
         ("POST", r"/api/rooms", lambda m, b, r: s.create_room(b), SETUP),
         ("PATCH", rf"/api/rooms/{i}", lambda m, b, r: s.update_room(m[1], b), SETUP),
@@ -387,8 +391,10 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
             if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
                 ctype += "; charset=utf-8"
             data = file.read_bytes()
-            if name == "index.html":   # in the look of the household from the first moment, not in the standard one first
+            if name == "index.html":   # as the household wants it from the first moment: its look, with or without start picture
+                start = service.start_picture()
                 data = data.replace(b'data-look="klar"', f'data-look="{service.look()}"'.encode(), 1)
+                data = data.replace(b'data-start="tuerkis"', f'data-start="{start["color"] if start["on"] else ""}"'.encode(), 1)
             self._send(200, data, ctype)
 
         def do_GET(self):

@@ -18,10 +18,17 @@ h2 { font-size: 17px; margin: 0; }
 .error-text { color: var(--danger); }
 a { color: var(--primary); }
 
+.first > * { visibility: hidden; }   /* until app.js knows what to open: the start picture or one of the four tabs */
+
 /* on every page: the name, the day and the time, then the four big tabs – in sizes of their own, so that nothing moves
    from one tab to the next. In front the tabs stay in sight, in the setup its own bar does. */
 .top { gap: 0 14px; padding: 14px 16px 8px; }
 .brand { margin: 0; font-size: 27px; font-weight: 600; letter-spacing: .02em; }
+.brand button { display: flex; align-items: center; min-height: 44px; margin: -7px 0 -7px -8px; padding: 0 8px; border: 0;
+                border-radius: 12px; background: none; font-weight: inherit; letter-spacing: inherit; }
+.brand button:focus-visible { outline: 3px solid var(--primary); outline-offset: 0; }
+.brand svg { width: 24px; height: 24px; margin-right: 9px; fill: var(--muted); }
+[data-start=""] .brand svg { display: none; }   /* no start picture: „HoLiTherm“ leads to „Haustechnik“ */
 .brand .ho { color: var(--ho); }
 .brand .li { color: var(--li); }
 .brand .therm { color: var(--therm); }

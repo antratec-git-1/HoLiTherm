@@ -238,6 +238,7 @@ class Thermostat:
         self._how_asked = 0.0              # … and of the last one how it regulates
         self._boost_started: float | None = None   # when the app started the boost that runs now
         self._boost_asked = False          # the boost should be over: asked once whether it is
+        self._boost_from_off = False       # it was off then and says so all the while – it goes back to off afterwards
         self._kept: dict | None = None     # a firmware update runs: the settings to write back afterwards (KEEP)
         self._keep_lock = threading.Lock()
         self.warming = False               # „Gleichmäßig“ has it open further than once it is warm: that counts as heating
@@ -274,7 +275,7 @@ class Thermostat:
         v = st["values"]
         minutes = _number(v.get("temporary_mode_duration"))
         if v.get("temporary_mode_mode") != "boost" or minutes is None:
-            self._boost_started, self._boost_asked = None, False
+            self._boost_started, self._boost_asked, self._boost_from_off = None, False, False
             return None
         since = self._boost_started or st.get("boost_since") or st["heard"]
         left = round(minutes * 60 - (time.time() - since))
@@ -288,12 +289,13 @@ class Thermostat:
     def _translate(self, st: dict) -> dict:
         v, device = st["values"], st["device"] or {}
         mode, left, group = v.get("system_mode"), self._boost_left(st), v.get("schedule_active_group")
+        off = mode == "off" and not (left and self._boost_from_off)
         return {
             "room_temp": _tenths(v.get("local_temperature")),
             "setpoint": _tenths(v.get("occupied_heating_setpoint")),
             "manual_sp": _tenths(v.get("occupied_heating_setpoint")),
             "heater_state": 1 if v.get("running_state") == "heat" or self.warming else 0,
-            "operating_mode": OFF if mode == "off" else 2 if left else {"auto": 1, "heat": 0}.get(mode),
+            "operating_mode": OFF if off else 2 if left else {"auto": 1, "heat": 0}.get(mode),
             "open_window": 1 if v.get("open_window_detected") is True else 0,
             "boost_remaining": f"{left // 60}:{left % 60:02d}" if left else None,
             "antifrost_sp": _tenths(v.get("frost_protection_temperature")),
@@ -486,6 +488,7 @@ class Thermostat:
             self._send({"temporary_mode_mode": "boost",
                         "temporary_mode_duration": max(1, min(BOOST_MAX, int(boost_minutes)))}, force=True)
             self._boost_started, self._boost_asked = time.time(), False
+            self._boost_from_off = values.get("system_mode") == "off"
         elif mode == "boost_off":
             if temporary:
                 self._send({"temporary_mode_mode": "disabled"})

@@ -62,6 +62,7 @@ LIGHT_ANSWER = 6.0      # seconds the lamps have to confirm a command, all toget
 LIGHT_STEP = 10         # per cent „heller“ and „dunkler“ change the brightness …
 LIGHT_MIN = 10          # … down to this: „dunkler“ never switches the light off
 LIGHT_ASK = 60.0        # seconds before the app asks a lamp again for what it has not said (twice as long each time)
+SILENT_AFTER = 5 * 60   # seconds a heater may not answer before the start picture says so – one missed answer is nothing
 LIGHT_QUIET = 10 * 60   # seconds a lamp may say nothing before the app asks it whether it is there – one without power
                         # (the light switch at the wall off) answers nothing: „keine Verbindung“, not its last state
 NOT_SAID = "Die Lampe hat ihre Helligkeit noch nicht gemeldet – bitte gleich noch einmal versuchen."
@@ -246,6 +247,8 @@ class HeaterState:
         # as calm only a while after one of them changed
         self.steady: tuple | None = None
         self.steady_since: float | None = None
+        # until when the boost runs that the app started (time.time()), and what was before it (None: it was off)
+        self.before_boost: tuple[float, dict | None] = (0.0, None)
         # what the log has said about this heater: it answers (True), it does not (False), nothing yet (None) –
         # and the last odd answer, so each is written once
         self.reported: bool | None = None
@@ -1225,6 +1228,7 @@ class Service:
                 if steady != e.steady or (e.offline_since is not None and now - e.offline_since > STEADY_GAP):
                     e.steady, e.steady_since = steady, now
                 e.online, e.error, e.last_seen, e.offline_since = True, None, now, None
+                self._heater_meta_set(e, "silent_ok", None)   # silent again later: said again
                 if isinstance(vals.get("room_temp"), int):
                     e.temps.append((e.last_seen, vals["room_temp"], e.values.get("temp_corr")))
                 self._log_reading(e, before, vals, offline_since, time.monotonic() - started)
@@ -1398,12 +1402,14 @@ class Service:
         def apply(e: HeaterState) -> str:
             if mode == "on":
                 return self._switch_on(e)
-            before = self._mode_before_off(e) if mode == "off" else None
+            before = self._mode_before_off(e) if mode in ("off", "boost") else None
             e.device.set_mode(mode, plan=DEVICE_PLAN_SLOT, boost_minutes=int(minutes or 30))
             if mode == "off":
                 if before:  # an already switched-off heater keeps what was remembered first
                     self._heater_meta_set(e, "before_off", before)
-            else:
+            elif mode == "boost":   # one from off ends off again: what is remembered stays
+                e.before_boost = (time.time() + int(minutes or 30) * 60, before)
+            elif mode != "boost_off":
                 self._heater_meta_set(e, "before_off", None)
             return MODE_LABELS[mode]
 
@@ -1415,8 +1421,11 @@ class Service:
                                               step)}
 
     def _mode_before_off(self, e: HeaterState) -> dict | None:
-        """What "on" should restore later; None if the heater is already off (manual at frost level)."""
+        """What "on" should restore later; None if the heater is already off (manual at frost level). During a boost:
+        what was before it – a W600 says 30 °C then. A thermostat's boost the app knows nothing of (any more): None."""
         mode, manual_sp, frost = (e.device.get(n) for n in ("operating_mode", "manual_sp", "antifrost_sp"))
+        if mode == 2 and (e.zigbee or time.time() < e.before_boost[0]):
+            return e.before_boost[1]
         if mode == trv.OFF or (mode in (0, 4) and isinstance(manual_sp, int) and isinstance(frost, int)
                                and manual_sp <= frost):
             return None
@@ -2416,15 +2425,28 @@ class Service:
             raise ActionError("Die Farbe muss so aussehen: #3b6fd6")
         return value.strip().lower()
 
+    # the signs a room can have on the start picture (drawn in web/panel.js); without one the page goes by the room's name
+    ROOM_ICONS = ("sofa", "sessel", "bett", "topf", "essen", "bad", "wc", "tuer", "treppe", "buero", "wasch", "werkstatt",
+                  "blume")
+
+    def _room_icon(self, value) -> str | None:
+        if value is None or value == "":
+            return None
+        if value not in self.ROOM_ICONS:
+            raise ActionError("Dieses Zeichen gibt es nicht.")
+        return value
+
     def create_room(self, body: dict) -> dict:
         name = self._clean_name(body.get("name"))
         members = self._heater_entries(body["heaters"]) if "heaters" in body else None
-        color = self._room_color(body.get("color"))
+        color, icon = self._room_color(body.get("color")), self._room_icon(body.get("icon"))
         room_id = new_id("r")
         with self.store.edit() as d:
             d["rooms"][room_id] = {"name": name, "plan": None}
             if color:
                 d["rooms"][room_id]["color"] = color
+            if icon:
+                d["rooms"][room_id]["icon"] = icon
             if members is not None:
                 self._assign(d, room_id, members)
         log.info("Raum angelegt: %s%s", name, f" mit {', '.join(self._name(e) for e in members)}" if members else "")
@@ -2438,9 +2460,10 @@ class Service:
             raise ActionError("Heizplan nicht gefunden", 404)
         members = self._heater_entries(body["heaters"]) if "heaters" in body else None
         color = self._room_color(body["color"]) if "color" in body else None
+        icon = self._room_icon(body["icon"]) if "icon" in body else None
         with self.store.edit() as d:
             room = d["rooms"][room_id]
-            old_name, old_color = room["name"], room.get("color")
+            old_name, old_color, old_icon = room["name"], room.get("color"), room.get("icon")
             if name is not None:
                 room["name"] = name
             if "plan" in body:
@@ -2451,10 +2474,15 @@ class Service:
                 room["color"] = color
             elif "color" in body:
                 room.pop("color", None)
+            if icon:
+                room["icon"] = icon
+            elif "icon" in body:
+                room.pop("icon", None)
         changed = ([f"Name „{name}“"] if name is not None and name != old_name else []) \
             + ([f"Plan „{self.store.data['plans'][plan_id]['name']}“" if plan_id else "kein Plan"] if "plan" in body else []) \
             + ([f"Heizungen: {', '.join(self._name(e) for e in members) or 'keine'}"] if members is not None else []) \
-            + ([f"Farbe {color or 'keine'}"] if "color" in body and color != old_color else [])
+            + ([f"Farbe {color or 'keine'}"] if "color" in body and color != old_color else []) \
+            + ([f"Zeichen {icon or 'nach dem Namen'}"] if "icon" in body and icon != old_icon else [])
         log.info("Raum %s geändert: %s", old_name, " · ".join(changed) or "nichts")
         return {}
 
@@ -2730,6 +2758,38 @@ class Service:
                 d.setdefault("settings", {})["look"] = look
             log.info("Aussehen: Die Seite hat jetzt die Farben „%s“", self.LOOKS[look])
         return {"look": look, "message": f"„{self.LOOKS[look]}“ gilt jetzt für alle, die HoLiTherm öffnen."}
+
+    # ------------------------------------------------------------------ Startbild: the page before the four big tabs
+    # For everyone in the household too (Einrichtung › System › Aussehen): whether HoLiTherm opens with it, and its colour –
+    # it has its own ones, in web/panel.css. The first one is the standard.
+    START_COLORS = {"tuerkis": "Türkis", "blau": "Blau", "abendrot": "Abendrot", "grau": "Grau"}
+
+    def start_picture(self) -> dict:
+        """The start picture: on (as long as nobody has switched it off) and its colour."""
+        saved = self.store.copy("settings", "start")
+        saved = saved if isinstance(saved, dict) else {}
+        color = saved.get("color")
+        return {"on": saved.get("on") is not False,
+                "color": color if isinstance(color, str) and color in self.START_COLORS else next(iter(self.START_COLORS))}
+
+    def set_start_picture(self, body: dict) -> dict:
+        """Aussehen › Startbild: on or off, or its colour – for everyone who opens the page."""
+        on, color = body.get("on"), body.get("color")
+        if on is None and color is None or on is not None and not isinstance(on, bool):
+            raise ValueError("on muss true oder false sein")
+        if color is not None and (not isinstance(color, str) or color not in self.START_COLORS):
+            raise ActionError("Diese Farbe gibt es für das Startbild nicht.")
+        before = self.start_picture()
+        now = {"on": before["on"] if on is None else on, "color": color or before["color"]}
+        if now != before:
+            with self.store.edit() as d:
+                d.setdefault("settings", {})["start"] = now
+            log.info("Aussehen: Startbild %s", f"an, {self.START_COLORS[now['color']]}" if now["on"] else "aus")
+        if on is None:
+            message = f"Das Startbild hat jetzt für alle die Farbe „{self.START_COLORS[now['color']]}“."
+        else:
+            message = "HoLiTherm öffnet sich jetzt für alle mit " + ("dem Startbild." if on else "„Haustechnik“.")
+        return {"start": now, "message": message}
 
     # ------------------------------------------------------------------ Verlauf und Kosten (heizapp.history)
     MAX_PRICE_CT = 200   # ct/kWh accepted as electricity price
@@ -3881,6 +3941,55 @@ class Service:
         if key == "hue":
             self._light_hue[light_id] = value
         return {**answer, **result}
+
+    # the four buttons of „Alle Lampen“ on the start picture: word, brightness in per cent, colour of light – None: off
+    LIGHT_SCENES = {"hell": ("Hell", 100, "neutral"), "abend": ("Abend", 35, "warm"), "essen": ("Essen", 65, "warm"),
+                    "schlafen": ("Schlafen", None, None)}
+
+    def set_all_lights(self, body: dict) -> dict:
+        """„Alle Lampen“ on the start picture, with one of: on (true or false), scene (one of LIGHT_SCENES), brightness (per
+        cent, the ring: the lamps that are on – is none on, every lamp goes on). Each lamp does of it what it can; one that
+        did not answer last time is left out, as at „heller“: no waiting for it."""
+        given = [key for key in ("on", "scene", "brightness") if body.get(key) is not None]
+        if len(given) != 1:
+            raise ValueError("genau eins von on, scene oder brightness")
+        key, value, on = given[0], body[given[0]], True
+        if key == "on":
+            on = self._on_from(body)
+        elif key == "scene" and (not isinstance(value, str) or value not in self.LIGHT_SCENES):
+            raise ActionError("Diese Lichttaste gibt es nicht.")
+        elif key == "brightness" and (isinstance(value, bool) or not isinstance(value, (int, float))
+                                      or value != int(value) or not 1 <= value <= 100):
+            raise ValueError("brightness muss 1 bis 100 sein")
+        known = self._light_list(self.store.snapshot())
+        lamps = [x for x in known if not x["lost"]]
+        if not lamps:
+            raise ActionError("Keine Lampe antwortet. Ist der Lichtschalter an der Wand an?" if known
+                              else "HoLiTherm kennt noch keine Lampe.", 409)
+        if key == "on":
+            wanted = {x["id"]: self._light_switch(x, on) for x in lamps}
+            done = "Alle Lampen sind an." if on else "Alle Lampen sind aus."
+        elif key == "scene":
+            word, level, color = self.LIGHT_SCENES[value]
+            on = level is not None
+            wanted = {x["id"]: {"state": "ON", **({"color_temp": self._mired(x["id"], color)} if x["kelvins"] else {}),
+                                **({"brightness": self._level(level)} if x["dim"] else {})} if on else {"state": "OFF"}
+                      for x in lamps}
+            done = f"„{word}“: Alle Lampen sind {'an' if on else 'aus'}."
+        else:
+            shining = [x for x in lamps if x["state"] == "ON"]
+            lamps, on = shining or lamps, None if shining else True   # None: it only gets brighter or darker
+            wanted = {x["id"]: {**({} if shining else self._light_switch(x, True)),
+                                **({"brightness": self._level(int(value))} if x["dim"] else {})} for x in lamps}
+            wanted = {lid: payload for lid, payload in wanted.items() if payload}
+            if not wanted:
+                raise ActionError("Die Lampen, die an sind, lassen sich nicht dimmen.", 409)
+            done = f"Helligkeit {int(value)} %."
+        for room in {x["room"] for x in lamps if x["room"]} if on is not None else ():   # by hand, as with „Licht an“
+            self._room_switched[room] = time.monotonic()
+            self._motion_hand(room, on)
+        missed = self._send_lights(wanted)
+        return self._light_result([x for x in lamps if x["id"] in wanted], missed, done)
 
     def rename_light(self, light_id: str, body: dict) -> dict:
         """Geräte › Licht „Name ändern“: the name stays in the app (its name in Zigbee2MQTT stays as it is). Empty: as
@@ -5132,6 +5241,14 @@ class Service:
             raise ActionError("Diesen Hinweis gibt es nicht mehr.", 404)
         return {}
 
+    def silent_ok(self, heater_id: str) -> dict:
+        """„OK“ on „Keine Antwort“ of the start picture – anyone may tap it, without PIN: this heater is not named there
+        again until it has answered (heater view: silent). Kept over a restart, unlike since when it is silent."""
+        e = self._entry(heater_id)
+        if not e.online:
+            self._heater_meta_set(e, "silent_ok", True)
+        return {}
+
     def _stamp(self, local: datetime) -> float:   # seconds since 1970 of a local wall-clock time
         return local.replace(tzinfo=self.tz).timestamp()
 
@@ -5148,6 +5265,20 @@ class Service:
     def _month_label(first: date, today: date) -> str:   # „November“, another year „November 2025“
         name = history.MONTH_NAMES[first.month - 1]
         return name if first.year == today.year else f"{name} {first.year}"
+
+    def power_curve(self) -> dict:
+        """„Strom“ on the start picture: what all plugs together drew in every finished quarter hour of the last 24 hours (w)
+        and what they used since midnight. What they draw right now the page adds itself: it knows that every 5 seconds."""
+        now, sums = time.time(), {}
+        plugs = {p["id"] for p in self._plug_list(self.store.snapshot()) if p["meter"] and not p["twin"]}
+        since = now - 86400
+        for by_t in self.energy.rows_between(self.energy.local(since).date(), self.now().date(), plugs).values():
+            for t, row in by_t.items():
+                if since - energy.SLOT < t <= now - energy.SLOT:
+                    sums[t] = sums.get(t, 0.0) + row["wh"]
+        today = [wh for pid, wh in self.energy.day_totals(self.now().date()).items() if pid in plugs]
+        return {"points": [{"t": t, "w": round(wh * 3600 / energy.SLOT)} for t, wh in sorted(sums.items())],
+                "slot": energy.SLOT, "now": now, "today_wh": round(sum(today), 1) if today else None}
 
     def _power_today(self, data: dict, plugs: list[dict]) -> dict | None:
         """„Strom heute“ on the start page – only with its switch (Verbrauch › Strom und Kosten): what the plugs
@@ -5183,6 +5314,7 @@ class Service:
                 "id": room_id,
                 "name": room["name"],
                 "color": room.get("color"),   # marks the room in the app – None: no colour
+                "icon": room["icon"] if room.get("icon") in self.ROOM_ICONS else None,   # None: by its name
                 "plan": room.get("plan") if plan else None,
                 "plan_name": plan["name"] if plan else None,
                 "plan_sent_at": sent.get("at") if same_plan else None,
@@ -5201,7 +5333,7 @@ class Service:
             r["motion"] = self._motion_view(r["id"], data, detectors)
         return {"now": self.now().isoformat(timespec="seconds"), "heaters": heaters,
                 "rooms": rooms, "plans": plan_list, "sensors": sensors,
-                "look": self.look(), "costs": self._costs(data), "plugs": plugs,
+                "look": self.look(), "start": self.start_picture(), "costs": self._costs(data), "plugs": plugs,
                 "power_today": self._power_today(data, plugs),
                 "notices": self._notice_views(data, plugs, buttons, detectors, sensors),
                 "lights": self._light_list(data, ask=True), "buttons": buttons, "detectors": detectors,
@@ -5234,6 +5366,8 @@ class Service:
             "error": e.error,
             "last_seen": self._iso(e.last_seen),
             "offline_since": self._iso(e.offline_since),
+            "silent": bool(not e.online and e.offline_since and time.time() - e.offline_since >= SILENT_AFTER
+                           and not meta.get("silent_ok")),   # the start picture says „Keine Antwort“ – until „OK“
             "room_temp": deg("room_temp"),
             "setpoint": deg("setpoint"),
             "antifrost": deg("antifrost_sp"),

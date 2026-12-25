@@ -70,6 +70,7 @@ function lookCardHTML() {   // Einrichtung › System › „Aussehen“
       class="${value === shade ? "active" : ""}" aria-pressed="${value === shade}">${name}</button>`).join("")}</div>
     <p class="hint">Gilt nur auf diesem Gerät. „Wie das Gerät“ wird dunkel, wenn das Handy oder Tablet auf dunkel
       umschaltet, zum Beispiel abends.</p>
+    ${startCardHTML()}
   </div>`;
 }
 

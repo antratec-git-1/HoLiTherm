@@ -1,5 +1,6 @@
 <!doctype html>
-<html lang="de" data-look="klar" data-shade="light">   <!-- the server writes the chosen look here (looks.js) -->
+<html lang="de" data-look="klar" data-shade="light" data-start="tuerkis">   <!-- the server writes the chosen look here
+  (looks.js) and the colour of the start picture – "" when it is switched off (panel.js) -->
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -11,12 +12,18 @@
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="looks.css">
+  <link rel="stylesheet" href="panel.css">
   <script src="looks.js"></script>
 </head>
-<body class="view-front">
-  <!-- on every page: the name, the day and the time – then the four big tabs -->
+<body class="view-front first">
+  <!-- on every page but the start picture: the name – a tap on it leads back there –, the day and the time, then the four
+       big tabs -->
   <header class="top">
-    <h1 class="brand"><span class="ho">Ho</span><span class="li">Li</span><span class="therm">Therm</span></h1>
+    <h1 class="brand"><button data-action="to-start" aria-label="HoLiTherm, zur ersten Seite"><svg viewBox="0 0 24 24"
+      aria-hidden="true"><rect x="3.4" y="3.4" width="7.2" height="10" rx="2"/><rect x="13.4" y="3.4" width="7.2"
+      height="5.6" rx="2"/><rect x="3.4" y="16.2" width="7.2" height="4.4" rx="2"/><rect x="13.4" y="11.8" width="7.2"
+      height="8.8" rx="2"/></svg><span class="ho">Ho</span><span class="li">Li</span><span
+      class="therm">Therm</span></button></h1>
     <p id="clock" class="clock"></p>
     <p id="remote-hint" class="remote-hint" hidden>Fernwartung ist eingeschaltet</p>
   </header>
@@ -36,6 +43,9 @@
       L2.4 13.4 2.4 10.6 5.3 10.4A6.9 6.9 0 0 1 6.1 8.3L4.2 6.2 6.2 4.2 8.3 6.1z"/><circle cx="12" cy="12" r="3"/></svg><span
       >Einrichtung<small>Geräte und Pläne</small></span></button>
   </nav>
+
+  <!-- the start picture („Startbild“, panel.js): what HoLiTherm opens with, if it is on -->
+  <main id="start" class="pn" hidden></main>
 
   <!-- the first three tabs: for everyone at home, no login -->
   <div id="front">
@@ -83,6 +93,7 @@
   <div id="camsheet" class="sheet-backdrop" hidden></div>
   <div id="dialog" class="dialog-backdrop" hidden></div>
   <div id="toast" role="status" aria-live="polite" hidden></div>
+  <script src="panel.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

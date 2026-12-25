@@ -15,8 +15,10 @@ const SETUP_IDLE_MS = 10 * 60 * 1000;  // the setup closes itself after 10 minut
 
 let state = null;
 let stateAt = 0;         // Date.now() when state arrived (state.now is the server's local time then)
-let view = ["video", "usage", "setup"].includes(sessionStorage.getItem("heizung.view")) ? sessionStorage.getItem("heizung.view")
-  : "home";              // the big tab that is open: "home" (Haustechnik) | "video" | "usage" (Verbrauch) | "setup"
+let view = ["home", "video", "usage", "setup"].includes(sessionStorage.getItem("heizung.view"))
+  ? sessionStorage.getItem("heizung.view") : firstView();   // what is open: "start" (the start picture, panel.js) or one of
+                         // the big tabs: "home" (Haustechnik) | "video" | "usage" (Verbrauch) | "setup"
+let banner = null;       // what is wrong with the way to the app: {text, info: true – only a note} (setBanner)
 let dialog = null;       // open dialog: {title, text, fields, buttons, onSubmit, error, resolve}
 let pinPromise = null;   // a PIN dialog that is already open
 let setupIdleTimer = null;
@@ -41,7 +43,7 @@ if (["logs", "about"].includes(tab)) {   // in 0.5.29 tabs of their own: „Prot
 if (!SYSTEM_PARTS.some(([id]) => id === systemTab)) systemTab = "update";
 let shownTab = null;     // tab last brought into view in the tab bar
 let editing = null;      // plan in the editor: {id|null, name, days}
-let roomForm = null;     // room form in "Räume": {mode: "new"|"edit", id, name, heaters: [ids]}
+let roomForm = null;     // room form in "Räume": {mode: "new"|"edit", id, name, heaters: [ids], color, icon: "" – by its name}
 let roomView = roomFromHash();   // "Räume": the room on its own page – a room id, "none" (the devices without a room) or
                                  // null (the list); in the address as #raum=<id>, so the back button and a reload keep it
 let roomSections = (() => {      // the parts of the room view that are closed: {heat|sensors|plugs|light|cameras: false}
@@ -183,6 +185,8 @@ async function refresh() {
     stateAt = Date.now();
     if (watchUpdate()) return;   // a new version answers: the page reloads
     if (useLook(state.look)) recolour();   // someone chose other colours
+    useStart(state.start);
+    if (view === "start" && !startColor()) showView("home");   // … or switched the start picture off
     const on = state.heaters.filter(h => h.online).length;
     setStatus(`${on}/${state.heaters.length} Heizung(en) online · ${new Date().toLocaleTimeString("de-DE")}`);
     setBanner(updating() ? "Die Heizungs-App wird gerade aktualisiert und ist gleich kurz nicht erreichbar. " +
@@ -190,7 +194,7 @@ async function refresh() {
     showAppInfo(state.app);
     searchAgain();
     powerAgain();
-    if (view === "setup" && !state.setup.unlocked && !pinPromise) showView("home");  // e.g. the app was restarted
+    if (view === "setup" && !state.setup.unlocked && !pinPromise) showView(firstView());  // e.g. the app was restarted
   } catch (e) {
     setStatus("keine Verbindung zur App", true);
     if (updating()) setBanner("Die Heizungs-App startet nach dem Update neu – gleich wieder da. Die Heizungen heizen weiter.", true);
@@ -205,6 +209,7 @@ function recolour() {   // other colours: what gets its colour here is drawn ane
   document.querySelectorAll(".seg").forEach(s => {   // an open editor too, but nothing half typed gets lost
     s.style.background = warmColor(Number(s.dataset.temp));
   });
+  barColor();
 }
 
 async function setLook(look) {   // for everyone who opens the page
@@ -325,19 +330,22 @@ function showAppInfo(app) {  // footer of the setup: name, version, licence, sou
 
 function setBanner(text, info = false) {  // info: blue note instead of a red warning
   const el = document.getElementById("home-banner");
+  banner = text ? { text, info } : null;   // the start picture says it in its own words
   el.textContent = text || "";
   el.className = info ? "banner info" : "banner";
   el.hidden = !text;
 }
 
-function showView(name) {   // one of the four big tabs – openView asks before it leaves one
+function firstView() { return startColor() ? "start" : "home"; }   // what HoLiTherm opens with, and where „HoLiTherm“ leads
+
+function showView(name) {   // the start picture or one of the four big tabs – openView asks before it leaves one
   closeHistory();   // a Verlauf from the setup shows the costs: it does not stay open in front
   closeLightSheet();
   closeCamera();
   view = name;
-  if (name === "home") sessionStorage.removeItem("heizung.view");
-  else sessionStorage.setItem("heizung.view", name);
-  document.body.className = name === "setup" ? "view-setup" : "view-front";
+  sessionStorage.setItem("heizung.view", name);
+  document.body.className = name === "setup" ? "view-setup" : name === "start" ? "view-front view-start" : "view-front";
+  if (name === "start") openPanel(); else closePanel();
   if (name === "setup") openTab();
   if (name === "usage") openUsage();
   touchSetup();
@@ -428,9 +436,11 @@ function render() {
   badge.hidden = view === "home" || !notes;   // from the other tabs: under „Haustechnik“ is something to see to
   badge.textContent = notes;
   badge.setAttribute("aria-label", notes === 1 ? "1 Hinweis" : `${notes} Hinweise`);
-  document.getElementById("front").hidden = view === "setup";
+  document.getElementById("start").hidden = view !== "start";
+  document.getElementById("front").hidden = view === "setup" || view === "start";
   document.getElementById("setup").hidden = view !== "setup";
   if (state) renderHelp();
+  if (view === "start") return renderPanel();
   if (view !== "video") followCards();   // no picture runs on unseen
   if (view !== "setup") return renderFront();
   if (state) {   // without a PIN the note below has the button
@@ -1396,15 +1406,20 @@ function switchPreview(id) {   // for all devices – anyone at home may, as wit
 
 function camLarge(id) { return !!camSheet && !!camSheet.card && camSheet.id === id; }   // its card's picture is in the sheet
 
+function camPlaces() {   // the cards of the open page: „Video“ has one per camera, the start picture one for all
+  return view === "video" || view === "start" ? [...document.querySelectorAll(`#${view} .cam-card`)] : [];
+}
+
 function followCards() {
   // which pictures run now: switched on, and their card is on the screen or its picture open in the sheet – nothing runs for
   // a page nobody sees, and nothing from afar
   const cameras = (state && state.cameras) || [], far = state && state.remote && state.remote.afar;
+  const cards = camPlaces().map(card => card.dataset.camera);
   if (camSheet && camSheet.card && !cameras.some(c => c.id === camSheet.id && c.preview)) {   // switched off, or removed
     return cameras.some(c => c.id === camSheet.id) ? openCamera(camSheet.id) : closeCamera();
   }
   const run = document.hidden || far ? [] : cameras.filter(c => c.preview && !busy.has("preview:" + c.id) &&
-    (camLarge(c.id) || (view === "video" && (!camSight || camSeen.has(c.id)))))
+    (camLarge(c.id) || (cards.includes(c.id) && (!camSight || camSeen.has(c.id)))))
     .sort((a, b) => camLarge(b.id) - camLarge(a.id)).slice(0, CAM_CARDS).map(c => c.id);
   for (const id of [...camCards.keys()]) if (!run.includes(id)) dropCard(id);
   for (const id of run) if (!camCards.has(id)) runCard(id);
@@ -1412,7 +1427,7 @@ function followCards() {
 }
 
 function showCards() {   // every running picture in its place – on its card, or large in the sheet –, and what is going on
-  for (const card of document.querySelectorAll("#video .cam-card")) {
+  for (const card of camPlaces()) {
     const id = card.dataset.camera, c = (state.cameras || []).find(x => x.id === id), p = camCards.get(id), large = camLarge(id);
     if (p && !large) putCard(p, card.querySelector(".cam-screen"));
     const label = card.querySelector(".cam-say"), tap = "Zum Ansehen antippen";
@@ -1651,9 +1666,11 @@ function plugOn(g, id) {   // „Steckdose einschalten“: the plug of an AeroFl
 
 async function homeOff(g) {
   if (!g) return;
+  const back = view !== "start" ? "Einschalten" : planOfGroup(g) ? "Nach Plan" : "An";   // the button that brings it back
   const yes = await ask({
     title: `${g.name} ausschalten?`,
-    text: "Die Heizung schützt dann nur noch vor Frost. Mit „Einschalten“ heizt sie später wieder wie vorher.",
+    text: `Die Heizung schützt dann nur noch vor Frost. Mit „${back}“ heizt sie später wieder${
+      back === "Nach Plan" ? "" : " wie vorher"}.`,
     buttons: [{ label: "Nein", value: null }, { label: "Ja, ausschalten", value: "yes", cls: "danger-solid" }],
   });
   if (yes) homeMode(g, "off", "ausgeschaltet");
@@ -2750,7 +2767,7 @@ function touchSetup() {  // the setup closes itself after SETUP_IDLE_MS without 
   setupIdleTimer = setTimeout(() => {
     if (view !== "setup" && !costsOpen) return;
     if (unsaved() || wifiForm || dialog) return touchSetup();
-    if (view === "setup") changeView("home"); else closeCosts();
+    if (view === "setup") changeView(firstView()); else closeCosts();
   }, SETUP_IDLE_MS);
 }
 
@@ -2997,6 +3014,7 @@ function roomFormHTML(f) {
   return `<div class="room-form">
     <label>Name<input data-field="name" value="${esc(f.name)}" placeholder="z. B. Wohnzimmer" autocomplete="off"></label>
     ${roomColorsHTML(f)}
+    ${roomSignsHTML(f)}
     <fieldset><legend>Heizungen in diesem Raum</legend>${heaters || '<span class="muted">Noch keine Heizungen angelegt.</span>'}</fieldset>
     <div class="row">
       <button class="primary" data-action="room-save" ${saving ? "disabled" : ""}>${saving ? "speichere …" : f.mode === "new" ? "Anlegen" : "Speichern"}</button>
@@ -3088,16 +3106,27 @@ function heaterTags(h) {  // what to know about a heater in its room's list: its
 function changeSetpoint(card, delta) {
   const g = groupFor(card);
   if (!g) return;
-  const key = keyOf(g);
-  const start = pending[key] ? pending[key].temp : (currentTarget(g) ?? 20);
-  const temp = Math.min(30, Math.max(5, Math.round((start + delta) * 2) / 2));
-  if (pending[key]) clearTimeout(pending[key].timer);
-  pending[key] = { temp, timer: setTimeout(() => commitSetpoint(g, temp), 1000) };
-  render();
+  aimAt(g, nextTarget(g, delta));
   if (view === "home") {   // the number hops at each tap – not when the tile is merely drawn again
     const num = document.querySelector(`#tiles .tile[data-kind="${g.kind}"][data-id="${CSS.escape(g.id)}"] .set-temp`);
     if (num) num.classList.add("pop");
   }
+}
+
+function nextTarget(g, delta) {   // so much warmer or colder than what is set – or was chosen a moment ago
+  const start = pending[keyOf(g)] ? pending[keyOf(g)].temp : (currentTarget(g) ?? 20);
+  return Math.min(30, Math.max(5, Math.round((start + delta) * 2) / 2));
+}
+
+function dropAim(g) {   // it stays as it is
+  if (pending[keyOf(g)]) clearTimeout(pending[keyOf(g)].timer);
+  delete pending[keyOf(g)];
+}
+
+function aimAt(g, temp, held = false) {   // shown at once, sent a second after the last tap – held: a finger still turns it
+  dropAim(g);
+  pending[keyOf(g)] = { temp, timer: held ? null : setTimeout(() => commitSetpoint(g, temp), 1000) };
+  if (!held) render();
 }
 
 function commitSetpoint(g, temp) {
@@ -3105,7 +3134,7 @@ function commitSetpoint(g, temp) {
   act(key, async () => {
     try {
       const data = await api("POST", apiBase(g) + "/setpoint", { temp });
-      if (view === "home") homeReport(g, `${degShort(temp)} eingestellt`, data);
+      if (view !== "setup") homeReport(g, `${degShort(temp)} eingestellt`, data);
       else report("Solltemperatur", data);
       if (!((data && data.results) || []).some(r => !r.ok)) {   // „✓ gesendet“ on the tile for a moment
         sentAt[key] = Date.now();
@@ -3306,7 +3335,7 @@ async function deletePlan(p) {
 }
 
 // ------------------------------------------------------------------ tab: devices
-function clockText(h) {
+function driftText(h) {   // whether the clock of a heater is right
   if (h.clock_drift == null) return "–";
   const a = Math.abs(h.clock_drift);
   if (a <= 5) return "stimmt";
@@ -5015,7 +5044,7 @@ function heaterTileHTML(h, roomOptions) {
       <dt>Status</dt><dd>${h.online ? "online" : "offline"}${h.error ? ` <span class="error-text">${esc(h.error)}</span>` : ""}</dd>
       ${deviceHistoryRow(h)}
       <dt>Steuerung</dt><dd>${h.writable ? "möglich (Token hinterlegt)" : "nur lesen – kein Token (unter „Bearbeiten“ eintragen)"}</dd>
-      <dt>Uhr</dt><dd>${esc(clockText(h))}${h.device_time && Math.abs(h.clock_drift ?? 0) > 5 ? ` <span class="muted">(Heizung: ${esc(h.device_time)})</span>` : ""}
+      <dt>Uhr</dt><dd>${esc(driftText(h))}${h.device_time && Math.abs(h.clock_drift ?? 0) > 5 ? ` <span class="muted">(Heizung: ${esc(h.device_time)})</span>` : ""}
         ${h.writable && h.online ? '<button class="small" data-action="clock-one">stellen</button>' : ""}</dd>
       <dt>Kalibrierung</dt><dd>${h.temp_corr == null ? "–" : `Korrektur ${fmtDelta(h.temp_corr)}`}
         ${h.writable && h.online ? '<button class="small" data-action="calib-open">Kalibrieren</button>' : ""}</dd>
@@ -6080,11 +6109,11 @@ async function patch(url, body, message) {
 
 function openRoomForm(roomId) {
   if (!roomId) {
-    roomForm = { mode: "new", name: "", heaters: [], color: "" };
+    roomForm = { mode: "new", name: "", heaters: [], color: "", icon: "" };
   } else {
     const r = state.rooms.find(x => x.id === roomId);
     if (!r) return;
-    roomForm = { mode: "edit", id: r.id, name: r.name, heaters: r.heaters.slice(), color: r.color || "" };
+    roomForm = { mode: "edit", id: r.id, name: r.name, heaters: r.heaters.slice(), color: r.color || "", icon: r.icon || "" };
   }
   render();
   const input = document.querySelector('.room-form input[data-field="name"]');
@@ -6100,7 +6129,7 @@ async function saveRoom() {
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   render();
   try {
-    const body = { name, heaters: f.heaters, color: f.color || null };
+    const body = { name, heaters: f.heaters, color: f.color || null, icon: f.icon || null };
     if (f.mode === "new") await api("POST", "api/rooms", body);
     else await api("PATCH", `api/rooms/${encodeURIComponent(f.id)}`, body);
     toast(f.mode === "new" ? `Raum „${name}“ angelegt.` : "Raum gespeichert.");
@@ -7726,8 +7755,10 @@ document.addEventListener("click", e => {
   if (!t || t.disabled) return;
   if (t.dataset.dialogButton !== undefined) return dialogButton(Number(t.dataset.dialogButton));
   if (t.dataset.view) return openView(t.dataset.view);
+  if (t.closest("#start") && panelTap(t)) return;   // the start picture's own buttons
   const tile = t.closest("article.tile");
   switch (t.dataset.action) {
+    case "to-start": return openView(firstView());
     case "pin-settings": return pinSettings();
     case "home-sp": return changeSetpoint(tile, parseFloat(t.dataset.delta));
     case "home-on": return homeMode(groupFor(tile), "on", "eingeschaltet");
@@ -7826,6 +7857,10 @@ document.addEventListener("click", e => {
     case "room-color":   // Safari leaves the focus in the name field – the form would not be drawn again
       if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
       roomForm.color = t.dataset.color;
+      return render();
+    case "room-sign":
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      roomForm.icon = t.dataset.sign;
       return render();
     case "room-save": return saveRoom();
     case "room-delete": return deleteRoom(roomForm && roomForm.id);
@@ -7955,6 +7990,8 @@ document.addEventListener("click", e => {
     case "zigbee-forget": return zigbeeForget(t.closest("[data-ieee]").dataset.ieee);
     case "look": return setLook(t.dataset.lookKey);
     case "shade": useShade(t.dataset.value); return recolour();
+    case "start-on": return setStart({ on: t.dataset.on === "1" });
+    case "start-color": return setStart({ color: t.dataset.color });
     case "logs-email": return logsEmailSave();
     case "logs-detail": return logsSettings({ detail: t.dataset.on === "1" });
   }
@@ -8034,7 +8071,10 @@ function updateDeviceForm(t) {
 }
 
 function updateRoomForm(t) {
-  if (t.dataset.field === "name") roomForm.name = t.value;
+  if (t.dataset.field === "name") {
+    roomForm.name = t.value;
+    document.querySelector(".room-sign.auto .sign").outerHTML = sign(guessSign(t.value));   // the sign follows the name
+  }
   if (t.dataset.field === "color") roomForm.color = t.value.toLowerCase();   // while the colour is being picked
   if (t.dataset.heater) {
     const id = t.dataset.heater;
@@ -8120,7 +8160,7 @@ document.addEventListener("keydown", touchSetup, true);
 
 (async () => {
   const wanted = view;   // after a reload the same tab again – the setup only if its session is still open
-  showView(wanted === "setup" ? "home" : wanted);
+  showView(wanted === "setup" ? firstView() : wanted);
   await refresh();
   if (wanted === "setup" && state && state.setup.unlocked) { showView("setup"); render(); }
 })();

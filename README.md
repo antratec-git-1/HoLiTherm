@@ -18,11 +18,62 @@ Bis Version 0.4.25 hieß das Projekt FlowThermPi, auf dem Pi hieß bis 0.4.28 no
 heißt auch dort alles `holitherm` – ein älterer Pi zieht beim nächsten Update von selbst um
 ([Umzug von FlowThermPi](#umzug-von-flowthermpi)). Die alte Adresse auf GitHub leitet auf die neue weiter.
 
+## Startbild: das Wichtigste auf einen Blick
+
+Ab 0.5.32 geht HoLiTherm mit dem **Startbild** auf, noch vor den vier großen Tabs: ein Bedienfeld mit dunklen Karten auf
+farbigem Grund, gemacht für ein Tablet an der Wand, genauso gut auf dem Handy. Alles darauf geht ohne PIN:
+
+- **Uhr, Wärme im Haus und immer eine Meldung:** grün, was gut läuft („Alle 14 Geräte antworten“, „Die Waschmaschine ist
+  fertig“), gelb, was bald jemand tun sollte („Batterie fast leer“, „Fenster offen“), rot, was nicht geht („Keine
+  Antwort“, „Keine Verbindung“). Was jemand gesehen haben sollte, bleibt mit **OK** stehen, bis es jemand antippt; „(1
+  von 3)“ sagt, dass noch mehr wartet. Sonst wechseln sich die ruhigen Meldungen ab. „Keine Antwort“ steht da, wenn eine
+  Heizung oder ein Thermostat seit fünf Minuten nicht antwortet – nach **OK** für dieses Gerät erst wieder, wenn es sich
+  inzwischen gemeldet hatte.
+- **Alle Lampen:** Ein Tipp auf die Birnen schaltet alle Lampen an oder aus. Am Ring darum werden die Lampen, die an
+  sind, zusammen heller und dunkler. Darunter steht jede Lampe mit Knopf und Schieber (bei vielen: Pfeile zum Blättern,
+  auf dem Handy „6 weitere Lampen“), dazu vier Tasten: **Hell** (100 %, neutrales Licht), **Abend** (35 %, warm),
+  **Essen** (65 %, warm) und **Schlafen** (alle aus). Jede Lampe macht davon, was sie kann; eine ohne Strom wird
+  ausgelassen.
+- **Heizung:** Der Ring zeigt, was eingestellt ist, der kleine Strich, wie warm es ist. Ziehen am Griff oder **−** und
+  **+** (halbe Grade) stellen die Temperatur ein – im Plan-Betrieb bis zum nächsten Planwechsel. Darunter **Aus** (mit
+  Rückfrage), **Nach Plan** (ohne Heizplan: **An**) und **Volle Kraft** (30 Minuten, danach geht es von selbst zurück).
+  ‹ › oder ein Tipp auf einen Raum wechselt den Raum.
+- **Kurve:** die letzten 24 Stunden, die Wärme im gewählten Raum oder mit dem runden Knopf der Strom aller Steckdosen
+  mit Strommessung.
+- **Räume:** jeder mit Zeichen, Temperatur und großen Tasten für das Licht und die Heizung (die Flamme ist „volle
+  Kraft“, ein zweiter Tipp beendet sie); Schilder sagen „Fenster offen“, „keine Antwort“ oder dass eine Batterie bald
+  leer ist. Eine Steckdose sagt beim Antippen, was sie gerade braucht – schalten lässt sie sich hier nicht.
+- **Kamera:** mit eingeschaltetem **Vorschaubild** läuft das Livebild auf der Karte, sonst öffnet es ein Tipp. Bei
+  mehreren [Kameras](#kameras) blättert der Pfeil. Über die Fernhilfe kommt nie ein Bild.
+- **Die vier Tabs** stehen ganz oben, auf dem Handy unten. Zurück zum Startbild führt ein Tipp auf „HoLiTherm“ ganz oben
+  auf jeder Seite.
+
+Was es im Haushalt nicht gibt – Lampen, eine Kamera, Steckdosen mit Strommessung –, fehlt einfach. Quer hat ein Tablet
+drei Spalten, hochkant zwei, auf dem Handy steht alles untereinander. Nachts wird der Grund dunkler, und nach zehn
+Minuten ohne Berührung bewegt sich nichts mehr; was da steht, bleibt trotzdem aktuell. Dass der Bildschirm eines Tablets
+an der Wand an bleibt, stellt man am Tablet ein.
+
+**Einstellen** (für alle, mit PIN): Unter *Einrichtung › System › Aussehen* lässt sich das Startbild ausschalten – dann
+geht die App wie bis 0.5.31 mit *Haustechnik* auf – und seine Farbe wählen: **Türkis**, **Blau**, **Abendrot** oder
+**Grau**. Das Zeichen eines Raums errät die App aus seinem Namen (Bad, Keller, Diele …); unter *Räume › Bearbeiten* kann
+man eines von 13 aussuchen.
+
+**Schnittstelle:** in `GET /api/state` stehen `start` (`on`, `color`), je Raum `icon` und je Heizung `silent`.
+`PUT /api/start` mit `{"on": false}` oder `{"color": "blau"}` (`tuerkis`, `blau`, `abendrot`, `grau`; Einrichtung,
+`data.json`: `settings.start`), `icon` bei `POST /api/rooms` und `PATCH /api/rooms/<id>`. Ohne PIN:
+`POST /api/lights/all` mit genau einem von `on`, `scene` (`hell`, `abend`, `essen`, `schlafen`) und `brightness` (1 bis
+100), `GET /api/power/curve` (Watt je Viertelstunde) und `POST /api/heaters/<id>/silent-ok`.
+
+**Geprüft** am 25.12.2026 nur mit simulierten Geräten, in Chromium und in Safaris Technik (WebKit), dort von 320 bis
+1920 Pixeln Breite. **Noch nicht geprüft:** ein echtes Tablet oder Handy, echte Lampen und ob ein echtes
+SONOFF-Thermostat mit „Volle Kraft“ auch heizt, wenn es vorher aus war.
+
 ## Vier große Tabs: Haustechnik, Video, Verbrauch, Einrichtung
 
 Ab 0.5.29 stehen oben auf jeder Seite vier große Tabs, jeder mit Symbol und Wort:
 
-- **Haustechnik** – Heizung, Licht und Steckdosen, Raum für Raum. Damit geht die App auf (bis 0.5.28: Startseite).
+- **Haustechnik** – Heizung, Licht und Steckdosen, Raum für Raum (bis 0.5.28: Startseite). Damit ging die App bis
+  0.5.31 auf, jetzt nur noch, wenn das [Startbild](#startbild-das-wichtigste-auf-einen-blick) ausgeschaltet ist.
 - **Video** – das Livebild der [Kameras](#kameras).
 - **Verbrauch** – was jedes Gerät an einer Steckdose mit Strommessung braucht und kostet, siehe
   [Strom](#strom-was-jedes-gerät-braucht). Wasser und Gas kommen nicht vor: Dafür hat die App noch keinen Zähler.
@@ -139,8 +190,9 @@ wartet die App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als 
   Ganz unten „Ohne Raum“ mit den Geräten, die noch keinen haben; oben **+ Raum**. Ein Tipp öffnet die
   **Raum-Ansicht** mit allem, was zum Raum gehört:
   - oben „‹ Alle Räume“ (auch die Zurück-Taste des Handys führt zur Liste), der Name mit **Bearbeiten** (Name, Farbe,
-    die Heizungen des Raums ankreuzen – eine Heizung aus einem anderen Raum wechselt dabei –, „Raum löschen“) und
-    **+ Gerät hinzufügen**: Bei „Wohin?“ ist der Raum schon gewählt, nach „Fertig“ geht es zurück in den Raum;
+    ab 0.5.32 das Zeichen für das Startbild, die Heizungen des Raums ankreuzen – eine Heizung aus einem anderen Raum
+    wechselt dabei –, „Raum löschen“) und **+ Gerät hinzufügen**: Bei „Wohin?“ ist der Raum schon gewählt, nach
+    „Fertig“ geht es zurück in den Raum;
   - die Abschnitte **Heizen**, **Raumfühler**, **Steckdosen**, **Licht** und (ab 0.5.25) **Kameras** – jeder mit seiner
     Anzahl, nur wenn der Raum so ein Gerät hat, und zum Zuklappen (das Handy merkt es sich). Darin stehen dieselben
     Karten wie unter *Geräte*;
@@ -243,7 +295,8 @@ wartet die App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als 
   - **Protokoll:** die E-Mail-Adresse des Helfers eintragen, das ausführliche Protokoll für 24 Stunden einschalten,
     selbst ein Protokoll speichern – siehe [Protokoll](#protokoll-wenn-etwas-schiefgeht).
   - **Aussehen** (ab 0.5.22): eines von sieben Farbschemas für alle, die die App öffnen, und hell oder dunkel für das
-    eigene Gerät – siehe [Farbschemas](#aussehen-farbschemas).
+    eigene Gerät – siehe [Farbschemas](#aussehen-farbschemas). Ab 0.5.32 auch das
+    [Startbild](#startbild-das-wichtigste-auf-einen-blick): an oder aus und seine Farbe.
   - **Über:** Version, Gerätenummer, Lizenz und Quellcode.
 - **IP-Adressen** (ab 0.4.17): Jede angezeigte IP-Adresse ist ein Link und öffnet die Seite des Geräts (Shelly, Pill,
   Router …) in einem neuen Tab. Netze wie „192.168.1.0/24“ sind keine Links.
@@ -1571,11 +1624,11 @@ wieder aus, wenn eine Weile nichts mehr los ist – auch mehrere Melder im selbe
     wann es für ihn dunkel ist, steckt im Melder und lässt sich nicht einstellen.
   - **Licht, das jemand von Hand eingeschaltet hat,** bleibt an (ab Werk) oder geht auch aus. Schaltet jemand ein Licht
     von Hand ein, das die Bewegung eingeschaltet hatte, gilt es als von Hand eingeschaltet.
-  - **Von Hand ausgeschaltet:** Schaltet jemand das Licht aus (Haustechnik, Einrichtung, Schalter oder ein Licht, das
-    plötzlich aus ist), schaltet die App es erst nach einer Pause wieder bei Bewegung ein (ab Werk 1 Minute, 0 bis 30)
-    – so kann man im Dunkeln hinausgehen. Ab 0.4.30 gilt das auch für eine einzelne Lampe, und bewegt sich nach der
-    Pause noch jemand, geht das Licht dann an (vorher erst bei der nächsten neuen Bewegung). Bei „sofort“ bleibt es
-    aus, solange die Bewegung andauert – sonst ließe es sich im Raum gar nicht ausschalten.
+  - **Von Hand ausgeschaltet:** Schaltet jemand das Licht aus (Startbild, Haustechnik, Einrichtung, Schalter oder ein
+    Licht, das plötzlich aus ist), schaltet die App es erst nach einer Pause wieder bei Bewegung ein (ab Werk 1 Minute,
+    0 bis 30) – so kann man im Dunkeln hinausgehen. Ab 0.4.30 gilt das auch für eine einzelne Lampe, und bewegt sich
+    nach der Pause noch jemand, geht das Licht dann an (vorher erst bei der nächsten neuen Bewegung). Bei „sofort“
+    bleibt es aus, solange die Bewegung andauert – sonst ließe es sich im Raum gar nicht ausschalten.
   - **Welche Lampen, welche Melder:** ab Werk alle des Raums – auch später dazugekommene; bei mehreren lassen sie
     sich einzeln wählen.
 - **Eine Lampe brennt schon** (ab 0.4.30): Bei Bewegung gehen die Lampen an, die aus sind; eine, die schon brennt,
@@ -1689,7 +1742,9 @@ Symbole und Ränder 3 : 1 (gerechnet nach WCAG 2). Die Farben in den Diagrammen 
 Blaublindheit unterscheiden, in Graustufen an der Form der Linien und Balken.
 
 Die Farben stehen in `web/looks.css`: ein Block je Schema, hell und dunkel; `web/style.css` benutzt nur ihre Namen. Bis
-0.5.21 gab es ein einziges Aussehen, warmes Papier mit pastellfarbenen Kacheln; es ist entfallen.
+0.5.21 gab es ein einziges Aussehen, warmes Papier mit pastellfarbenen Kacheln; es ist entfallen. Das
+[Startbild](#startbild-das-wichtigste-auf-einen-blick) hat seine eigenen vier Farben (`web/panel.css`), hell und dunkel
+gleich.
 
 ## Protokoll: wenn etwas schiefgeht
 
@@ -1764,7 +1819,8 @@ steht in `.gitignore`. Räume, Namen und Heizpläne speichert die App in `data/d
 - Die App schreibt ihre Pläne immer in **Plan 1** der Heizung.
 - **Aus** = manueller Modus auf Frostschutztemperatur.
 - **Boost** heizt 30 Minuten mit voller Leistung; erneutes Tippen beendet ihn und kehrt zum
-  vorherigen Modus zurück.
+  vorherigen Modus zurück – auch zu „Aus“. Wer während des Boosts ausschaltet, bekommt mit „Einschalten“ zurück, was
+  davor lief (ab 0.5.32; vorher stand ein W600 danach auf 30 °C).
 - Die Heizung speichert keinen Verlauf und meldet keinen Verbrauch – beides führt die App selbst, siehe
   [Verlauf und Kosten](#verlauf-und-kosten).
 
@@ -1929,6 +1985,13 @@ etwas tut, dass unter „Video“ kein Bild ohne Antippen oder den Schalter „V
 auf einen Ort verweist, den es nicht mehr gibt. Dass sich „Verbrauch“ ohne PIN lesen, aber nicht einstellen lässt,
 prüfen `tests/test_power.py`, `tests/test_energy.py` und `tests/test_cycles.py`. Was beim Antippen wirklich geschieht,
 prüfen die Tests nicht.
+Das Startbild (ab 0.5.32) prüft `tests/test_start.py`: an, aus und Farbe für alle, über einen Neustart hinweg und nur
+mit PIN; die Zeichen der Räume; alle Lampen auf einmal und die vier Tasten, auch mit Lampen, die sich nicht dimmen
+lassen oder keinen Strom haben, und neben „Licht bei Bewegung“; „Keine Antwort“ mit seinem **OK**; die Kurve des Stroms.
+Dazu liest er `web/panel.js` und `web/panel.css`: dieselben Farben, Tasten und Zeichen wie in der App, der Kontrast der
+Schrift in allen vier Farben, nichts, was ein älteres iPad nicht kennt, und kein Funktionsname, den es in den Dateien
+der Seite zweimal gibt – daran lag es, dass von 0.4.24 bis 0.5.31 bei „An durch Bewegung · aus um 21:14 Uhr“ die Uhrzeit
+fehlte. Wie es auf einem echten Tablet aussieht und sich bedienen lässt, prüfen die Tests nicht.
 
 ## Ideen für später
 

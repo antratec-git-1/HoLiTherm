@@ -1,6 +1,6 @@
-"""Tests for the page itself (web/): the four big tabs since 0.5.29 – Haustechnik, Video, Verbrauch, Einrichtung – and that
-its parts fit together: every place the script draws into is there, every button has something to do, and no text sends
-anyone to a place that is gone.
+"""Tests for the page itself (web/): the four big tabs since 0.5.29 – Haustechnik, Video, Verbrauch, Einrichtung –, the start
+picture before them since 0.5.32, and that its parts fit together: every place the script draws into is there, every button
+has something to do, and no text sends anyone to a place that is gone.
 
 They only read the files. How the page looks and what a tap really does, in Safari or on a phone, they do not know.
 """
@@ -16,6 +16,8 @@ ROOT = Path(__file__).resolve().parent.parent
 PAGE = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
 SCRIPT = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
 LOOKS = (ROOT / "web" / "looks.js").read_text(encoding="utf-8")
+PANEL = (ROOT / "web" / "panel.js").read_text(encoding="utf-8")   # the start picture
+ALL = SCRIPT + LOOKS + PANEL
 STYLE = (ROOT / "web" / "style.css").read_text(encoding="utf-8")
 
 VOID = {"meta", "link", "img", "input", "br", "hr"}
@@ -58,9 +60,9 @@ TREE = Tree(PAGE)
 IDS = [x["attrs"]["id"] for x in TREE.with_attr("id")]
 
 
-def function(name: str) -> str:
-    """The source of one function of app.js, up to the brace at the start of a line that ends it."""
-    return re.search(rf"^(?:async )?function {name}\(.*?^}}", SCRIPT, re.M | re.S)[0]
+def function(name: str, script: str = SCRIPT) -> str:
+    """The source of one function (of app.js), up to the brace at the start of a line that ends it."""
+    return re.search(rf"^(?:async )?function {name}\(.*?^}}", script, re.M | re.S)[0]
 
 
 class PageTest(unittest.TestCase):
@@ -78,7 +80,30 @@ class PageTest(unittest.TestCase):
             self.assertNotIn("setup", where[view])
         self.assertNotIn("front", where["setup"])
         kept = re.search(r"let view = \[(.*?)\]", SCRIPT)[1]   # after a reload the same tab again
-        self.assertEqual(re.findall(r'"(\w+)"', kept), ["video", "usage", "setup"])
+        self.assertEqual(re.findall(r'"(\w+)"', kept), ["home", "video", "usage", "setup"])
+
+    def test_the_start_picture_comes_first(self):
+        """Switched on, HoLiTherm opens with it (every other page is kept for a reload, see above); it stands beside the four
+        tabs' pages, brings its own way to them, and „HoLiTherm“ at the top of those leads back."""
+        self.assertIn('function firstView() { return startColor() ? "start" : "home"; }', SCRIPT)
+        self.assertIn(": firstView();", SCRIPT[SCRIPT.index("let view = "):][:300])
+        place = next(x for x in TREE.with_attr("id") if x["attrs"]["id"] == "start")
+        self.assertEqual((place["tag"], place["text"], "hidden" in place["attrs"]), ("main", "", True))
+        self.assertFalse({"front", "setup"} & set(place["inside"]))
+        self.assertIn('document.querySelectorAll("#views button")', function("panelHTML", PANEL))   # the same four
+        back = [x for x in TREE.with_attr("data-action") if x["attrs"]["data-action"] == "to-start"]
+        self.assertEqual([x["text"] for x in back], ["HoLiTherm"])
+        self.assertIn('case "to-start": return openView(firstView());', SCRIPT)
+        order = [x["attrs"].get("src") for x in TREE.with_attr("src") if x["tag"] == "script"]
+        self.assertEqual(order, ["looks.js", "panel.js", "app.js"])   # app.js opens the page: the others are there by then
+        self.assertIn("panel.css", [x["attrs"].get("href") for x in TREE.with_attr("href")])
+
+    def test_nothing_of_it_runs_on_behind_another_page(self):
+        self.assertIn('if (name === "start") openPanel(); else closePanel();', function("showView"))
+        self.assertIn('document.getElementById("start").innerHTML = panel.shape = "";', function("closePanel", PANEL))
+        self.assertIn('if (view === "start") return renderPanel();', function("render"))
+        self.assertEqual(PANEL.count("setInterval("), 1)   # the calm messages take turns – only while it is seen:
+        self.assertRegex(PANEL, r'setInterval\(\(\) => \{[^}]*?if \(view !== "start" \|\| document\.hidden')
 
     def test_the_tabs_of_the_setup(self):
         tabs = TREE.with_attr("data-tab")
@@ -100,7 +125,7 @@ class PageTest(unittest.TestCase):
         shown["update"] = re.search(r": (\w+)\(state\.app\)\)\);", drawn)[1]   # what is left when it is none of the others
         self.assertEqual(shown, cards)
         for card in cards.values():   # … and nowhere else on the page
-            uses = len(re.findall(rf"(?<!function ){card}\(", SCRIPT + LOOKS))
+            uses = len(re.findall(rf"(?<!function ){card}\(", ALL))
             self.assertEqual(uses, 1, card)
         # who had one of the two tabs of 0.5.29 open finds the same thing again – after the update too
         self.assertIn('if (["logs", "about"].includes(tab)) {', SCRIPT)
@@ -108,17 +133,20 @@ class PageTest(unittest.TestCase):
 
     def test_every_place_is_there(self):
         self.assertEqual([i for i, n in Counter(IDS).items() if n > 1], [])
-        made = set(re.findall(r'\bid="([\w-]+)"', SCRIPT + LOOKS))   # drawn by the script itself
-        for name in set(re.findall(r'getElementById\("([\w-]+)"\)', SCRIPT + LOOKS)) - {"tab-"}:
+        made = set(re.findall(r'\bid="([\w-]+)"', ALL))   # drawn by the script itself
+        for name in set(re.findall(r'getElementById\("([\w-]+)"\)', ALL)) - {"tab-"}:
             self.assertIn(name, set(IDS) | made)
-        for name in set(re.findall(r"""querySelector(?:All)?\(["']#([\w-]+)""", SCRIPT + LOOKS)):
+        for name in set(re.findall(r"""querySelector(?:All)?\(["']#([\w-]+)""", ALL)):
             self.assertIn(name, set(IDS) | made)
 
     def test_every_button_does_something(self):
-        asked = set(re.findall(r'data-action="([\w-]+)"', PAGE + SCRIPT + LOOKS))
+        asked = set(re.findall(r'data-action="([\w-]+)"', PAGE + ALL))
         done = set(re.findall(r'\bcase "([\w-]+)"', SCRIPT)) | set(re.findall(r'dataset\.action === "([\w-]+)"', SCRIPT))
+        own = set(re.findall(r'\bcase "([\w-]+)"', function("panelTap", PANEL)))   # the start picture's: pn-…
+        asked |= {f"pn-{key}" for key in re.findall(r'\bkey\("(\w+)", ', function("roomsHTML", PANEL))}
         self.assertGreater(len(asked), 100)
-        self.assertEqual(asked - done, set())
+        self.assertEqual({x for x in asked if x.startswith("pn-") and x != "pn-"}, own)
+        self.assertEqual({x for x in asked if not x.startswith("pn-")} - done, set())
 
     def test_no_picture_without_a_tap_or_its_switch(self):
         """„Video“ only draws cards: the picture of a camera is asked for in the sheet that a tap opens – or on its card, but
@@ -131,12 +159,17 @@ class PageTest(unittest.TestCase):
         self.assertIn("state.remote.afar", cards)   # … and from afar there is not even a card
         self.assertEqual({f: function(f).count("feedCamera(") for f in ("feedCamera", "playCamera", "runCard")},
                          {"feedCamera": 1, "playCamera": 1, "runCard": 1})   # a tap, or the card – there is no third way
-        self.assertEqual(SCRIPT.count("feedCamera("), 3)
-        self.assertEqual(SCRIPT.count("runCard(id)"), 2)   # itself, and where it is decided:
+        self.assertEqual(ALL.count("feedCamera("), 3)
+        self.assertEqual(ALL.count("runCard(id)"), 2)   # itself, and where it is decided:
         runs = function("followCards")
         self.assertIn("document.hidden || far ? []", runs)
         self.assertIn("cameras.filter(c => c.preview &&", runs)
         self.assertIn(".slice(0, CAM_CARDS)", runs)
+        card = function("peekHTML", PANEL)   # the start picture's card is the same: a tap, or the switch
+        self.assertIn('data-action="cam-open"', card)
+        for picture in ("<img", "<video", "/live", "/preview", "api("):
+            self.assertNotIn(picture, card)
+        self.assertIn("s.remote.afar ? []", function("panelParts", PANEL))   # … and from afar no card at all
 
     def test_no_text_names_a_place_that_is_gone(self):
         gone = re.compile(r"Startseite|Heizungsansicht|einfachen? Ansicht|„Strom“ ›|Tab „Strom“|Einrichtung“ oben rechts|"
