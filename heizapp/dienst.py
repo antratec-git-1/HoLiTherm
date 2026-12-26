@@ -31,15 +31,15 @@ class RootJob:
     def supported(self) -> bool:
         return self.folder is not None
 
-    def order(self, action: str, answer: float | None = None, **more) -> dict:
-        """Place an order and wait for the answer: the service's status with „done“ or „failed“ as its state. ActionError: there
-        is none. answer: how many seconds to wait for it."""
+    def order(self, action: str, answer: float | None = None, until: tuple[str, ...] = ("done", "failed"), **more) -> dict:
+        """Place an order and wait for the answer: the service's status with one of the states until. ActionError: there is none.
+        answer: how many seconds to wait for it."""
         rid = secrets.token_hex(8)
         self._place({"id": rid, "action": action, **more})
         start = time.monotonic()
         while True:
             status = self.last()
-            if status and status.get("id") == rid and status.get("state") in ("done", "failed"):
+            if status and status.get("id") == rid and status.get("state") in until:
                 return status
             waited = time.monotonic() - start
             if waited > self.pickup and self._withdraw(rid):

@@ -739,6 +739,14 @@ a.ip { color: inherit; text-decoration: underline; text-decoration-thickness: 1p
 .dialog input { font-size: 24px; padding: 10px 12px; letter-spacing: .25em; color: var(--text); }
 .dialog input[type="text"] { font-size: 18px; letter-spacing: normal; }   /* a name, not a PIN */
 .dialog .dialog-error { color: var(--danger); font-weight: 600; }
+.dialog-choice { display: grid; max-height: 45vh; overflow-y: auto; border-bottom: 1px solid var(--line); }
+.dialog .dialog-choice label { grid-template-columns: auto 1fr; align-items: center; gap: 12px; padding: 9px 2px;
+  border-top: 1px solid var(--line); color: var(--text); cursor: pointer; }
+.dialog-choice input { width: 22px; height: 22px; margin: 0; }
+.dialog-choice b { display: block; font-size: 17px; font-weight: 600; }
+.dialog-choice small { font-size: 14px; color: var(--muted); }
+.dialog-choice label:has(:disabled) { cursor: default; }
+.dialog-choice label:has(:disabled) b { color: var(--muted); font-weight: 400; }
 .dialog-buttons { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; margin-top: 4px; }
 .dialog-buttons button { min-height: 50px; font-size: 17px; padding: 8px 18px; border-radius: 12px; }
 button.danger-solid { background: var(--danger-fill); border-color: var(--danger-fill); color: var(--on-danger); }
@@ -777,9 +785,21 @@ button.danger-solid { background: var(--danger-fill); border-color: var(--danger
 .backup-card summary { cursor: pointer; color: var(--muted); }
 .backup-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 .backup-list { list-style: none; margin: 8px 0 0; padding: 0; font-variant-numeric: tabular-nums; }
-.backup-list li { display: grid; grid-template-columns: 7.5em 1fr auto; gap: 10px; padding: 7px 0;
+.backup-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 0;
                   border-top: 1px solid var(--line); }
-.backup-list span:last-child { text-align: right; }
+.backup-list b { font-weight: 600; }
+.backup-list small { display: block; font-size: 14px; }
+.backup-list button { flex: none; }
+.restore-steps { list-style: none; margin: 0 0 12px; padding: 0; font-variant-numeric: tabular-nums; }
+.restore-steps li { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 7px 0;
+  border-top: 1px solid var(--line); }
+.restore-steps span + span { color: var(--muted); text-align: right; }
+.restore-steps .done span + span { color: var(--ok); }
+.restore-steps .running span { font-weight: 600; }
+.restore-steps .failed span + span, .restore-steps small { color: var(--danger); }
+.restore-steps small { grid-column: 1 / -1; font-size: 14px; }
+.restore-what { padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); }
+.restore-what b, .restore-what span { display: block; }
 .banner.info { background: var(--primary); color: var(--on-primary); }
 /* „Aussehen“: a small picture of every look, in its own colours (it carries data-look and data-shade itself) */
 .look-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 10px; margin: 10px 0 4px; }

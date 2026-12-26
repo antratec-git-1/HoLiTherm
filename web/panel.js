@@ -246,7 +246,7 @@ function panelCalm(P) {   // what is well – and small things that need no „O
   if (run) good(`${plugTitle(run)} ${plugWords(run)}`);
   if (P.lamps.length) good(!lit ? "Alle Lampen sind aus" : lit === 1 ? "Eine Lampe ist an" : `${lit} Lampen sind an`);
   if (state.power_today && state.power_today.wh != null) good(`Strom heute: ${kwhText(state.power_today.wh / 1000)}`);
-  if (!all) say("hand", "Willkommen", "Räume und Geräte kommen unter „Einrichtung“ dazu.");
+  if (!all) say("hand", "Willkommen", "Räume und Geräte kommen unter „Einrichtung“ dazu, auch aus einer Sicherung.");
   return out;
 }
 

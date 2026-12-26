@@ -15,7 +15,7 @@ bleiben bei Updates erhalten.
 Dieses Skript ist der einzige Teil von HoLiTherm, der als root läuft – auch für den Update-Knopf
 (--from-app), die WLAN-Einrichtung (--wifi), die Fernwartung (--remote), die Zigbee-Programme, das Matter-Programm, das
 Kamera-Programm, die Firmware des Zigbee- und des Thread-Sticks (--zigbee), die Systemprotokolle für „Protokoll
-speichern“ (--logs) und die Sicherung (--backup).
+speichern“ (--logs), die Sicherung (--backup) und das Zurückspielen (--restore).
 Die App selbst hat keine Rechte am System.
 
 Optionen hinter „python3 -“ anhängen, z. B. „… | sudo python3 - --port 8080“:
@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import binascii
 import contextlib
+import errno
 import fcntl
 import fnmatch
 import gzip
@@ -90,6 +91,7 @@ REMOTE_UNIT = f"/etc/systemd/system/{NAME}-remote.service"   # runs this script 
 REMOTE_PATH = f"/etc/systemd/system/{NAME}-remote.path"      # watches for the app's requests about it
 REMOTE_REQUEST = "remote-request.json"   # in DATA_DIR: placed by the app (Einrichtung › Fernwartung) – just an action
 REMOTE_STATUS = "remote-status.json"     # in DATA_DIR: Tailscale's state for the app, the login link while one is open
+REMOTE_SETTINGS = "remote-settings.json" # in DATA_DIR: the app's own – who may look in over the Fernhilfe
 REMOTE_ACTIONS = ("status", "up", "on", "down", "logout")   # „on“: Fernhilfe from the residents' view
 REMOTE_TAG = f"tag:{NAME}"               # asked for at login: the tailnet's rules then say what reaches the Pi
 TAILSCALE_PACKAGES = "https://pkgs.tailscale.com/stable"   # Tailscale's own package archive, signed by Tailscale
@@ -165,29 +167,53 @@ BACKUP_PATH = f"/etc/systemd/system/{NAME}-sicherung.path"      # watches for th
 BACKUP_REQUEST = "backup-request.json"   # in DATA_DIR: placed by the app – an action, for „password“ also the key made of it
 BACKUP_STATUS = "backup-status.json"     # in DATA_DIR: the result and the list of the backups, for the app – never a key
 BACKUP_OUT = "backup-file"               # in DATA_DIR: the locked file for „Sicherung speichern“ – the app sends and removes it
-BACKUP_ACTIONS = ("status", "make", "save", "password")
+BACKUP_ACTIONS = ("status", "make", "save", "password", "open", "sticks", "stick", "copy")
 BACKUP_DIR = f"/var/lib/{NAME}-sicherung"   # the backups – only root reads them: they hold every key and every login
 BACKUP_KEY = "schluessel.json"           # in BACKUP_DIR: the key made of the password for files that leave the Pi
-BACKUP_NAME = re.compile(r"(\d{4,9})-(\d{8}-\d{6})-(auto|hand|update)\.tar\.gz")   # running number, local time, why
+BACKUP_NAME = re.compile(r"(\d{4,9})-(\d{8}-\d{6})-(auto|hand|update|restore)\.tar\.gz")   # running number, local time, why
 BACKUP_ABOUT = "sicherung.json"          # the first file in it: when, of which Pi, and what was set up there
 BACKUP_MAGIC = "HoLiTherm-Sicherung 1"   # the first line of a locked file
 BACKUP_DAYS, BACKUP_WEEKS = 7, 4         # how many of the nights stay (drop_backups) …
-BACKUP_OTHERS = {"hand": 3, "update": 3}   # … and of those made by hand and before an update
+BACKUP_OTHERS = {"hand": 3, "update": 3, "restore": 2}   # … and of those made by hand, before an update and before a restore
 BACKUP_FREE_MB = 200                     # what must stay free on the memory card
 BACKUP_TRIES = 5                         # reading a file again that is being written right now
 BACKUP_PIECE = 1 << 18                   # bytes locked at a time
+BACKUP_LARGEST, BACKUP_WHOLE = 256 << 20, 4 << 30   # bytes one file in it, and all of them together, may have
+BACKUP_OPENED = "geoeffnet"              # in BACKUP_DIR: the one someone is about to put back (.tar.gz), and whose order (.json)
+BACKUP_OPEN_FOR = 3600                   # seconds it stays there
+BACKUP_NEWER = ("Diese Sicherung kommt von einer neueren Version von HoLiTherm. Bitte zuerst das Update machen: Einrichtung › "
+                "System › Update.")
+RESTORE_UNIT = f"/etc/systemd/system/{NAME}-einspielen.service"   # runs this script to put it back
+RESTORE_PATH = f"/etc/systemd/system/{NAME}-einspielen.path"      # watches for the app's request – and for RESTORE_MARK
+RESTORE_REQUEST = "restore-request.json"   # in DATA_DIR: placed by the app – which opened backup it means, nothing else
+RESTORE_STATUS = "restore-status.json"   # in DATA_DIR: how it went, and which programs are still missing, for the app
+RESTORE_FILE = "restore-file"            # in DATA_DIR: a locked file from a phone or PC – the app puts it there and takes it away
+RESTORE_MARK = "einspielen.json"         # in BACKUP_DIR: is being put back just now – found after a power cut, it goes on
+RESTORE_STAGE = "einspielen"             # in BACKUP_DIR: the files that are about to take the place of the present ones
+RESTORE_NOTE = "restored.json"           # in DATA_DIR: what was put back, and which programs belong to it – the app sees to them
+RESTORE_TRIES = 3                        # so often it begins anew after a power cut; then the state from before comes back
 BACKUP_PLACES = {"app": DATA_DIR, "zigbee": ZIGBEE_DATA, "thread": THREAD_DIR, "matter": MATTER_DATA, "system": "/etc/default"}
 BACKUP_PARTS = {   # which files of these folders – what a program makes anew by itself stays out
     "app": re.compile(r"heizungen\.conf|remote-settings\.json|data/(data|kameras|thread-router|zigbee-funknetz)\.json|"
                       r"data/(history|energy|geraete)/[\w-]+\.(csv|tsv|json)"),
     "zigbee": re.compile(r"(configuration|devices|groups)\.yaml|database\.db|(coordinator_backup|state)\.json"),
     "thread": re.compile(r"(stick|network)\.json"),
-    "matter": re.compile(r"((?!\.\.?/)[^/\0]+/)*(?!\.\.?$)[^/\0]+(?<!\.lock)(?<!\.pid)(?<!\.tmp)"),
+    "matter": re.compile(r"((?!\.)[^/\0]+/)*(?!\.)[^/\0]+(?<!\.lock)(?<!\.pid)(?<!\.tmp)"),
     "system": re.compile(NAME)}          # the own settings, e.g. the app's password
+BACKUP_RECORDS = re.compile(r"(data/(?:history|energy|geraete))/")   # in „app“: the recordings, which only ever grow
+USB_NOTE = "usb-stick.json"              # in BACKUP_DIR: the USB stick that gets a copy of every backup, and how that went
+USB_AT = "usb-stick"                     # in BACKUP_DIR: where a stick is mounted, for a moment and for this service only
+USB_FOLDER = "HoLiTherm"                 # on the stick: the folder with the copies
+USB_KINDS = {"vfat": "umask=077,utf8", "exfat": "umask=077", "ext4": None}   # its file system may be …, with these mount options
+USB_ID = re.compile(r"[0-9A-Za-z-]{4,40}")   # the number of a file system – by it a stick is known again
+USB_FILE = re.compile(r"(?:HoLiTherm/)?(?!\.)[^/\x00-\x1f\x7f\ud800-\udfff]{1,180}\.holitherm")   # \ud800…: bytes, not text
+USB_BROKEN = "Der USB-Stick lässt sich nicht lesen oder beschreiben. Prüf ihn an einem PC, oder nimm einen anderen."
+USB_FREE_MB = 5                          # what stays free on the stick
+USB_LISTED = 40                          # the newest copies on the sticks that the app gets to know
 # whose journal goes in, with at most this many of its newest lines
 LOGS_UNITS = ((NAME, 3000), (f"{NAME}-update", 600), (f"{NAME}-wifi", 400), (f"{NAME}-remote", 400),
-              (f"{NAME}-zigbee", 800), (f"{NAME}-logs", 100), (f"{NAME}-sicherung", 200), (ZIGBEE_SERVICE, 1500),
-              (ROUTER_SERVICE, 1500), (MATTER_SERVICE, 1500), (CAMERA_SERVICE, 500), ("bluetooth", 200),
+              (f"{NAME}-zigbee", 800), (f"{NAME}-logs", 100), (f"{NAME}-sicherung", 200), (f"{NAME}-einspielen", 200),
+              (ZIGBEE_SERVICE, 1500), (ROUTER_SERVICE, 1500), (MATTER_SERVICE, 1500), (CAMERA_SERVICE, 500), ("bluetooth", 200),
               ("mosquitto", 300), ("NetworkManager", 1000), ("wpa_supplicant", 300), ("tailscaled", 800),
               ("systemd-timesyncd", 100), (f"{NAME}-umzug", 200), (f"{OLD_NAME}-update", 400))   # the move from FlowThermPi: where it ran
 LOGS_KERNEL = 1500
@@ -493,6 +519,34 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 """
+RESTORE_UNIT_TEMPLATE = """\
+# Geschrieben von install.py – wird bei jedem Update neu geschrieben.
+# Spielt eine Sicherung zurück, wenn die App darum bittet (Einrichtung › System › Sicherung).
+[Unit]
+Description=HoLiTherm – Sicherung zurückspielen
+
+[Service]
+Type=oneshot
+ExecStart={python} -I -B -X utf8 {app}/current/install.py --restore
+TimeoutStartSec=20min
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+"""
+RESTORE_PATH_TEMPLATE = """\
+# Geschrieben von install.py – wird bei jedem Update neu geschrieben.
+# Startet {name}-einspielen.service, sobald die App darum bittet – und nach einem Stromausfall mittendrin.
+[Unit]
+Description=HoLiTherm – wartet darauf, eine Sicherung zurückzuspielen
+
+[Path]
+PathExists={data}/{restore_request}
+PathExists={backups}/{restore_mark}
+Unit={name}-einspielen.service
+
+[Install]
+WantedBy=multi-user.target
+"""
 BACKUP_PATH_TEMPLATE = """\
 # Geschrieben von install.py – wird bei jedem Update neu geschrieben.
 # Startet {name}-sicherung.service, sobald die App um eine Sicherung bittet.
@@ -557,6 +611,9 @@ Environment=NODE_ENV=production NO_COLOR=1 FORCE_COLOR=0
 Environment=ZIGBEE2MQTT_DATA={data}
 # no setup pages of its own: HoLiTherm has written its settings
 Environment=Z2M_ONBOARD_NO_SERVER=1
+# whatever its settings say – they may come out of a backup: no web page and no programs from elsewhere
+Environment=ZIGBEE2MQTT_CONFIG_FRONTEND_ENABLED=false
+Environment=ZIGBEE2MQTT_CONFIG_ADVANCED_ENABLE_EXTERNAL_JS=false
 Environment=ZIGBEE2MQTT_CONFIG_SERIAL_PORT={port}
 EnvironmentFile={env}
 ExecStart={base}/node/bin/node index.js
@@ -879,6 +936,18 @@ class System:
 
     def sleep(self, seconds: float) -> None:
         time.sleep(seconds)
+
+    def mount(self, device: str, kind: str, at: Path, options: str) -> None:
+        """A file system onto the folder at. The backup service sees the system's folders through a view of its own
+        (ProtectSystem): what it mounts there nobody else sees, and it is gone when the service ends."""
+        code, out, err = self.call("mount", "-i", "-t", kind, "-o", options, device, str(at), timeout=60)
+        if code != 0 or not os.path.ismount(at):
+            raise CommandError(f"mount {device}", (err or out).strip() or "ohne Meldung")
+
+    def unmount(self, at: Path) -> None:
+        code, out, err = self.call("umount", "-i", str(at), timeout=60)
+        if code != 0:
+            raise CommandError(f"umount {at}", (err or out).strip() or "ohne Meldung")
 
     def ask_routers(self, link: str) -> None:
         """Whoever is a router on this network connection, please announce yourself now (router solicitation, RFC 4861)."""
@@ -1446,15 +1515,17 @@ def write_units(root: Path, port: int, user: str = NAME) -> None:
     Zigbee programs, „Protokoll speichern“ and the backups. user: the app's user (app_user)."""
     values = {"name": NAME, "user": user, "app": APP_DIR, "data": DATA_DIR, "port": port, "request": UPDATE_REQUEST,
               "wifi_request": WIFI_REQUEST, "remote_request": REMOTE_REQUEST, "zigbee_request": ZIGBEE_REQUEST,
-              "logs_request": LOGS_REQUEST, "backup_request": BACKUP_REQUEST,
-              "backup_state": BACKUP_DIR.removeprefix("/var/lib/"), "thread": ROUTER_RUN, "matter": MATTER_RUN,
-              "camera": CAMERA_RUN, "python": sys.executable or "/usr/bin/python3"}
+              "logs_request": LOGS_REQUEST, "backup_request": BACKUP_REQUEST, "backups": BACKUP_DIR,
+              "backup_state": BACKUP_DIR.removeprefix("/var/lib/"), "restore_request": RESTORE_REQUEST,
+              "restore_mark": RESTORE_MARK, "thread": ROUTER_RUN, "matter": MATTER_RUN, "camera": CAMERA_RUN,
+              "python": sys.executable or "/usr/bin/python3"}
     for unit, template in ((UNIT, UNIT_TEMPLATE), (UPDATE_UNIT, UPDATE_UNIT_TEMPLATE), (UPDATE_PATH, UPDATE_PATH_TEMPLATE),
                            (WIFI_UNIT, WIFI_UNIT_TEMPLATE), (WIFI_PATH, WIFI_PATH_TEMPLATE),
                            (REMOTE_UNIT, REMOTE_UNIT_TEMPLATE), (REMOTE_PATH, REMOTE_PATH_TEMPLATE),
                            (ZIGBEE_UNIT, ZIGBEE_UNIT_TEMPLATE), (ZIGBEE_PATH, ZIGBEE_PATH_TEMPLATE),
                            (LOGS_UNIT, LOGS_UNIT_TEMPLATE), (LOGS_PATH, LOGS_PATH_TEMPLATE),
-                           (BACKUP_UNIT, BACKUP_UNIT_TEMPLATE), (BACKUP_PATH, BACKUP_PATH_TEMPLATE)):
+                           (BACKUP_UNIT, BACKUP_UNIT_TEMPLATE), (BACKUP_PATH, BACKUP_PATH_TEMPLATE),
+                           (RESTORE_UNIT, RESTORE_UNIT_TEMPLATE), (RESTORE_PATH, RESTORE_PATH_TEMPLATE)):
         write_system_file(root / unit.lstrip("/"), template.format(**values).encode())
 
 
@@ -1821,6 +1892,7 @@ def install(args: argparse.Namespace, system: System) -> None:
         system.run("systemctl", "enable", "--now", f"{NAME}-zigbee.path")
         system.run("systemctl", "enable", "--now", f"{NAME}-logs.path")
         system.run("systemctl", "enable", "--now", f"{NAME}-sicherung.path")
+        system.run("systemctl", "enable", "--now", f"{NAME}-einspielen.path")
         if router_changed:   # right before the app: it counts the drop-outs it sees while it runs – this is none
             system.run("systemctl", "try-restart", "--no-block", ROUTER_SERVICE, check=False)
         if matter_changed:
@@ -2977,13 +3049,17 @@ def mosquitto_logins(system: System, root: Path, drop: tuple[Path, ...] = ()) ->
     return logins
 
 
-def zigbee_user(system: System, root: Path, base: Path) -> None:
-    """The user that builds and runs Zigbee2MQTT – without login, with access to the USB stick (group dialout) – and
-    its folders: ZIGBEE_DATA (0700) and base/work, where pnpm keeps what it has loaded."""
+def zigbee_account(system: System) -> None:
+    """The user that builds and runs Zigbee2MQTT – without login, with access to the USB stick (group dialout)."""
     if not system.user_exists(ZIGBEE_USER):
         system.run("useradd", "--system", "--user-group", "--groups", "dialout", "--home-dir", ZIGBEE_DATA,
                    "--no-create-home", "--shell", "/usr/sbin/nologin", ZIGBEE_USER)
         say(f"• Benutzer „{ZIGBEE_USER}“ für Zigbee2MQTT angelegt")
+
+
+def zigbee_user(system: System, root: Path, base: Path) -> None:
+    """That user and its folders: ZIGBEE_DATA (0700) and base/work, where pnpm keeps what it has loaded."""
+    zigbee_account(system)
     data = root / ZIGBEE_DATA.lstrip("/")
     data.parent.mkdir(parents=True, exist_ok=True)
     os.close(open_folder(data, system, user=ZIGBEE_USER, mode=0o700))
@@ -3527,8 +3603,16 @@ def thread_kept(root: Path) -> dict | None:
     """The Thread stick as „Als Thread-Stick einrichten“ left it: {"port" (its name under /dev/serial/by-id),
     "firmware" (e.g. "2.4.4.0"), "at"} – None if there is none."""
     try:
-        kept = json.loads((root / THREAD_DIR.lstrip("/") / THREAD_STICK).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        return thread_noted((root / THREAD_DIR.lstrip("/") / THREAD_STICK).read_bytes())
+    except OSError:
+        return None
+
+
+def thread_noted(data: bytes) -> dict | None:
+    """The content of THREAD_STICK, checked."""
+    try:
+        kept = json.loads(data)
+    except ValueError:
         return None
     if not (isinstance(kept, dict) and isinstance(kept.get("port"), str)
             and re.fullmatch(r"[\w.:+-]{1,200}", kept["port"])):
@@ -4366,10 +4450,17 @@ def router_dataset(text: str) -> dict[int, bytes] | None:
 def router_kept(root: Path) -> dict | None:
     """The router's network as root keeps it: {"name", "channel", "dataset" (hex, with the key: never out of here)}."""
     try:
-        kept = json.loads((root / THREAD_DIR.lstrip("/") / ROUTER_NETWORK).read_text(encoding="utf-8"))
-        dataset = kept["dataset"].strip().lower()
+        return router_noted((root / THREAD_DIR.lstrip("/") / ROUTER_NETWORK).read_bytes())
+    except OSError:
+        return None
+
+
+def router_noted(data: bytes) -> dict | None:
+    """The content of ROUTER_NETWORK, checked."""
+    try:
+        dataset = json.loads(data)["dataset"].strip().lower()
         parts = router_dataset(dataset)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (ValueError, KeyError, TypeError, AttributeError):
         return None
     if parts is None:
         return None
@@ -4684,13 +4775,17 @@ def matter_bluetooth(system: System, root: Path, info: dict) -> None:
     system.run("systemctl", "enable", "--now", "bluetooth", check=False)
 
 
-def matter_user(system: System, root: Path, base: Path) -> None:
-    """The user that loads and runs the Matter program – without login, without any group of its own – and its folders:
-    MATTER_DATA (0700) and base/work, where npm keeps what it is loading."""
+def matter_account(system: System) -> None:
+    """The user that loads and runs the Matter program – without login, without any group of its own."""
     if not system.user_exists(MATTER_USER):
         system.run("useradd", "--system", "--user-group", "--home-dir", MATTER_DATA, "--no-create-home", "--shell",
                    "/usr/sbin/nologin", MATTER_USER)
         say(f"• Benutzer „{MATTER_USER}“ für das Matter-Programm angelegt")
+
+
+def matter_user(system: System, root: Path, base: Path) -> None:
+    """That user and its folders: MATTER_DATA (0700) and base/work, where npm keeps what it is loading."""
+    matter_account(system)
     data = root / MATTER_DATA.lstrip("/")
     data.parent.mkdir(parents=True, exist_ok=True)
     os.close(open_folder(data, system, user=MATTER_USER, mode=0o700))
@@ -5471,7 +5566,7 @@ def system_report(system: System, root: Path, folder: int) -> str:
     command("Uhrzeit (timedatectl)", "timedatectl", "show")
     command("Dienste", "systemctl", "show", "--no-pager", "-p",
             "Id,LoadState,ActiveState,SubState,Result,NRestarts,ActiveEnterTimestamp,ExecMainStatus",
-            NAME, *(f"{NAME}-{kind}.path" for kind in ("update", "wifi", "remote", "zigbee", "logs", "sicherung")),
+            NAME, *(f"{NAME}-{kind}.path" for kind in ("update", "wifi", "remote", "zigbee", "logs", "sicherung", "einspielen")),
             ZIGBEE_SERVICE, ROUTER_SERVICE, MATTER_SERVICE, CAMERA_SERVICE, "bluetooth", "mosquitto", "tailscaled",
             "NetworkManager", "systemd-timesyncd")
     command("Fehlgeschlagene Dienste", "systemctl", "--failed", "--no-pager", "--no-legend", "--plain")
@@ -5663,7 +5758,7 @@ def make_backup(system: System, root: Path, kind: str) -> dict:
                     for path, data in backup_part(part, folder, system):
                         add(f"{part}/{path}", data)
             settle(tmp)
-            check_backup(tmp)   # a backup nobody has ever read is none
+            check_backup(tmp, kind == "restore")   # a backup nobody has ever read is none
             os.replace(tmp, base / name)
             settle(base)
         finally:
@@ -5674,32 +5769,97 @@ def make_backup(system: System, root: Path, kind: str) -> dict:
     return next(b for b in backups(root) if b["number"] == number)
 
 
-def check_backup(path: Path) -> dict:
-    """Read a backup from its first to its last byte, as restoring it will. Returns what it says about itself."""
-    about, names = None, set()
+def backup_entries(path: Path):
+    """(name, content) of every file in a backup, in its order and up to its very last byte – InstallError as soon as something is
+    damaged or does not belong there. It may come from anywhere: nothing of it is trusted."""
+    names, total = set(), 0
     try:
         with gzip.open(path, "rb") as whole:
             with tarfile.open(fileobj=whole, mode="r:") as tar:
                 for entry in tar:
                     part, _, rest = entry.name.partition("/")
-                    known = entry.name == BACKUP_ABOUT if about is None else \
-                        part in BACKUP_PARTS and BACKUP_PARTS[part].fullmatch(rest)
-                    if not (known and entry.isfile()) or entry.name in names:
+                    known = part in BACKUP_PARTS and BACKUP_PARTS[part].fullmatch(rest) if names else entry.name == BACKUP_ABOUT
+                    if not known or entry.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or entry.sparse or entry.name in names:
                         raise ValueError(f"unerwarteter Eintrag {entry.name[:80]}")
+                    total += entry.size
+                    if entry.size > BACKUP_LARGEST or total > BACKUP_WHOLE:
+                        raise ValueError(f"{entry.name[:80]} ist zu groß")
                     names.add(entry.name)
-                    data = tar.extractfile(entry).read()
-                    if about is None or entry.name == "app/data/data.json":
-                        value = json.loads(data)
-                        if not isinstance(value, dict):
-                            raise ValueError(f"{entry.name} ist kein JSON-Objekt")
-                        about = value if about is None else about
+                    yield entry.name, tar.extractfile(entry).read()
             while whole.read(BACKUP_PIECE):   # tarfile stops before the end – and only there stands the sum over every byte
                 pass
     except (OSError, EOFError, ValueError, zlib.error, tarfile.TarError) as exc:
-        raise InstallError(f"Die Sicherung ist nicht lesbar ({exc}).") from exc
-    if about is None or about.get("format") != 1:
+        raise unreadable(exc) from exc
+
+
+def unreadable(why, name: str | None = None) -> InstallError:
+    say(f"✗ Sicherung nicht lesbar: {name or 'die Datei'}: {why}")   # for the protocol – the page says it in short
+    return InstallError(f"In dieser Sicherung ist {name.rpartition('/')[2]} beschädigt." if name else
+                        "Diese Sicherung ist beschädigt – sie lässt sich nicht lesen.")
+
+
+def check_backup(path: Path, damaged: bool = False) -> dict:
+    """Read a backup from its first to its last byte. Returns what it says about itself and, under „inside“, what is in it.
+    damaged: the settings may be – it is the state before a restore, and that may be the very reason for it."""
+    about, size, settings, parts, login = None, 0, {}, set(), False
+    for name, data in backup_entries(path):
+        size += len(data)
+        parts.add(name.partition("/")[0])
+        if name in (BACKUP_ABOUT, "app/data/data.json"):
+            try:
+                value = json.loads(data)
+            except ValueError as exc:
+                if damaged and about is not None:
+                    continue
+                raise unreadable(exc, name) from exc
+            if not isinstance(value, dict):
+                if damaged and about is not None:
+                    continue
+                raise unreadable("kein JSON-Objekt", name)
+            if about is None:
+                about = value
+            else:
+                settings = value
+        elif name == f"system/{NAME}":
+            login = bool(login_line(data))
+    known = (about or {}).get("format")
+    if type(known) is not int or known < 1:
         raise InstallError("Das ist keine Sicherung von HoLiTherm.")
-    return about
+    if known > 1:
+        raise InstallError(BACKUP_NEWER)
+
+    def count(key: str) -> int:
+        return len(settings[key]) if isinstance(settings.get(key), dict) else 0
+
+    return {**about, "inside": {"size": size, "rooms": count("rooms"), "plans": count("plans"), "cameras": count("cameras"),
+                                "pin": pin_kept(settings) is not None, "login": login, "app": "app" in parts}}
+
+
+def pin_kept(settings) -> dict | None:
+    """The PIN of the setup in data.json (heizapp/access.py) – only its hash, never the PIN itself."""
+    kept = settings.get("settings") if isinstance(settings, dict) else None
+    pin = kept.get("pin") if isinstance(kept, dict) else None
+    return pin if isinstance(pin, dict) and pin else None
+
+
+def pin_here(root: Path) -> dict | None:
+    try:
+        return pin_kept(json.loads((root / DATA_DIR.lstrip("/") / "data" / "data.json").read_bytes()))
+    except (OSError, ValueError):
+        return None
+
+
+def login_line(data: bytes) -> str | None:
+    """The line with the password for the home network in /etc/default/holitherm."""
+    lines = [x for x in data.decode("utf-8", "replace").splitlines() if re.fullmatch(r"\s*HEIZAPP_PASSWORD=.*(?<!\\)", x)]
+    return lines[-1] if lines else None
+
+
+def login_here(root: Path) -> str | None:
+    try:
+        return login_line((root / BACKUP_PLACES["system"].lstrip("/") / NAME).read_bytes())
+    except OSError:
+        return None
 
 
 def backups(root: Path) -> list[dict]:
@@ -5722,10 +5882,16 @@ def backups(root: Path) -> list[dict]:
 
 
 def drop_backups(root: Path) -> None:
+    for b in backups_too_many(backups(root)):
+        b["path"].unlink(missing_ok=True)
+
+
+def backups_too_many(found: list[dict]) -> list[dict]:
     """What stays: the last BACKUP_DAYS nights, one a week for BACKUP_WEEKS weeks before them, and the last few made by hand and
-    before an update (BACKUP_OTHERS). Counted, not by their age: after two weeks without power nothing goes at once."""
-    days, weeks, others = set(), set(), dict(BACKUP_OTHERS)
-    for b in backups(root):   # the newest first
+    before an update (BACKUP_OTHERS). Counted, not by their age: after two weeks without power nothing goes at once. Returns the
+    others. found: {"at", "kind"} and whatever else, the newest first."""
+    days, weeks, others, surplus = set(), set(), dict(BACKUP_OTHERS), []
+    for b in found:
         day = datetime.fromisoformat(b["at"]).date()
         if b["kind"] in others:
             stays = others[b["kind"]] > 0
@@ -5740,7 +5906,8 @@ def drop_backups(root: Path) -> None:
             stays = week not in weeks and len(weeks) < BACKUP_WEEKS
             weeks.add(week)
         if not stays:
-            b["path"].unlink(missing_ok=True)
+            surplus.append(b)
+    return surplus
 
 
 def backup_before_update(system: System, root: Path) -> None:
@@ -5845,6 +6012,8 @@ def unlock_backup(source, key: bytes, target) -> None:
     """The backup in the locked file source, into the open file target. InstallError: what is wrong with it."""
     source.seek(0)
     magic, line = source.readline(64), source.readline(4096)
+    if magic != f"{BACKUP_MAGIC}\n".encode() and re.fullmatch(rb"HoLiTherm-Sicherung \d+\n", magic):
+        raise InstallError(BACKUP_NEWER)
     try:
         if magic != f"{BACKUP_MAGIC}\n".encode() or not line.endswith(b"\n"):
             raise ValueError("no head")
@@ -5869,6 +6038,327 @@ def unlock_backup(source, key: bytes, target) -> None:
         raise InstallError("Die Datei ist beschädigt oder unvollständig – sie lässt sich nicht öffnen.") from exc
 
 
+def locked_head(source) -> dict | None:
+    """What the first two lines of a locked file say about it – None: it is none, or of a newer kind."""
+    try:
+        source.seek(0)
+        about = json.loads(source.readline(4096)) if source.readline(64) == f"{BACKUP_MAGIC}\n".encode() else None
+    except (OSError, ValueError):
+        return None
+    return about if isinstance(about, dict) and isinstance(about.get("kdf"), dict) else None
+
+
+# ---------------------------------------------------------------------- the copy on a USB stick
+# Whoever wants it has the backups copied onto a USB stick at the Pi as well, locked with the password like every file that leaves
+# the Pi. The app lists the sticks (action „sticks“) and names one of them („stick“). From then on that of the night goes there,
+# too, and one made by hand („copy“ makes up for it if the stick was not plugged in).
+#
+# Nothing is ever formatted, and of what is on the stick nothing is touched but the copies this Pi has written, in the folder
+# HoLiTherm. A disk the system itself uses is no stick – some Pis start from one. The stick is known again by the number of its
+# file system. It is mounted for the moment of a copy only: it can be pulled at any other time. Every copy is read again from the
+# stick.
+def usb_text(value) -> str:
+    """A name from a device or a file system, as it may appear on the page."""
+    return re.sub(r"\s+", " ", re.sub(r"[^\w .,+()-]", " ", value if isinstance(value, str) else "")).strip()[:40]
+
+
+def usb_sticks(system: System) -> list[dict]:
+    """The file systems on the USB sticks (or USB disks) at the Pi: [{"id", "name", "label", "size", "path", "kind", "system",
+    "reads", "why", "inside"}] – system: the Pi runs from it; reads: it can be read; why: no copies can go there; inside: the
+    numbers of its file systems."""
+    listed = system.run("lsblk", "--json", "--bytes", "--output",
+                        "NAME,PATH,TYPE,SIZE,FSTYPE,UUID,LABEL,VENDOR,MODEL,TRAN,RM,RO,PARTTYPE,MOUNTPOINTS")
+    try:
+        disks = json.loads(listed)["blockdevices"] if listed else []
+    except (ValueError, KeyError, TypeError) as exc:
+        raise InstallError("Die USB-Sticks lassen sich nicht auflisten (lsblk).") from exc
+    found = []
+    for disk in disks:
+        if disk.get("type") != "disk" or not disk.get("size") or not (disk.get("tran") == "usb" or disk.get("rm") is True):
+            continue   # a memory card, a disk inside – or a card reader without a card
+        parts, waiting = [], [disk]
+        while waiting:
+            parts.append(waiting.pop(0))
+            waiting += parts[-1].get("children") or []
+        places = [at for part in parts for at in part.get("mountpoints") or [] if at]
+        used = any(not re.match(r"/(?:run/)?media/", at) for at in places)   # there a desktop shows what is plugged in
+        why = ("Von diesem Datenträger startet der Pi selbst." if "/" in places else
+               "Dieser Datenträger wird schon für etwas anderes benutzt." if used else None)
+        name = " ".join(filter(None, (usb_text(disk.get("vendor")), usb_text(disk.get("model"))))) or "USB-Stick"
+        systems = [part for part in parts if part.get("fstype")]
+        systems = [part for part in systems if part.get("parttype") != "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"] or systems   # EFI
+        numbers = [part.get("uuid") for part in systems]
+        if why or not systems:
+            systems = [{**disk, "label": None}]   # as a whole
+        for part in systems:
+            kind, number = part.get("fstype"), part.get("uuid")
+            known = kind in USB_KINDS and isinstance(number, str) and USB_ID.fullmatch(number) is not None
+            found.append({
+                "id": number if known else None, "name": name, "label": usb_text(part.get("label")) or None,
+                "size": part.get("size"), "path": part.get("path"), "kind": kind, "system": "/" in places,
+                "reads": known and not why, "inside": [number] if not why else numbers,
+                "why": why or (
+                    "Dieser Stick ist nicht formatiert. Das geht am PC, am besten mit exFAT." if not kind else
+                    f"Das Format dieses Sticks ({usb_text(kind)}) kann HoLiTherm nicht beschreiben. Es geht mit FAT32 und exFAT."
+                    if kind not in USB_KINDS else
+                    "Dieser Stick hat keine Kennung. Am PC neu formatiert bekommt er eine." if not known else
+                    "Dieser Stick ist schreibgeschützt." if part.get("ro") is True or disk.get("ro") is True else None)})
+    return found
+
+
+def usb_find(system: System, number: str) -> dict:
+    found = [stick for stick in usb_sticks(system) if number in stick["inside"]]
+    if len(found) != 1:
+        raise InstallError("Zwei USB-Sticks haben dieselbe Kennung. Bitte nur einen davon einstecken." if found else
+                           "Der USB-Stick steckt nicht am Pi.")
+    if not found[0]["reads"]:
+        raise InstallError(found[0]["why"])
+    return found[0]
+
+
+def usb_broke(system: System, number: str, exc: OSError) -> str:
+    """A copy broke off: why, for the page."""
+    say(f"✗ USB-Stick: {exc}")
+    try:
+        usb_find(system, number)
+    except InstallError:
+        return "Der USB-Stick wurde mitten im Schreiben abgezogen."
+    return "Auf dem USB-Stick ist zu wenig Platz." if exc.errno == errno.ENOSPC else USB_BROKEN
+
+
+@contextmanager
+def usb_mounted(system: System, root: Path, stick: dict, writing: bool = False):
+    """The stick's top folder, open, for as long as this lasts."""
+    at = root / BACKUP_DIR.lstrip("/") / USB_AT
+    at.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    at.mkdir(mode=0o700, exist_ok=True)
+    options = ",".join(filter(None, ("nosuid,nodev,noexec,noatime", USB_KINDS[stick["kind"]])))
+    for mode in ("rw",) if writing else ("ro", "rw"):   # a desktop may have mounted it to write: then reading alone is refused
+        try:
+            system.mount(stick["path"], stick["kind"], at, f"{mode},{options}")
+            break
+        except CommandError as exc:
+            problem = exc
+    else:
+        at.rmdir()
+        say(f"✗ USB-Stick: {problem.detail}")
+        raise InstallError(USB_BROKEN)
+    try:
+        top = os.open(at, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            yield top
+        finally:
+            os.close(top)
+    finally:
+        try:
+            system.unmount(at)
+            at.rmdir()
+        except (CommandError, OSError) as exc:
+            say(f"  Hinweis: Der USB-Stick ließ sich nicht abmelden ({exc}).")
+
+
+def usb_files(top: int, here: str | None) -> list[dict]:
+    """The locked files on a mounted stick, the newest first: [{"file", "size", "created", "version", "same", "kdf"}]."""
+    found = []
+    for place in (f"{USB_FOLDER}/", ""):
+        try:
+            folder = os.open(place or ".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=top)
+        except OSError:
+            continue
+        try:
+            for name in sorted(os.listdir(folder), reverse=True)[:500]:
+                if not USB_FILE.fullmatch(place + name):
+                    continue
+                try:
+                    fd = open_file(folder, name)
+                except InstallError:   # a folder with such a name
+                    continue
+                if fd is None:
+                    continue
+                with os.fdopen(fd, "rb") as fh:
+                    about, size = locked_head(fh), os.fstat(fh.fileno()).st_size
+                if about:
+                    origin = backup_origin(about, here)
+                    found.append({"file": place + name, "size": size, "kdf": about["kdf"],
+                                  **{key: origin[key] for key in ("created", "version", "same")}})
+        except OSError as exc:
+            say(f"✗ USB-Stick: {exc}")
+            raise InstallError(USB_BROKEN) from exc
+        finally:
+            os.close(folder)
+    return sorted(found, key=lambda x: x["created"] or "", reverse=True)
+
+
+def usb_file(top: int, path: str) -> int | None:
+    """One of these files, opened. None: it is gone."""
+    place, _, name = path.rpartition("/")
+    try:
+        folder = os.open(place or ".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=top)
+    except OSError:
+        return None
+    try:
+        return open_file(folder, name)
+    finally:
+        os.close(folder)
+
+
+def usb_look(system: System, root: Path) -> list[dict]:
+    """The sticks at the Pi, for the app, and the locked files on them."""
+    looked, room = [], USB_LISTED
+    for stick in usb_sticks(system):
+        view = {**{key: stick[key] for key in ("id", "name", "label", "size", "system", "why")}, "files": []}
+        if stick["reads"]:
+            try:
+                with usb_mounted(system, root, stick) as top:
+                    view["files"] = usb_files(top, device_number(root))[:room]
+            except InstallError as exc:
+                view["why"] = view["why"] or str(exc)
+        room -= len(view["files"])
+        looked.append(view)
+    return looked
+
+
+def usb_note(root: Path) -> dict | None:
+    """The stick that gets the copies, as usb_copy left it: {"id", "name", "label", "size", "last": when a copy went there,
+    "backup": of which one, "files": [{"file", "at", "kind"}] – the copies this Pi has written there, the newest first –,
+    "trouble": {"since", "why"} or None}."""
+    try:
+        note = json.loads((root / BACKUP_DIR.lstrip("/") / USB_NOTE).read_text(encoding="utf-8"))
+        return note if USB_ID.fullmatch(note["id"]) and isinstance(note["files"], list) else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def usb_choose(system: System, root: Path, number: str | None, kept: dict | None) -> None:
+    """„USB-Stick einrichten“: this one from now on, if the first copy works – and „Nicht mehr benutzen“ (None)."""
+    path, before = root / BACKUP_DIR.lstrip("/") / USB_NOTE, usb_note(root)
+    if number is None:
+        path.unlink(missing_ok=True)
+        say("✓ Kein USB-Stick mehr für die Sicherungen – die Kopien darauf bleiben")
+        return
+    stick = usb_find(system, number)
+    if stick["why"]:
+        raise InstallError(stick["why"])
+    make_backup(system, root, "hand")
+    note = {**{key: stick[key] for key in ("id", "name", "label", "size")}, "last": None, "backup": None, "trouble": None,
+            "files": before["files"] if before and before["id"] == number else []}
+    try:
+        usb_copy(system, root, note, kept)
+    except OSError as exc:
+        raise InstallError(usb_broke(system, number, exc)) from exc
+    write_root_secret(path, json.dumps(note, ensure_ascii=False) + "\n")
+
+
+def usb_follow(system: System, root: Path, kept: dict | None) -> None:
+    """After a new backup: a copy onto the stick, if there is one for it. What does not work is noted for the page – the backup
+    itself lies on the Pi, whatever happens here."""
+    note = usb_note(root)
+    if note is None:
+        return
+    try:
+        usb_copy(system, root, note, kept)
+        note["trouble"] = None
+    except (InstallError, OSError) as exc:
+        why = str(exc) if isinstance(exc, InstallError) else usb_broke(system, note["id"], exc)
+        note["trouble"] = {"since": (note.get("trouble") or {}).get("since") or now_text(), "why": why}
+        say(f"✗ Keine Kopie auf dem USB-Stick: {why}")
+    write_root_secret(root / BACKUP_DIR.lstrip("/") / USB_NOTE, json.dumps(note, ensure_ascii=False) + "\n")
+
+
+def usb_copy(system: System, root: Path, note: dict, kept: dict | None) -> None:
+    """The newest backup, locked, onto the stick – and away with the oldest ones there. note is brought up to date."""
+    if kept is None:
+        raise InstallError("Für die Sicherung ist noch kein Passwort gesetzt.")
+    newest = next((b for b in backups(root) if b["kind"] != "restore"), None)
+    if newest is None:
+        raise InstallError("Es gibt noch keine Sicherung.")
+    stick = usb_find(system, note["id"])
+    if stick["why"]:
+        raise InstallError(stick["why"])
+    about = check_backup(newest["path"])
+    device = about.get("device") or re.sub(r"[^A-Za-z0-9-]", "", socket.gethostname().split(".")[0])[:30] or "pi"
+    name = f"holitherm-sicherung-{device}-{datetime.fromisoformat(newest['at']):%Y%m%d-%H%M%S}.holitherm"
+    with usb_mounted(system, root, stick, writing=True) as top:
+        try:
+            os.mkdir(USB_FOLDER, 0o755, dir_fd=top)
+        except FileExistsError:
+            pass
+        folder = os.open(USB_FOLDER, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=top)
+        try:
+            for left in os.listdir(folder):   # the power went while one was written
+                if re.fullmatch(r"\.holitherm-[0-9a-f]{8}\.tmp", left):
+                    os.unlink(left, dir_fd=folder)
+            files = note["files"]   # right in any case, even if the copy fails
+            usb_room(folder, files, newest["size"])
+            usb_write(folder, name, newest["path"], about, kept)
+            files[:] = [{"file": name, "at": newest["at"], "kind": newest["kind"]}, *(x for x in files if x["file"] != name)]
+            for old in backups_too_many(files):
+                usb_remove(folder, files, old)
+            settle(folder)
+        finally:
+            os.close(folder)
+    note.update(last=now_text(), backup=newest["id"])
+    say(f"✓ Kopie auf dem USB-Stick (jetzt {len(files)})")
+
+
+def usb_remove(folder: int, files: list[dict], old: dict) -> None:
+    """Away with a copy this Pi has written there – if it is still there."""
+    if USB_FILE.fullmatch(old["file"]) and "/" not in old["file"]:
+        try:
+            os.unlink(old["file"], dir_fd=folder)
+        except FileNotFoundError:
+            pass
+    files.remove(old)
+
+
+def usb_room(folder: int, files: list[dict], size: int) -> None:
+    """Room for a copy: if need be, the oldest ones of this Pi go – all but the newest."""
+    while True:
+        disk = os.fstatvfs(folder)
+        free = disk.f_bavail * disk.f_frsize
+        if free >= size + (USB_FREE_MB << 20):
+            return
+        if len(files) < 2:
+            raise InstallError(f"Auf dem USB-Stick ist zu wenig Platz ({free >> 20} MB frei).")
+        usb_remove(folder, files, files[-1])
+
+
+class HashedFile:
+    """Hands on what is written, and keeps its checksum."""
+
+    def __init__(self, target):
+        self.target, self.sum = target, hashlib.sha256()
+
+    def write(self, data: bytes) -> None:
+        self.sum.update(data)
+        self.target.write(data)
+
+    def flush(self) -> None:
+        self.target.flush()
+
+
+def usb_write(folder: int, name: str, backup: Path, about: dict, kept: dict) -> None:
+    """The backup, locked, as a file of this name. What the stick says it has written is read from it again: worn-out ones, and
+    those that only pretend their size, keep quiet about it."""
+    tmp = f".holitherm-{secrets.token_hex(4)}.tmp"
+    fd = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=folder)
+    try:
+        with os.fdopen(fd, "r+b") as fh:
+            written = HashedFile(fh)
+            lock_backup(backup, about, kept, written)
+            settle(fh.fileno())
+            if hasattr(os, "posix_fadvise"):
+                os.posix_fadvise(fh.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)   # else it would come out of the Pi's memory
+            fh.seek(0)
+            if hashlib.file_digest(fh, "sha256").digest() != written.sum.digest():
+                raise InstallError("Der USB-Stick speichert nicht zuverlässig. Bitte nimm einen anderen.")
+        os.replace(tmp, name, src_dir_fd=folder, dst_dir_fd=folder)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp, dir_fd=folder)
+        raise
+
+
 def backup_request(text: str) -> dict:
     """The app's request, checked."""
     try:
@@ -5885,6 +6375,15 @@ def backup_request(text: str) -> dict:
                 and all(type(kdf[x]) is int and 0 < kdf[x] <= 1 << 17 for x in ("n", "r", "p"))
                 and isinstance(kdf["salt"], str) and re.fullmatch(r"[0-9a-f]{32}", kdf["salt"])):
             raise InstallError("Das Passwort für die Sicherung kam nicht richtig an.")
+    if raw["action"] == "open":   # one on the Pi, or a locked file: from a phone or PC, or on a USB stick
+        given, form = (raw.get("key"), r"[0-9a-f]{128}") if "key" in raw else (raw.get("backup"), r"\d{4,9}")
+        if not (request_id(text) and isinstance(given, str) and re.fullmatch(form, given)):
+            raise InstallError("Unbekannte Anfrage zur Sicherung.")
+        if "stick" in raw and not (isinstance(raw.get("file"), str) and USB_FILE.fullmatch(raw["file"])):
+            raise InstallError("Unbekannte Anfrage zur Sicherung.")
+    if raw["action"] in ("open", "stick") and not (raw.get("stick") is None or isinstance(raw["stick"], str)
+                                                  and USB_ID.fullmatch(raw["stick"])):
+        raise InstallError("Unbekannte Anfrage zur Sicherung.")
     return raw
 
 
@@ -5897,12 +6396,21 @@ def run_backup(system: System, root: Path, folder: int, request: dict, status: d
         write_root_secret(root / BACKUP_DIR.lstrip("/") / BACKUP_KEY, json.dumps(
             {"key": request["key"], "kdf": request["kdf"], "since": now_text()}) + "\n")
         say("✓ Passwort für die Sicherung gesetzt")
+    if action == "open":
+        status["opened"] = open_backup(system, root, folder, request)
+        say("✓ Sicherung geöffnet und geprüft – zurückgespielt ist noch nichts")
     if action == "save" and kept is None:
         raise InstallError("Für die Sicherung ist noch kein Passwort gesetzt.")
     if action in ("make", "save"):
         made = make_backup(system, root, request.get("kind") or "hand")
         status["made"] = made["id"]
         say(f"✓ Sicherung {made['id']} angelegt ({max(1, made['size'] >> 10)} KB)")
+    if action in ("make", "copy"):
+        usb_follow(system, root, kept)
+    if action == "stick":
+        usb_choose(system, root, request.get("stick"), kept)
+    if action == "sticks":
+        status["sticks"] = usb_look(system, root)
     if action == "save":
         tmp = f".{BACKUP_OUT}.{secrets.token_hex(4)}.tmp"
         fd = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
@@ -5948,6 +6456,7 @@ def backup_from_app(args: argparse.Namespace, system: System) -> None:
         try:
             request = backup_request(text)
             status["action"] = request["action"]
+            close_old_backup(root)
             backup_status(system, root, folder, status)
             run_backup(system, root, folder, request, status)
             status["state"] = "done"
@@ -5967,11 +6476,463 @@ def backup_from_app(args: argparse.Namespace, system: System) -> None:
 
 
 def backup_status(system: System, root: Path, folder: int, status: dict) -> None:
-    """For the app: how its order goes, the backups on the Pi, and whether there is a password (never the key itself)."""
-    kept = backup_key(root)
+    """For the app: how its order goes, the backups on the Pi, whether there is a password (never the key itself), and the USB
+    stick for the copies."""
+    kept, stick = backup_key(root), usb_note(root)
     write_status(folder, BACKUP_STATUS, {
         **status, "password": {"since": kept.get("since"), "kdf": kept["kdf"]} if kept else None,
+        "stick": {key: stick.get(key) for key in ("id", "name", "label", "size", "last", "trouble")} if stick else None,
         "backups": [{key: b[key] for key in ("id", "at", "kind", "size")} for b in backups(root)]}, system)
+
+
+# ---------------------------------------------------------------------- „Zurückspielen“ (Einrichtung › System › Sicherung)
+# In two steps. First the backup is opened (action „open“ of the service above): one of those on the Pi, or a locked file from a
+# phone or PC. Root reads it to its last byte, keeps it as BACKUP_OPENED and tells the app what is in it. Nothing has changed –
+# the page asks once more. Then the app places {data}/restore-request.json, and holitherm-einspielen.path starts this script
+# (--restore) in a service of its own – not in the one above: that may not touch the programs and their folders.
+#   1. Every file is laid ready on the disk (RESTORE_STAGE). If there is no room for it, nothing has happened yet.
+#   2. The app stops, and the programs whose files change. A backup of what is there now is made: the way back.
+#   3. File by file the new ones take the place of the old (put_back).
+#   4. The app starts. If it does not, the backup of step 2 takes the same way – and the page says so.
+# All the while RESTORE_MARK lies in BACKUP_DIR. When the power goes, the path unit finds it at the next start of the Pi, and it
+# all begins again with step 1.
+#
+# What the backup does not know at all – Zigbee was set up only later – stays as it is, and so do this Pi's WLAN, its login at
+# Tailscale, and a PIN or a password for the home network that is set here: whoever puts a backup back knows these, not those
+# of then, and nobody shall open the app to everyone by accident. Programs that belong to the backup but are missing here (a
+# new memory card) the app has set up afterwards, one by one, as if someone tapped the buttons: heizapp/restore.py, by
+# RESTORE_NOTE.
+def open_backup(system: System, root: Path, folder: int, request: dict) -> dict:
+    """Opens a backup to put it back. Returns what the page shows of it before it asks once more."""
+    base = root / BACKUP_DIR.lstrip("/")
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(base, 0o700)
+    if (base / RESTORE_MARK).exists():
+        raise InstallError("Gerade wird schon eine Sicherung zurückgespielt.")
+    close_backup(root)
+    tmp = base / f".{BACKUP_OPENED}.tmp"
+    try:
+        if "key" in request:
+            stick = usb_find(system, request["stick"]) if request.get("stick") else None
+            with usb_mounted(system, root, stick) if stick else contextlib.nullcontext(folder) as top:
+                fd = usb_file(top, request["file"]) if stick else open_file(folder, RESTORE_FILE)
+                if fd is None:
+                    raise InstallError("Die Datei ist nicht mehr da – bitte noch einmal auswählen.")
+                with os.fdopen(fd, "rb") as source:
+                    backup_room(base, os.fstat(fd).st_size)
+                    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as target:
+                        unlock_backup(source, bytes.fromhex(request["key"]), target)
+            settle(tmp)
+        else:
+            path = next((b["path"] for b in backups(root) if b["id"] == request["backup"]), None)
+            if path is None:
+                raise InstallError("Diese Sicherung gibt es nicht mehr – bitte eine andere wählen.")
+            os.link(path, tmp)   # it stays, even if its turn to go comes meanwhile
+        about = check_backup(tmp)
+        restorable(about, root)
+        write_root_secret(base / f"{BACKUP_OPENED}.json", json.dumps({"id": request["id"], "at": now_text()}) + "\n")
+        os.replace(tmp, base / f"{BACKUP_OPENED}.tar.gz")
+    finally:
+        tmp.unlink(missing_ok=True)
+    zigbee = about.get("zigbee") if isinstance(about.get("zigbee"), dict) else {}
+    return {"id": request["id"], **backup_origin(about, device_number(root)), "size": about["inside"]["size"],
+            **{key: about["inside"][key] for key in ("rooms", "plans", "cameras")},
+            "pin": about["inside"]["pin"] and pin_here(root) is None,   # whether that of the backup applies afterwards
+            "login": about["inside"]["login"] and login_here(root) is None,
+            "devices": zigbee.get("devices") if type(zigbee.get("devices")) is int else None}
+
+
+def close_backup(root: Path) -> None:
+    for end in (".json", ".tar.gz"):
+        (root / BACKUP_DIR.lstrip("/") / f"{BACKUP_OPENED}{end}").unlink(missing_ok=True)
+
+
+def close_old_backup(root: Path) -> None:
+    """Away with one that was opened and then not put back after all."""
+    with contextlib.suppress(OSError):
+        age = time.time() - (root / BACKUP_DIR.lstrip("/") / f"{BACKUP_OPENED}.json").stat().st_mtime
+        if not 0 <= age < BACKUP_OPEN_FOR and not (root / BACKUP_DIR.lstrip("/") / RESTORE_MARK).exists():
+            close_backup(root)
+
+
+def backup_origin(about: dict, here: str | None) -> dict:
+    """Where a backup comes from: when, why and with which version it was made, and whether on this Pi (here: its number)."""
+    try:
+        created = datetime.fromisoformat(about["created"]).astimezone().isoformat(timespec="seconds")
+    except (KeyError, TypeError, ValueError, OverflowError):
+        created = None
+    return {"created": created, "kind": about.get("kind") if about.get("kind") in ("auto", *BACKUP_OTHERS) else None,
+            "version": about["version"] if version_key(about.get("version")) else None,
+            "same": here is not None and about.get("device") == here}
+
+
+def restorable(about: dict, root: Path) -> None:
+    """InstallError if it cannot be put back here. A newer HoLiTherm may have written what this one does not understand."""
+    here = version_key(release_info(root / APP_DIR.lstrip("/") / "current").get("version"))
+    made = version_key(about.get("version"))
+    if made and here and made > here:
+        raise InstallError(BACKUP_NEWER)
+    if not about["inside"]["app"]:
+        raise InstallError("In dieser Sicherung fehlen die Daten von HoLiTherm.")
+
+
+def backup_room(base: Path, size: int) -> None:
+    free = free_mb(base)
+    if free is not None and free < (size >> 20) + BACKUP_FREE_MB:
+        raise InstallError(f"Dafür ist zu wenig Platz auf der Speicherkarte ({free} MB frei).")
+
+
+def lay_ready(root: Path, backup: Path, damaged: bool = False) -> tuple[dict, dict[str, Path]]:
+    """Step 1: every file of the backup as one of its own in RESTORE_STAGE. Returns what the backup says about itself, and
+    {name in the backup: file}."""
+    stage, laid = root / BACKUP_DIR.lstrip("/") / RESTORE_STAGE, {}
+    shutil.rmtree(stage, ignore_errors=True)   # of a run that the power cut off
+    about = check_backup(backup, damaged)
+    backup_room(stage.parent, about["inside"]["size"])
+    stage.mkdir(mode=0o700)
+    for name, data in backup_entries(backup):
+        if name != BACKUP_ABOUT:
+            laid[name] = stage / str(len(laid))
+            with os.fdopen(os.open(laid[name], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as fh:
+                fh.write(data)
+    os.sync()
+    return about, laid
+
+
+@contextmanager
+def inner_folder(top: int, path: str, system: System, user: str | None, mode: int):
+    """(folder, name) for path below the folder top – missing folders are made, a link is never followed."""
+    *folders, name = path.split("/")
+    opened: list[int] = []
+    try:
+        for folder in folders:
+            opened.append(open_folder(folder, system, opened[-1] if opened else top, user, mode))
+        yield opened[-1] if opened else top, name
+    finally:
+        for fd in opened:
+            os.close(fd)
+
+
+def put_back(system: System, root: Path, laid: dict[str, Path], grown: list[str] = (), exact: bool = False) -> None:
+    """Step 3: the files laid ready take their places. grown: the folders of recordings that stay (records_grown). exact: the way
+    back – everything as it was, also what the backup does not know and what else stays."""
+    for part, user, mode, account in (("app", None, 0o750, None), ("zigbee", ZIGBEE_USER, 0o700, zigbee_account),
+                                      ("matter", MATTER_USER, 0o700, matter_account)):
+        files = {name.partition("/")[2]: path for name, path in laid.items() if name.startswith(f"{part}/")}
+        place = root / BACKUP_PLACES[part].lstrip("/")
+        if not files and not (exact and place.is_dir()):
+            continue
+        if account:
+            account(system)
+        place.parent.mkdir(parents=True, exist_ok=True)
+        top = open_folder(place, system, user=user, mode=mode)
+        try:
+            stay = what_stays(root, top, files, grown) if part == "app" and not exact else set()
+            for path in sorted(files):
+                if path in stay:
+                    continue
+                fd = os.open(files[path], os.O_RDONLY | os.O_NOFOLLOW)
+                try:
+                    os.fchmod(fd, 0o600)
+                    system.fchown(fd, user)
+                finally:
+                    os.close(fd)
+                with inner_folder(top, path, system, user, mode) as (folder, name):
+                    os.replace(files[path], name, dst_dir_fd=folder)
+            for path in backup_look(part, top):
+                if path not in files and path not in stay:
+                    with inner_folder(top, path, system, user, mode) as (folder, name):
+                        os.unlink(name, dir_fd=folder)
+            if part == "app":
+                drop_versions_before(top)
+            elif part == "matter":
+                drop_empty_folders(top)
+        finally:
+            os.close(top)
+    put_back_login(root, laid.get(f"system/{NAME}"), exact)
+    os.sync()
+
+
+def what_stays(root: Path, top: int, files: dict[str, Path], grown: list[str]) -> set[str]:
+    """What is not taken from the backup but stays as it is here, in the app's folder: recordings that have only grown, and who
+    may look in over the Fernhilfe – a choice made at this Pi stays, and an approval of then has ended in any case. A PIN that
+    is set here goes into the backup's settings."""
+    here, pin = backup_look("app", top), pin_here(root)
+    if pin and "data/data.json" in files:
+        settings = json.loads(files["data/data.json"].read_bytes())
+        kept = settings.get("settings")
+        settings["settings"] = {**(kept if isinstance(kept, dict) else {}), "pin": pin}
+        files["data/data.json"].write_text(json.dumps(settings, ensure_ascii=False, indent=1), encoding="utf-8")
+    stay = {path for path in (*files, *here) if (records := BACKUP_RECORDS.match(path)) and records[1] in grown}
+    if REMOTE_SETTINGS in here:
+        stay.add(REMOTE_SETTINGS)
+    elif REMOTE_SETTINGS in files:
+        try:
+            mode = json.loads(files[REMOTE_SETTINGS].read_bytes())["mode"]
+        except (ValueError, KeyError, TypeError):   # as the app takes it, too
+            mode = "ask"
+        files[REMOTE_SETTINGS].write_text(json.dumps({"mode": mode, "until": None}), encoding="utf-8")
+    return stay
+
+
+def records_grown(root: Path, laid: dict[str, Path], same: bool) -> list[str]:
+    """On the same Pi: the folders of recordings that have only grown since the backup was made. They stay, so nothing recorded
+    since gets lost – with all that stands beside the recordings: with an old reading of a plug's meter, the power since then
+    would count twice."""
+    if not same:
+        return []
+    top = os.open(root / DATA_DIR.lstrip("/"), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        here = {records[1] for path in backup_look("app", top) if (records := BACKUP_RECORDS.match(path))}
+        files = {path.removeprefix("app/"): file for path, file in laid.items() if path.startswith("app/")}
+        replaced = {records[1] for path, file in files.items() if (records := BACKUP_RECORDS.match(path))
+                    and not path.endswith(".json") and not begins_with(top, path, file)}
+        return sorted(here - replaced)
+    finally:
+        os.close(top)
+
+
+def begins_with(top: int, path: str, start: Path) -> bool:
+    """The file path below the folder top begins with everything that stands in the file start."""
+    opened: list[int] = []
+    try:
+        for name in path.split("/")[:-1]:
+            opened.append(os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=opened[-1] if opened else top))
+        fd = open_file(opened[-1] if opened else top, path.rpartition("/")[2])
+        if fd is None:
+            return False
+        with os.fdopen(fd, "rb") as now, open(start, "rb") as then:
+            while piece := then.read(BACKUP_PIECE):
+                if now.read(len(piece)) != piece:
+                    return False
+        return True
+    except FileNotFoundError:
+        return False
+    finally:
+        for fd in opened:
+            os.close(fd)
+
+
+def drop_empty_folders(top: int) -> None:
+    """The Matter program keeps one folder for each part of its data: none may stay behind without its files – what is left in it
+    says only that the program was running (.lock, .pid)."""
+    for _, folders, names, fd in os.fwalk(".", topdown=False, dir_fd=top):
+        for name in names:
+            if name.endswith((".lock", ".pid", ".tmp")):
+                os.unlink(name, dir_fd=fd)
+        for name in folders:
+            with contextlib.suppress(OSError):   # not empty: it belongs to the backup
+                os.rmdir(name, dir_fd=fd)
+
+
+def drop_versions_before(top: int) -> None:
+    """The versions before (heizapp/files.py) belong to what was here: the app would take one of them if a file is missing."""
+    for _, _, names, fd in os.fwalk(".", dir_fd=top):
+        for name in names:
+            if name.endswith(".vorher"):
+                os.unlink(name, dir_fd=fd)
+
+
+def put_back_login(root: Path, laid: Path | None, exact: bool) -> None:
+    """The password for the home network, in /etc/default/holitherm – unless there is one here. No other line of the backup's:
+    it could tell the app anything at its start."""
+    path = root / BACKUP_PLACES["system"].lstrip("/") / NAME
+    try:
+        have = path.read_text(encoding="utf-8")
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except OSError:
+        have, mode = None, 0o600
+    if exact:
+        if laid is None:
+            path.unlink(missing_ok=True)
+        else:
+            write_system_file(path, laid.read_bytes(), mode)
+        return
+    wanted = login_line(laid.read_bytes()) if laid else None
+    if wanted and not login_line((have or "").encode()):
+        write_system_file(path, ("\n".join([*(have or "").splitlines(), wanted]) + "\n").encode(), mode)
+
+
+def restore_thread(system: System, root: Path, laid: dict[str, Path]) -> None:
+    """The Thread stick – unless there is another one here – and the network of its router: last of all, for there is no way
+    back from here. If the router had another network until now, it goes; set up again, it gets the one of the backup."""
+    base = root / THREAD_DIR.lstrip("/")
+
+    def content(name: str) -> bytes:
+        return laid[f"thread/{name}"].read_bytes() if f"thread/{name}" in laid else b""
+
+    stick, here = thread_noted(content(THREAD_STICK)), (thread_kept(root) or {}).get("port")
+    if stick and here not in [item["id"] for item in serial_ports(root)]:
+        write_system_file(base / THREAD_STICK, (json.dumps(stick, indent=1) + "\n").encode())
+    wanted, before = router_noted(content(ROUTER_NETWORK)), router_kept(root)
+    if wanted and (before is None or before["dataset"] != wanted["dataset"]):
+        if router_unit_port(root):
+            router_remove(system, root)
+        shutil.rmtree(root / ROUTER_DATA.lstrip("/"), ignore_errors=True)
+        write_root_secret(base / ROUTER_NETWORK, json.dumps({"dataset": wanted["dataset"], "at": now_text()}) + "\n")
+
+
+def restore_note(about: dict, root: Path) -> dict:
+    """RESTORE_NOTE: what the app says about it, and which programs were set up where the backup was made."""
+    zigbee = about.get("zigbee") if isinstance(about.get("zigbee"), dict) else {}
+    channel, port = zigbee.get("channel"), zigbee.get("port")
+    return {**backup_origin(about, device_number(root)), "at": now_text(), "wanted": {
+        "zigbee": {"channel": channel, "port": port if isinstance(port, str) and re.fullmatch(r"[\w.:+-]{1,200}", port) else None}
+        if type(channel) is int and channel in range(11, 27) else None,
+        "router": isinstance(about.get("thread"), str), "matter": about.get("matter") is True,
+        "camera": about.get("camera") is True}}
+
+
+def restore_request(text: str, root: Path) -> str:
+    """The app's request: which opened backup it means. Returns the number of the order that opened it."""
+    try:
+        raw = json.loads(text)
+        opened = json.loads((root / BACKUP_DIR.lstrip("/") / f"{BACKUP_OPENED}.json").read_text(encoding="utf-8"))["id"]
+        meant = raw["opened"] if raw["action"] == "restore" and request_id(text) else None
+    except OSError:
+        raise InstallError("Die Sicherung ist nicht mehr geöffnet – bitte noch einmal auswählen.") from None
+    except (ValueError, KeyError, TypeError) as exc:
+        raise InstallError("Unbekannte Anfrage zum Zurückspielen.") from exc
+    if meant is None or meant != opened:
+        raise InstallError("Die Sicherung ist nicht mehr geöffnet – bitte noch einmal auswählen.")
+    return opened
+
+
+def app_starts(system: System, root: Path) -> bool:
+    system.run("systemctl", "reset-failed", NAME, check=False)
+    system.run("systemctl", "start", NAME, check=False)
+    if wait_until_up(configured_port(root / UNIT.lstrip("/")) or DEFAULT_PORT, 90) is not None:
+        return True
+    say(system.run("journalctl", "-u", NAME, "-n", "25", "--no-pager", check=False))
+    return False
+
+
+def run_restore(system: System, root: Path, folder: int, mark: dict, keep) -> str:
+    """Steps 1 to 4. mark: what must outlast a power cut – keep() puts it on the disk. Returns what the app shows."""
+    if mark["tries"] > (2 if mark.get("before") else 1) * RESTORE_TRIES:   # not even the way back, or the first step, has ended
+        raise InstallError("Das Zurückspielen wurde immer wieder unterbrochen. Bitte noch einmal versuchen.")
+    base = root / BACKUP_DIR.lstrip("/")
+    parts = {"zigbee": (ZIGBEE_SERVICE, ZIGBEE_SERVICE_UNIT), "matter": (MATTER_SERVICE, MATTER_SERVICE_UNIT)}
+    about, laid = lay_ready(root, base / f"{BACKUP_OPENED}.tar.gz")
+    places = [root / BACKUP_PLACES[part].lstrip("/") for part in ("app", *parts)]
+    if any(place.is_dir() and place.stat().st_dev != base.stat().st_dev for place in places):   # else a file cannot just move
+        raise InstallError("Die Daten liegen hier auf verschiedenen Laufwerken – so lässt sich nichts zurückspielen.")
+    there = [value for part, value in parts.items() if any(name.startswith(f"{part}/") for name in laid)
+             and (root / value[1].lstrip("/")).exists()]
+    if "services" not in mark:   # those that start with the Pi: they get started again
+        mark["services"] = [service for service, _ in there if system.ok("systemctl", "is-enabled", "--quiet", service)]
+        system.sleep(2)   # the app still has to tell the page that it begins
+    keep()
+    for service, _ in there:   # not even after a power cut may one of them start with half of its files
+        system.run("systemctl", "disable", "--now", service, check=False)
+    system.run("systemctl", "stop", NAME, check=False)
+    if not mark.get("before"):
+        mark["before"] = make_backup(system, root, "restore")["id"]
+        same = backup_origin(about, device_number(root))["same"]
+        mark["grown"] = records_grown(root, laid, same)   # only once: later it looks different
+        say(f"• Den jetzigen Stand gesichert (Nr. {mark['before']})")
+        keep()
+    try:
+        if mark["tries"] > RESTORE_TRIES:
+            raise InstallError("Das Zurückspielen wurde mehrmals unterbrochen.")
+        put_back(system, root, laid, mark["grown"])
+        write_private(folder, RESTORE_NOTE, json.dumps(restore_note(about, root)) + "\n", system)
+        say("• Die Dateien der Sicherung liegen an ihrem Platz")
+        if not app_starts(system, root):
+            raise InstallError("HoLiTherm startet mit dieser Sicherung nicht.")
+    except Exception as exc:   # also a mistake in here: nothing stays half done
+        why = str(exc) if isinstance(exc, InstallError) else f"Das ging schief ({getattr(exc, 'strerror', None) or repr(exc)})"
+        say(f"✗ {why} – zurück zum Stand von vorher")
+        restore_way_back(system, root, folder, mark)
+        raise InstallError(f"{why.rstrip('.')}. Der Stand von vorher ist wieder da.") from exc
+    try:
+        restore_thread(system, root, laid)
+    except (InstallError, OSError) as exc:   # the rest is back
+        say(f"⚠ Das Thread-Netz der Sicherung ließ sich nicht übernehmen: {exc}")
+    return "Die Sicherung ist zurückgespielt."
+
+
+def restore_way_back(system: System, root: Path, folder: int, mark: dict) -> None:
+    """The state from before, as it was."""
+    path = next((b["path"] for b in backups(root) if b["id"] == mark["before"]), None)
+    if path is None:
+        raise InstallError("Auch der Stand von vorher ließ sich nicht zurückholen: Seine Sicherung fehlt.")
+    system.run("systemctl", "stop", NAME, check=False)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(RESTORE_NOTE, dir_fd=folder)
+    put_back(system, root, lay_ready(root, path, damaged=True)[1], exact=True)
+    if not app_starts(system, root):
+        raise InstallError("Auch mit dem Stand von vorher startet HoLiTherm nicht.")
+
+
+def restore_from_app(args: argparse.Namespace, system: System) -> None:
+    """Run by holitherm-einspielen.service: when the app asks for it – and after a power cut that came in between."""
+    root = Path(args.root)
+    base = root / BACKUP_DIR.lstrip("/")
+    try:
+        folder = os.open(root / DATA_DIR.lstrip("/"), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        (base / RESTORE_MARK).unlink(missing_ok=True)   # else the path unit starts us again and again
+        raise InstallError(f"Datenordner {DATA_DIR} fehlt oder ist kein Ordner ({exc.strerror}).") from exc
+    try:
+        try:
+            text = read_private(folder, RESTORE_REQUEST)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(RESTORE_REQUEST, dir_fd=folder)
+        try:
+            mark = json.loads((base / RESTORE_MARK).read_text(encoding="utf-8"))
+            say("• Das Zurückspielen wurde unterbrochen – es beginnt noch einmal")
+        except (OSError, ValueError):
+            mark = None
+        if mark is None and text is None:
+            (base / RESTORE_MARK).unlink(missing_ok=True)
+            say("Keine Anfrage der App zum Zurückspielen – nichts zu tun.")
+            return
+        status = {"id": (mark or {}).get("id") or request_id(text), "state": "running", "started": now_text()}
+
+        def keep() -> None:
+            write_root_secret(base / RESTORE_MARK, json.dumps(mark) + "\n")
+
+        try:
+            if mark is None:
+                restore_request(text, root)
+                mark = {"id": status["id"], "tries": 0}
+            mark["tries"] += 1
+            keep()   # from here on it comes to an end, whatever happens …
+            write_status(folder, RESTORE_STATUS, status, system)   # … and only then the app hears that it runs
+            zigbee = root / ZIGBEE_DIR.lstrip("/")
+            with install_lock(root / APP_DIR.lstrip("/")), (
+                    install_lock(zigbee, "die Arbeit an den Zigbee-Programmen") if zigbee.is_dir() else contextlib.nullcontext()):
+                status["message"] = run_restore(system, root, folder, mark, keep)
+            status["state"] = "done"
+            say(f"✓ {status['message']}")
+        except InstallError as exc:   # reported to the app
+            status.update(state="failed", message=str(exc))
+            say(f"✗ {exc}")
+        except (OSError, ValueError, tarfile.TarError) as exc:
+            why = getattr(exc, "strerror", None) or exc
+            status.update(state="failed", message=f"Das Zurückspielen ist fehlgeschlagen ({why}).")
+            say(f"✗ {status['message']}")
+        finally:
+            if status["state"] == "running":
+                status.update(state="failed", message=f"Unerwarteter Fehler – Meldungen: journalctl -u {NAME}-einspielen")
+            for service in (mark or {}).get("services") or []:
+                system.run("systemctl", "reset-failed", service, check=False)
+                system.run("systemctl", "enable", "--now", "--no-block", service, check=False)
+            system.run("systemctl", "start", "--no-block", NAME, check=False)   # whatever went wrong
+            shutil.rmtree(base / RESTORE_STAGE, ignore_errors=True)
+            status["finished"] = now_text()
+            try:
+                write_status(folder, RESTORE_STATUS, status, system)
+            finally:
+                (base / RESTORE_MARK).unlink(missing_ok=True)   # until here it would begin again …
+                if base.is_dir():
+                    settle(base)
+                close_backup(root)                              # … and need this
+            backup_status(system, root, folder, {"id": None, "action": "status", "state": "done"})
+    finally:
+        os.close(folder)
 
 
 def reset_backup_password(args: argparse.Namespace, system: System) -> None:
@@ -6008,9 +6969,10 @@ def uninstall(args: argparse.Namespace, system: System) -> None:
         system.run("systemctl", "disable", "--now", f"{NAME}-zigbee.path", check=False)
         system.run("systemctl", "disable", "--now", f"{NAME}-logs.path", check=False)
         system.run("systemctl", "disable", "--now", f"{NAME}-sicherung.path", check=False)
+        system.run("systemctl", "disable", "--now", f"{NAME}-einspielen.path", check=False)
         system.run("systemctl", "disable", "--now", NAME, check=False)
         for unit in (UNIT, UPDATE_UNIT, UPDATE_PATH, WIFI_UNIT, WIFI_PATH, REMOTE_UNIT, REMOTE_PATH, ZIGBEE_UNIT, ZIGBEE_PATH,
-                     LOGS_UNIT, LOGS_PATH, BACKUP_UNIT, BACKUP_PATH):
+                     LOGS_UNIT, LOGS_PATH, BACKUP_UNIT, BACKUP_PATH, RESTORE_UNIT, RESTORE_PATH):
             path = root / unit.lstrip("/")
             if path.exists():
                 path.unlink()
@@ -6068,6 +7030,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--zigbee", action="store_true", help=argparse.SUPPRESS)  # holitherm-zigbee.service
     parser.add_argument("--logs", action="store_true", help=argparse.SUPPRESS)  # holitherm-logs.service
     parser.add_argument("--backup", action="store_true", help=argparse.SUPPRESS)  # holitherm-sicherung.service
+    parser.add_argument("--restore", action="store_true", help=argparse.SUPPRESS)  # holitherm-einspielen.service
     parser.add_argument("--finish-move", action="store_true", help=argparse.SUPPRESS)  # holitherm-umzug.service
     parser.add_argument("--commit", help=argparse.SUPPRESS)  # with --source: Git commit of that folder
     parser.add_argument("--root", default="/", help=argparse.SUPPRESS)  # tests: work inside this folder only
@@ -6096,6 +7059,8 @@ def main(argv: list[str] | None = None, system: System | None = None) -> int:
             logs_from_app(args, system)
         elif args.backup:
             backup_from_app(args, system)
+        elif args.restore:
+            restore_from_app(args, system)
         elif args.finish_move:
             finish_move(args, system)
         elif args.uninstall:

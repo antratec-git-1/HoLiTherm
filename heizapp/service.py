@@ -5189,8 +5189,8 @@ class Service:
         """The notices for the start page, „Die Waschmaschine ist fertig – seit 10:42.“ (heizapp.cycles) – only of
         plugs that still have that device on them –, „Die Batterie im Schalter … ist fast leer“ (in a motion sensor
         and a Zigbee room sensor too), „Das Thermostat … meldet sich seit dem Zigbee-Neustart um 11:49 nicht mehr“
-        (_aftercare_check), and first of all: a file with settings was damaged (heizapp.store), or the nightly backup has
-        not worked for days (heizapp.backup)."""
+        (_aftercare_check), and first of all: a file with settings was damaged (heizapp.store), the nightly backup has not
+        worked for days or did not get onto the USB stick (heizapp.backup), or a backup was put back (heizapp.restore)."""
         kinds = {p["id"]: p["appliance"] for p in plugs}
         alike = Counter(kinds.values())
         out = [{"id": "kaputt-" + what, "at": self._iso(x["at"]), "text": DAMAGED[what, x["left"]]}
@@ -5200,6 +5200,14 @@ class Service:
             out.append({"id": "sicherung", "at": self._iso(failed["since"]),
                         "text": f"Seit dem {datetime.fromtimestamp(failed['since'], self.tz):%d.%m.} klappt die nächtliche "
                                 f"Sicherung nicht: {failed['why']}"})
+        failed = data.get("stick_failed")
+        if failed and not failed.get("ok") and time.time() - failed["since"] > BACKUP_WARN:
+            out.append({"id": "usb-stick", "at": self._iso(failed["since"]),
+                        "text": f"Seit dem {datetime.fromtimestamp(failed['since'], self.tz):%d.%m.} kommt keine Sicherung mehr "
+                                f"auf den USB-Stick. {failed['why']}"})
+        back = data.get("restored")   # a backup was put back (heizapp.restore)
+        if back and not back.get("ok"):
+            out.append({"id": "zurueck", "at": self._iso(back["at"]), "text": self._restored_text(back)})
         for n in self.cycles.notices(time.time()):
             if kinds.get(n["plug"]) != n["art"]:
                 continue
@@ -5235,6 +5243,16 @@ class Service:
                                 f"{self._care_when(at)} nicht mehr – {hint}."})
         return out
 
+    def _restored_text(self, back: dict) -> str:
+        if back["failed"]:
+            return f"Das Zurückspielen der Sicherung hat nicht geklappt. {back['failed']}"
+        made = datetime.fromisoformat(back["created"]).astimezone(self.tz) if back["created"] else None
+        text = f"Die Sicherung{f' vom {made:%d.%m.}, {made:%H:%M} Uhr,' if made else ''} ist zurückgespielt."
+        if back["trouble"]:
+            return text + " Ein Programm fehlt noch. Mehr dazu unter Einrichtung › System › Sicherung."
+        return text if back["done"] else text + " Der Pi richtet jetzt noch die Programme ein, die dazugehören. Das kann eine " \
+                                                "halbe Stunde dauern."
+
     def _since_text(self, t: float) -> str:   # „10:42“, „gestern 22:10“, „24.11. 22:10“
         local, today = datetime.fromtimestamp(t, self.tz), self.now().date()
         if local.date() == today:
@@ -5248,11 +5266,18 @@ class Service:
                 if (d.get("damaged") or {}).pop(notice_id[len("kaputt-"):], None) is None:
                     raise ActionError("Diesen Hinweis gibt es nicht mehr.", 404)
             return {}
-        if notice_id == "sicherung":   # gone until a backup has worked and then fails again
+        if notice_id in ("sicherung", "usb-stick"):   # gone until a backup has worked and then fails again
+            key = "backup_failed" if notice_id == "sicherung" else "stick_failed"
             with self.store.edit() as d:
-                if not d.get("backup_failed"):
+                if not d.get(key):
                     raise ActionError("Diesen Hinweis gibt es nicht mehr.", 404)
-                d["backup_failed"]["ok"] = True
+                d[key]["ok"] = True
+            return {}
+        if notice_id == "zurueck":   # a backup was put back
+            with self.store.edit() as d:
+                if not d.get("restored"):
+                    raise ActionError("Diesen Hinweis gibt es nicht mehr.", 404)
+                d["restored"]["ok"] = True
             return {}
         if notice_id.startswith("neustart-"):   # silent since a restart of Zigbee2MQTT: gone until the next one
             with self._care_lock:

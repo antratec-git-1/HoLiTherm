@@ -13,6 +13,7 @@ import shutil
 import socket
 import socketserver
 import time
+from contextlib import suppress
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -23,6 +24,7 @@ from .access import COOKIE, SetupAccess
 from .backup import Backups, SavedFile
 from .kamera import Cameras, Live
 from .remote import Remote
+from .restore import Restore, Upload
 from .service import ActionError, Service
 from .support import Download, Support
 from .update import Updater
@@ -34,7 +36,9 @@ WEB_DIR = (Path(__file__).resolve().parent.parent / "web").resolve()
 mimetypes.add_type("font/woff2", ".woff2")   # the font in web/fonts – older Pythons and slim images do not know it
 MAX_BODY = 256 * 1024
 VIEWER_PATIENCE = 10.0   # seconds a browser may take nothing of a live picture before the app ends it (a phone gone to sleep)
-SAVE_PATIENCE = 60.0     # … and nothing of a file it saves
+SAVE_PATIENCE = 60.0     # … and nothing of a file it saves, or how long one it sends may stop
+UPLOAD = "/api/backup/upload"   # the one request whose body is a file
+DRAIN = 64 << 20         # of a file that is refused, the rest is still taken in up to here (_drain)
 PUBLIC, SETUP = True, False   # PUBLIC: usable from the simple view without PIN
 # When someone switches the light is none of the protocol's business: these requests go to the detailed log only
 # (failures are logged as always)
@@ -43,7 +47,7 @@ QUIET = re.compile(r"/api/(rooms/[\w\-]+/light(/dim)?|lights/(all|(0x[0-9a-f]{16
 PREVIEW = re.compile(r"/api/cameras/[\w\-]+/preview")
 
 
-def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c: Cameras, k: Backups):
+def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c: Cameras, k: Backups, y: Restore):
     h = r"([\w:.\-]+)"  # heater id (serial number or host:<ip>)
     i = r"([\w\-]+)"    # room / plan id
     x = r"(0x[0-9a-f]{16})"   # a Zigbee device: its IEEE address
@@ -149,9 +153,16 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c
         ("POST", r"/api/update/check", lambda m, b, r: u.check(), SETUP),
         ("POST", r"/api/update/start", lambda m, b, r: u.start(), SETUP),
         ("POST", r"/api/backup/make", lambda m, b, r: k.make(), SETUP),   # „Jetzt sichern“
+        ("POST", r"/api/backup/sticks", lambda m, b, r: k.sticks(), SETUP),   # the USB sticks at the Pi …
+        ("PUT", r"/api/backup/stick", lambda m, b, r: k.set_stick(b), SETUP),   # … and the one that gets the copies
         ("PUT", r"/api/backup/password", lambda m, b, r: k.set_password(b), SETUP),
         ("POST", r"/api/backup/prepare", lambda m, b, r: k.prepare(), SETUP),   # „Sicherung speichern“ …
         ("GET", r"/api/backup/([0-9a-f]{16})", lambda m, b, r: k.download(m[1]), SETUP),   # … and here is the file
+        ("POST", UPLOAD, lambda m, b, r: r.take_file(y.take), SETUP),   # „Zurückspielen“: such a file,
+        ("POST", r"/api/backup/open", lambda m, b, r: y.open(b), SETUP),   # … what is in it – or in one on the Pi –
+        ("POST", r"/api/backup/restore", lambda m, b, r: y.put_back(b), SETUP),   # … and off we go
+        ("POST", r"/api/backup/again", lambda m, b, r: y.again(), SETUP),   # the programs that are missing afterwards
+        ("POST", r"/api/backup/leave", lambda m, b, r: y.leave(), SETUP),
         ("GET", r"/api/wifi", lambda m, b, r: w.view(r.local_ip()), SETUP),
         ("POST", r"/api/wifi/scan", lambda m, b, r: w.scan(b, r.local_ip()), SETUP),
         ("POST", r"/api/wifi/connect", lambda m, b, r: w.connect(b, r.local_ip()), SETUP),
@@ -200,16 +211,18 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c
 
 def make_handler(service: Service, password: str | None = None, access: SetupAccess | None = None,
                  updater: Updater | None = None, wifi: Wifi | None = None, remote: Remote | None = None,
-                 zigbee: Zigbee | None = None, support: Support | None = None, backups: Backups | None = None):
+                 zigbee: Zigbee | None = None, support: Support | None = None, backups: Backups | None = None,
+                 restore: Restore | None = None):
     updater = updater or Updater(None)   # without it: no update button (e.g. on the Mac or in Docker)
     wifi = wifi or Wifi(None)            # without it: no WLAN setup
     remote = remote or Remote(None)      # without it: no remote maintenance
     zigbee = zigbee or Zigbee(None)      # without it: no Zigbee programs
     support = support or Support(service, updater, wifi, remote, zigbee, password=bool(password))   # without system logs
     backups = backups or Backups(service)   # without them: a page that says why
+    restore = restore or Restore(backups, zigbee, updater)
     if service.cameras is None:          # without them: no cameras
         service.attach_cameras(Cameras(service.store, remote=remote))
-    routes = _routes(service, updater, wifi, remote, zigbee, support, service.cameras, backups)
+    routes = _routes(service, updater, wifi, remote, zigbee, support, service.cameras, backups, restore)
     access = access or SetupAccess(service.store)
     expected_auth = ("Basic " + base64.b64encode(f"heizung:{password}".encode()).decode()) if password else None
 
@@ -312,7 +325,7 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
             result["update"] = updater.status()   # also shown to residents: "the app restarts in a moment"
             result["remote"] = remote.summary(self.local_ip())   # residents see when remote maintenance is on
             result["logs"] = support.view()   # the helper's e-mail address for „Protokoll speichern“
-            result["backup"] = backups.view()
+            result["backup"], result["restore"] = backups.view(), restore.view()
             return result
 
         def local_ip(self) -> str | None:
@@ -377,10 +390,12 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
                 if verb != method or not match:
                     continue
                 if not public and not access.allowed(self._token()):
+                    if path == UPLOAD:
+                        self._drain(_Counted(self.rfile), self._length())
                     self._json(403, {"error": "Für die Einrichtung bitte zuerst die PIN eingeben.", "pin_required": True})
                     return
                 try:
-                    body = self._read_body()
+                    body = {} if path == UPLOAD else self._read_body()
                     result = fn(match, body, self)
                     if isinstance(result, Live):   # a camera
                         self._stream(result)
@@ -403,8 +418,11 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
                 return
             self._json(404, {"error": "unbekannte Adresse"})
 
+        def _length(self) -> int:
+            return int(self.headers.get("Content-Length") or 0)
+
         def _read_body(self) -> dict:
-            length = int(self.headers.get("Content-Length") or 0)
+            length = self._length()
             if length > MAX_BODY:
                 raise ValueError("Anfrage zu groß")
             if not length:
@@ -413,6 +431,22 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
             if not isinstance(body, dict):
                 raise ValueError("JSON-Objekt erwartet")
             return body
+
+        def take_file(self, take) -> dict:
+            """„Sicherung aus einer Datei“: the body as it comes in. take(Upload) may refuse it in the middle."""
+            source, size = _Counted(self.rfile), self._length()
+            self.connection.settimeout(SAVE_PATIENCE)
+            try:
+                return take(Upload(source, size, self.headers.get("Content-Type") or ""))
+            finally:
+                self._drain(source, size)
+
+        def _drain(self, source: _Counted, size: int) -> None:
+            """What is left of a body nobody wants. Only then a browser reads our answer – else it says „connection lost“."""
+            with suppress(OSError):
+                self.connection.settimeout(SAVE_PATIENCE)
+                while source.taken < min(size, DRAIN) and source.read(min(size - source.taken, 1 << 16)):
+                    pass
 
         def _static(self, path: str) -> None:
             name = "index.html" if path in ("", "/") else path.lstrip("/")
@@ -451,6 +485,18 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
     return Handler
 
 
+class _Counted:
+    """A request's body that knows how much of it was read."""
+
+    def __init__(self, source):
+        self.source, self.taken = source, 0
+
+    def read(self, size: int) -> bytes:
+        piece = self.source.read(size)
+        self.taken += len(piece)
+        return piece
+
+
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
 
@@ -464,6 +510,7 @@ class _Server(ThreadingHTTPServer):
 def make_server(service: Service, host: str, port: int, password: str | None = None,
                 updater: Updater | None = None, wifi: Wifi | None = None,
                 remote: Remote | None = None, zigbee: Zigbee | None = None,
-                support: Support | None = None, backups: Backups | None = None) -> ThreadingHTTPServer:
+                support: Support | None = None, backups: Backups | None = None,
+                restore: Restore | None = None) -> ThreadingHTTPServer:
     return _Server((host, port), make_handler(service, password, SetupAccess(service.store), updater, wifi, remote, zigbee,
-                                              support, backups))
+                                              support, backups, restore))

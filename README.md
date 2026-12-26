@@ -292,8 +292,8 @@ wartet die App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als 
 - **System** (Tab, ab 0.5.30): alles, was HoLiTherm selbst betrifft. In 0.5.29 waren das die beiden Tabs „Protokoll und
   Update“ und „Über“, davor nur „Über“.
   - **Update:** nach Updates suchen und aktualisieren – siehe [Installation](#installation-auf-dem-raspberry-pi).
-  - **Sicherung** (ab 0.5.34): jede Nacht von selbst, auf Knopfdruck, und zum Mitnehmen auf Handy oder PC – siehe
-    [Sicherung](#sicherung).
+  - **Sicherung** (ab 0.5.34): jede Nacht von selbst, auf Knopfdruck, und zum Mitnehmen auf Handy oder PC; ab 0.5.35
+    auch als Kopie auf einem USB-Stick am Pi und zum Zurückspielen – siehe [Sicherung](#sicherung).
   - **Protokoll:** die E-Mail-Adresse des Helfers eintragen, das ausführliche Protokoll für 24 Stunden einschalten,
     selbst ein Protokoll speichern – siehe [Protokoll](#protokoll-wenn-etwas-schiefgeht).
   - **Aussehen** (ab 0.5.22): eines von sieben Farbschemas für alle, die die App öffnen, und hell oder dunkel für das
@@ -365,6 +365,8 @@ Adresse an – z. B. `http://holitherm.local`.
   auch die App nicht bestimmen; *Nach Updates suchen* prüft die Unterschrift genauso und zeigt nur an. Im
   Datenordner folgt root keinen Verweisen (Symlinks). Meldungen: `journalctl -u holitherm-update`.
   Der Befehl oben (Erstinstallation) prüft nichts: er holt `main` direkt von GitHub.
+- **Neue Speicherkarte oder neuer Pi:** wie oben installieren, dann die Sicherung zurückspielen – siehe [Neue
+  Speicherkarte oder neuer Pi](#neue-speicherkarte-oder-neuer-pi).
 - **Daten vom Mac übernehmen** (Heizungen mit Tokens, Räume, Pläne, PIN):
   ```bash
   # auf dem Mac, im App-Ordner:
@@ -1762,18 +1764,19 @@ gleich.
 ## Sicherung
 
 Geht die Speicherkarte des Pi kaputt, wäre ohne Sicherung alles weg: Räume, Heizpläne, Verlauf, angelernte Geräte. Ab
-0.5.34 legt HoLiTherm deshalb von selbst Sicherungen an. Sie stehen unter **Einrichtung › System › Sicherung**:
+0.5.34 legt HoLiTherm deshalb von selbst Sicherungen an, ab 0.5.35 lassen sie sich in der App auch zurückspielen. Alles
+dazu steht unter **Einrichtung › System › Sicherung**:
 
 - **Wann:** jede Nacht um 3:10 Uhr. War der Pi da aus, holt er es nach, sobald er zehn Minuten läuft. Dazu eine vor
-  jedem Update und eine, wenn jemand **Jetzt sichern** drückt.
-- **Welche bleiben:** die der letzten sieben Nächte, davor je eine aus vier Wochen, dazu die drei neuesten von Hand und
-  die drei neuesten vor einem Update. Es zählt die Anzahl, nicht das Alter: War der Pi wochenlang aus, gehen danach
-  nicht alle auf einmal.
+  jedem Update, eine vor jedem Zurückspielen und eine, wenn jemand **Jetzt sichern** drückt.
+- **Welche bleiben:** die der letzten sieben Nächte, davor je eine aus vier Wochen, dazu die drei neuesten von Hand, die
+  drei neuesten vor einem Update und die zwei neuesten vor dem Zurückspielen. Es zählt die Anzahl, nicht das Alter: War
+  der Pi wochenlang aus, gehen danach nicht alle auf einmal.
 - **Darin:** Räume, Heizpläne, Namen, Einstellungen und PIN; die Heizungen mit ihren Tokens; Verlauf, Strom und
   Durchgänge; die Kameras mit ihren Zugangsdaten; das Zigbee-Netz mit allen angelernten Geräten; das Thread- und das
   Matter-Netz; das Passwort fürs Heimnetz aus `/etc/default/holitherm`.
-- **Nicht darin:** das WLAN und sein Passwort, die Anmeldung bei Tailscale, das Protokoll und die Programme selbst. Die
-  lädt ein neuer Pi aus dem Internet.
+- **Nicht darin:** das WLAN und sein Passwort, die Anmeldung bei Tailscale, das Protokoll, das Passwort der Sicherung
+  selbst und die Programme. Die lädt ein neuer Pi aus dem Internet.
 - **Klappt es nicht** (etwa weil die Speicherkarte voll ist), steht der Grund auf der Seite, und nach drei Tagen auch
   als Hinweis auf dem Startbild und unter *Haustechnik*.
 - **Auf Handy oder PC speichern:** Die Sicherungen liegen auf derselben Speicherkarte wie alles andere. Gegen eine
@@ -1788,25 +1791,103 @@ Geht die Speicherkarte des Pi kaputt, wäre ohne Sicherung alles weg: Räume, He
   sudo python3 /opt/holitherm/current/install.py --reset-backup-password
   ```
   Die Sicherungen auf dem Pi brauchen kein Passwort. Dateien von vorher öffnet nur das alte.
-- **Zurückspielen:** Den Knopf dafür bringt die nächste Version. Die Sicherungen von 0.5.34 gelten dann auch.
-- **Wie es abgesichert ist:** wie beim Update-Knopf. Vieles davon darf die App gar nicht lesen, etwa den Schlüssel des
-  Zigbee-Netzes. Sie legt nur eine Anfrage in ihren Datenordner; der Dienst `holitherm-sicherung` (root, ohne Zugang zum
-  Netz) macht die Sicherung, liest sie zur Probe bis zum letzten Byte und legt sie nach `/var/lib/holitherm-sicherung`.
-  Den Ordner liest nur root. Verweisen (Symlinks) folgt er nicht. Verschlüsselt sind die Sicherungen dort nicht: Wer die
-  Speicherkarte in der Hand hat, kommt auch so an alles. Speichern und Passwort gehören zur Einrichtung. Ohne PIN kann
-  das jeder im Heimnetz, auch das erste Passwort festlegen und die Datei mitnehmen – darum lieber eine **PIN
-  festlegen**. Meldungen: `journalctl -u holitherm-sicherung`.
+- **Nur auf dem Pi:** Wer die App ohne Installationsbefehl laufen lässt (Mac, Docker), kopiert den Ordner `data` und die
+  Datei `heizungen.conf` selbst an einen anderen Ort.
+
+### Kopie auf einen USB-Stick
+
+Ab 0.5.35 kommt auf Wunsch jede Nacht auch eine Kopie auf einen USB-Stick, der am Pi steckt. Dann liegt sie schon
+woanders, wenn die Speicherkarte kaputtgeht, und niemand muss daran denken.
+
+- **Einrichten:** Stick an den Pi stecken, **USB-Stick einrichten …**, in der Liste den richtigen antippen, **Diesen
+  nehmen**. Ist noch kein Passwort festgelegt, fragt die App zuerst danach: Die Kopien sind verschlüsselt wie die
+  Dateien auf dem Handy. Die erste entsteht sofort.
+- **Was darauf kommt:** die Sicherung der Nacht und jede, die **Jetzt sichern** anlegt. Alte Kopien löscht der Pi nach
+  derselben Regel wie die auf seiner Speicherkarte. Reicht der Platz nicht, geht die älteste früher.
+- **Welche Sticks gehen:** formatiert mit FAT32 oder exFAT, so wie man sie kauft, dazu ext4 (Linux). NTFS geht nicht.
+  HoLiTherm formatiert nie einen Stick und lässt alles in Ruhe, was sonst darauf liegt; seine Kopien stehen im Ordner
+  `HoLiTherm`. Ein Laufwerk, von dem der Pi selbst startet, steht zwar in der Liste, lässt sich aber nicht wählen.
+- **Abziehen** geht jederzeit, nur nicht gerade während gesichert wird: Der Stick ist bloß für den Moment einer Kopie
+  angemeldet. Fehlt er, wenn eine fällig ist, holt der Pi sie nach, sobald er wieder steckt; er sieht jede Stunde nach.
+- **Klappt es nicht** – der Stick fehlt, ist voll, schreibgeschützt oder kaputt –, steht der Grund auf der Seite, und
+  nach drei Tagen auch als Hinweis auf dem Startbild und unter *Haustechnik*. Jede Kopie liest der Pi zur Probe vom
+  Stick zurück; so fällt auch einer auf, der nur vorgibt zu speichern.
+- **Nicht mehr benutzen** beendet es. Was auf dem Stick liegt, bleibt dort.
+
+### Zurückspielen
+
+Ab 0.5.35 bringt dieselbe Seite eine Sicherung zurück. Es geht mit jeder aus der Liste auf dem Pi (**Zurückspielen …**),
+mit einer Datei von Handy oder PC (**Datei auswählen …**) und mit einer Kopie vom USB-Stick (**Vom USB-Stick …**). Für
+die beiden letzten braucht es das Passwort, das galt, als sie entstanden. Auch die Sicherungen von 0.5.34 gelten.
+
+1. Die App zeigt, was in der Sicherung steckt – von wann sie ist, wie viele Räume, Heizpläne, Zigbee-Geräte und Kameras
+   –, und fragt noch einmal.
+2. Der Pi sichert zuerst den jetzigen Stand, dann legt er die Dateien an ihren Platz und startet HoLiTherm neu. Das
+   dauert ein bis zwei Minuten, und die Seite lädt danach von selbst neu. Die Heizungen heizen in der Zeit weiter.
+3. Auf dem Startbild steht dann, von wann die Sicherung war, bis jemand **OK** tippt.
+
+- **Was weg ist:** alles, was seit der Sicherung dazukam, auch danach angelernte Geräte. Der Stand von vorher bleibt
+  aber als eigene Sicherung in der Liste („vor dem Zurückspielen“).
+- **Was bleibt, wie es hier ist:** eine PIN und ein Passwort fürs Heimnetz, die an diesem Pi gesetzt sind; wer über die
+  [Fernhilfe](#fernhilfe-nur-wenn-die-bewohner-es-erlauben) hereinschauen darf; das WLAN, die Anmeldung bei Tailscale,
+  das Passwort der Sicherung und die Wahl des USB-Sticks. Auf demselben Pi bleiben auch Verlauf, Strom und Durchgänge,
+  wenn seit der Sicherung nur etwas dazukam.
+- **Startet HoLiTherm mit der Sicherung nicht,** holt der Pi von selbst den Stand von vorher zurück und sagt es.
+  Dasselbe tut er, wenn unterwegs etwas anderes schiefgeht.
+- **Fällt der Strom aus,** beginnt der Pi nach dem nächsten Start noch einmal von vorn und bringt es zu Ende. Nach drei
+  Abbrüchen holt er den Stand von vorher zurück.
+
+### Neue Speicherkarte oder neuer Pi
+
+1. Raspberry Pi OS auf die neue Karte bringen und HoLiTherm wie beim ersten Mal
+   [installieren](#installation-auf-dem-raspberry-pi).
+2. Den Zigbee-Stick und, falls vorhanden, den Thread-Stick an den Pi stecken. Mit demselben Zigbee-Stick bleiben die
+   Geräte angelernt. Ein anderer übernimmt das Netz auch; einzelne Geräte können dann aber neu angelernt werden müssen.
+3. In der App *Einrichtung › System › Sicherung* öffnen und die Datei oder die Kopie vom USB-Stick zurückspielen.
+4. Danach richtet der Pi der Reihe nach die Programme ein, die dazugehören: Zigbee, Thread-Router, Matter, Kameras. Er
+   lädt sie aus dem Internet; das kann eine halbe Stunde dauern. Die Karte **Programme** zeigt, wie weit er ist. Klappt
+   eines nicht, etwa weil ein Stick noch nicht steckt, macht er mit den anderen weiter; dann **Noch einmal versuchen**
+   oder **Weglassen**.
+5. Das Passwort der Sicherung und den USB-Stick neu einrichten, bei Bedarf auch die
+   [Fernwartung](#fernwartung-tailscale).
+
+**Den alten Pi vorher ausschalten.** Zwei Pis mit denselben Daten würden dieselben Heizungen steuern und einander im
+Zigbee-Netz stören.
+
+### Wie die Sicherung abgesichert ist
+
+- **Rechte:** wie beim Update-Knopf. Vieles davon darf die App gar nicht lesen, etwa den Schlüssel des Zigbee-Netzes.
+  Sie legt nur eine Anfrage in ihren Datenordner; der Dienst `holitherm-sicherung` (root, ohne Zugang zum Netz) macht
+  die Sicherung, liest sie zur Probe bis zum letzten Byte und legt sie nach `/var/lib/holitherm-sicherung`. Den Ordner
+  liest nur root. Verweisen (Symlinks) folgt er nicht. Verschlüsselt sind die Sicherungen dort nicht: Wer die
+  Speicherkarte in der Hand hat, kommt auch so an alles.
+- **Was hereinkommt:** Zurück spielt der Dienst `holitherm-einspielen`. Eine Sicherung kann von überallher kommen,
+  deshalb nimmt er nur die Dateien an, die HoLiTherm selbst hineinlegt; steckt irgendetwas anderes darin, lehnt er sie
+  ganz ab. Programme kommen nie aus der Sicherung, und aus `/etc/default/holitherm` nur das Passwort fürs Heimnetz. Dass
+  die Seite von Zigbee2MQTT ausbleibt und es keine fremden Programmteile lädt, bestimmt ab 0.5.35 sein Dienst und nicht
+  mehr seine Einstellungsdatei. Deshalb startet Zigbee2MQTT beim Update auf 0.5.35 einmal neu; Zigbee-Geräte antworten
+  dann etwa eine halbe Minute nicht.
+- **Wer es darf:** Speichern, Zurückspielen, Passwort und USB-Stick gehören zur Einrichtung. Ohne PIN kann das jeder im
+  Heimnetz, auch das erste Passwort festlegen und die Datei mitnehmen – darum lieber eine **PIN festlegen**. Meldungen:
+  `journalctl -u holitherm-sicherung -u holitherm-einspielen`.
 - **Die Datei** lässt sich notfalls auch ohne HoLiTherm öffnen: eine Zeile `HoLiTherm-Sicherung 1`, eine Zeile JSON
   (Datum, Version, `kdf`, `nonce`, `check`), dann ein `tar.gz`, verschlüsselt mit AES-256-GCM, und die 16 Bytes der
   Prüfsumme, die auch beide Zeilen schützt. Der Schlüssel sind die ersten 32 von 64 Bytes aus scrypt über das Passwort
   mit den Werten unter `kdf`. Das macht `unlock_backup` in `install.py`.
-- **Schnittstelle:** `POST /api/backup/make`, `PUT /api/backup/password` mit `password` (und `old`),
-  `POST /api/backup/prepare`, danach `GET /api/backup/<id>`; der Stand steht in `/api/state` unter `backup`.
-- **Nur auf dem Pi:** Wer die App ohne Installationsbefehl laufen lässt (Mac, Docker), kopiert den Ordner `data` und die
-  Datei `heizungen.conf` selbst an einen anderen Ort.
-- **Geprüft** am 26.12.2026 in einem Linux wie auf dem Pi (Debian 13, 64-Bit-ARM), mit dem echten Matter-Programm, aber
-  ohne Zigbee: sichern, Passwort, speichern, wieder öffnen, eine ganz volle Speicherkarte und die Sicherung vor einem
-  Update. **Noch nicht geprüft:** ein echter Pi mit seinem Zigbee-Netz und das Speichern auf einem echten Handy.
+- **Schnittstelle:** `POST /api/backup/make`, `PUT /api/backup/password` mit `password` (und `old`), `POST
+  /api/backup/prepare`, danach `GET /api/backup/<id>`. Zurück: `POST /api/backup/upload` (die Datei selbst,
+  `application/octet-stream`), `POST /api/backup/open` mit `backup` (Nummer) oder mit `file` und `password` (vom Stick
+  dazu `stick`), dann `POST /api/backup/restore` mit `opened`; für die Programme danach `POST /api/backup/again` und
+  `POST /api/backup/leave`. USB-Stick: `POST /api/backup/sticks` und `PUT /api/backup/stick` mit `stick` (`null`: keiner
+  mehr). Der Stand steht in `/api/state` unter `backup` und `restore`.
+- **Geprüft** am 26.12.2026 in einem Linux wie auf dem Pi (Debian 13, 64-Bit-ARM), mit dem echten Matter- und
+  Kamera-Programm, aber ohne Zigbee: sichern, Passwort, speichern, eine volle Speicherkarte; zurückspielen aus der
+  Liste, aus einer großen Datei und vom USB-Stick, auch in ein leeres HoLiTherm; neunmal war dabei mittendrin der Strom
+  weg, und jedes Mal stand danach genau der Stand der Sicherung da; eine Sicherung, mit der HoLiTherm nicht startet. Die
+  USB-Sticks waren nachgebaut (FAT32, exFAT und ext4), auch voll, schreibgeschützt und mitten im Schreiben abgezogen.
+  Sicherungen angelegt hat seit 0.5.34 auch ein echter Pi mit seinem Zigbee-Netz. **Noch nicht geprüft:** das
+  Zurückspielen auf einem echten Pi mit Zigbee-Netz, ein echter USB-Stick, ein anderer Zigbee-Stick und das Speichern
+  auf einem echten Handy.
 
 ### Sicher speichern: wenn der Strom ausfällt
 
@@ -2086,9 +2167,16 @@ Dateien, Dateien, die sich gerade ändern, welche Sicherungen bleiben, auch mit 
 veröffentlichten Beispielen, jede Veränderung der Datei, das Passwort, die Nacht, tagelange Fehlschläge und das
 Speichern im Browser. Ob eine Speicherkarte hält, was sie dem Pi meldet, prüfen die Tests nicht.
 
+Das Zurückspielen (ab 0.5.35) prüft `tests/test_restore.py`, ebenfalls mit dem echten Teil von `install.py`: aus der
+Liste, aus einer Datei und auf einem anderen Pi; was dabei bleibt, wie es hier ist; Dateien, die keine Sicherung sind
+oder Fremdes mitbringen; einen Stromausfall nach jedem einzelnen Schritt; den Weg zurück, wenn HoLiTherm nicht startet;
+und die Programme, die danach noch fehlen. Die Kopie auf dem USB-Stick prüft `tests/test_usb_stick.py` mit
+nachgebildeten Laufwerken (`tests/fake_usb.py`): welche angeboten werden, welche Kopien bleiben, abgezogene, volle,
+schreibgeschützte und unehrliche Sticks, der Hinweis nach drei Tagen und die Seite dazu. Einen echten Stick und das
+echte Einhängen kennen die Tests nicht.
+
 ## Ideen für später
 
-- Sicherung, Teil 2: zurückspielen (kommt als Nächstes) und jede Nacht auch auf einen USB-Stick am Pi.
 - Paket für das NAS (Docker); automatische Updates (nur freigegebener Versionen).
 - Raum-Ansicht, Teil 2: von *Haustechnik* in den Raum (nach PIN); der Strom des Raums (heute, Woche).
 - Verbrauch: die Zähler des Hauses – Strom, Gas und Wasser –, optisch gelesen mit einem Lesekopf oder Aufsatz am Zähler.

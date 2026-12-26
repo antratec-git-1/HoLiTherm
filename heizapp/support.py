@@ -191,11 +191,12 @@ class SystemLog(RootJob):
 # ---------------------------------------------------------------------- „Protokoll speichern“
 class Support:
     def __init__(self, service: Service, updater=None, wifi=None, remote=None, zigbee=None,
-                 syslog_dir: str | os.PathLike | None = None, password: bool = False, poll: float = 0.25, backups=None):
+                 syslog_dir: str | os.PathLike | None = None, password: bool = False, poll: float = 0.25, backups=None,
+                 restore=None):
         self.service, self.store = service, service.store
         self.updater, self.wifi, self.remote, self.zigbee = updater, wifi, remote, zigbee
         self.syslog = SystemLog(syslog_dir, poll)
-        self.backups = backups
+        self.backups, self.restore = backups, restore
         self.password = password
         self.started = _now()
         self._busy = threading.Lock()     # one file is put together at a time
@@ -395,6 +396,8 @@ class Support:
             + (" · E-Mail-Adresse eingetragen" if detail["email"] else ""))
         if self.backups:
             add(f"Sicherungen:          {self.backups.summary()}")
+        if self.restore and self.restore.supported:
+            add(f"Zurückgespielt:       {self.restore.summary()}")
 
         heaters = state["heaters"]
         rooms = {r["id"]: r for r in state["rooms"]}

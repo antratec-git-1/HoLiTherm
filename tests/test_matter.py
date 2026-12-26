@@ -173,7 +173,7 @@ class ConnectionTest(Base):
         self.net.stop()
         thread.join(2)
         self.assertFalse(thread.is_alive())
-        self.assertEqual(self.program.sessions, [])
+        until(lambda: not self.program.sessions)   # the program sees it a moment later
 
     def test_messages_that_make_no_sense(self):
         self.connect(plug(on=True, watts=5, wh=10))

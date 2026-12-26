@@ -27,6 +27,7 @@ from heizapp.backup import Backups  # noqa: E402
 from heizapp.kamera import LOGINS, Cameras, Program  # noqa: E402
 from heizapp.matter_net import MatterNet  # noqa: E402
 from heizapp.remote import Remote  # noqa: E402
+from heizapp.restore import Restore  # noqa: E402
 from heizapp.server import make_server  # noqa: E402
 from heizapp.service import Service  # noqa: E402
 from heizapp.store import ConfigError, DataStore  # noqa: E402
@@ -106,14 +107,17 @@ def main() -> int:
     service.attach_matter(zigbee.matter)   # and the plugs and lamps paired in the Matter program are the app's
     service.attach_cameras(Cameras(service.store, camera, remote, Path(args.data).resolve().with_name(LOGINS)))
     backups = Backups(service, args.backup_dir, remote.device)
-    support = Support(service, updater, wifi, remote, zigbee, args.syslog_dir, password=bool(password), backups=backups)
+    restore = Restore(backups, zigbee, updater)
+    support = Support(service, updater, wifi, remote, zigbee, args.syslog_dir, password=bool(password), backups=backups,
+                      restore=restore)
     describe(service, updater, wifi, remote, zigbee, support, password)
     service.start()
     remote.start()   # looks at Tailscale once, in the background
     zigbee.start()   # looks at the Zigbee programs once, in the background – and for the Matter program
     support.start()  # an Ausführliches Protokoll that was switched on goes on until its end
     backups.start()  # every night
-    server = make_server(service, args.host, args.port, password, updater, wifi, remote, zigbee, support, backups)
+    restore.start()  # one was put back? Then the app sees to what is still missing
+    server = make_server(service, args.host, args.port, password, updater, wifi, remote, zigbee, support, backups, restore)
     log.info("%s %s läuft auf http://%s:%d – Protokoll: %s", APP_NAME, __version__, args.host, args.port,
              logs.files()[-1] if logs.files() else "nur auf der Konsole")
     reason = "beendet"
@@ -128,6 +132,7 @@ def main() -> int:
         service.stop()
         support.stop()
         backups.stop()
+        restore.stop()
         zigbee.stop()
         server.server_close()
         log.info("%s %s", APP_NAME, reason)

@@ -238,7 +238,7 @@ class MakeTest(Base):
             (self.data / "data/data.json").write_text(text)
             status = self.ask("make", kind="auto")
             self.assertEqual(status["state"], "failed", text)
-            self.assertIn("nicht lesbar", status["message"])
+            self.assertEqual(status["message"], "In dieser Sicherung ist data.json beschädigt.")
             self.assertEqual(len(install.backups(self.root)), 1)
         self.assertEqual([p.name for p in self.base.glob(".*")], [])
 
@@ -284,7 +284,9 @@ class CheckTest(Base):
         return path
 
     def test_what_is_one(self):
-        self.assertEqual(install.check_backup(self.archive(self.ABOUT, self.DATA, ("zigbee/database.db", b"x"))), {"format": 1})
+        self.assertEqual(install.check_backup(self.archive(self.ABOUT, self.DATA, ("zigbee/database.db", b"x"))),
+                         {"format": 1, "inside": {"size": 16, "rooms": 0, "plans": 0, "cameras": 0, "pin": False, "login": False,
+                                                  "app": True}})
 
     def test_what_is_none(self):
         for entries in ((), (self.DATA,), (self.DATA, self.ABOUT), (self.ABOUT, self.ABOUT), (self.ABOUT, self.DATA, self.DATA),
@@ -303,7 +305,7 @@ class CheckTest(Base):
         path = self.tmp / "halb.tar.gz"
         for data in (b"", b"PK", whole[:20], whole[:30000], whole[:-9], whole[:20000] + bytes(200) + whole[20200:]):
             path.write_bytes(data)
-            with self.assertRaisesRegex(install.InstallError, "nicht lesbar|keine Sicherung"):
+            with self.assertRaisesRegex(install.InstallError, "beschädigt|keine Sicherung"):
                 install.check_backup(path)
 
 
@@ -445,9 +447,11 @@ class LockTest(Base):
         with self.assertRaisesRegex(install.InstallError, "beschädigt"):    # the head is covered as well
             self.unlock(data.replace(b'"version"', b'"Version"', 1), key)
         for none in (b"", b"irgendwas\n", b"HoLiTherm-Sicherung 1\n", b"HoLiTherm-Sicherung 1\n{}\n", b"PK\x03\x04" + bytes(99),
-                     data.replace(b"Sicherung 1", b"Sicherung 7", 1)):
+                     data.replace(b"Sicherung 1", b"Sicherung x", 1)):
             with self.assertRaisesRegex(install.InstallError, "keine Sicherung"):
                 self.unlock(none, key)
+        with self.assertRaisesRegex(install.InstallError, "neueren Version"):
+            self.unlock(data.replace(b"Sicherung 1", b"Sicherung 7", 1), key)
 
     def test_a_cipher_that_reckons_wrong_locks_nothing(self):
         self.set_password()
@@ -682,8 +686,9 @@ class AppTest(AppBase):
             self.assertEqual(caught.exception.status, 409)
         self.assertNotIn("backup_failed", self.service.store.data)  # nothing is wrong
         self.assertIsNone(self.backups.view()["busy"])
-        with self.backups._alone("status"):                         # over in no time, and nothing for the page
-            self.assertIsNone(self.backups.view()["busy"])
+        for action in ("status", "sticks"):                         # over in no time, and no backup: nothing for the page
+            with self.backups._alone(action):
+                self.assertIsNone(self.backups.view()["busy"], action)
 
     def test_nobody_answers(self):
         self.backups.root.pickup = 0.05
@@ -794,7 +799,7 @@ class NightTest(AppBase):
     def test_an_error_in_the_program_does_not_end_the_watch(self):
         waits = iter([False, False, False, True])
         self.backups._halt = mock.Mock(wait=lambda seconds: next(waits))
-        with mock.patch.object(self.backups, "_order") as order, \
+        with mock.patch.object(self.backups, "order") as order, \
                 mock.patch.object(self.backups, "look", side_effect=ValueError) as look:
             self.backups._watch()
         self.assertEqual((look.call_count, self.exception.call_count), (2, 2))

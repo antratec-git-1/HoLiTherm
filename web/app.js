@@ -80,6 +80,7 @@ const UPDATE_MAX_MS = 6 * 60 * 1000;   // stop waiting for an update after 6 min
 let updateCheck = null;  // "Nach Updates suchen" in "System": {running} | {result} | {error}
 let updateRun = loadUpdateRun();   // update started in this browser: {from: build, at}; survives the reload
 let loadedBuild = null;  // version|commit this page came with – another one answering means: reload
+let loadedRestore;       // the backup that was put back last when this page came – the same goes for another one (watchRestore)
 const pending = {};      // debounced setpoint changes: cardKey -> {temp, timer}
 const busy = new Set();  // cards with a running action
 const sentAt = {};       // cardKey -> Date.now() when every heater took the new temperature: „✓ gesendet“ for a moment
@@ -184,14 +185,14 @@ async function refresh() {
   try {
     state = await api("GET", "api/state");
     stateAt = Date.now();
-    if (watchUpdate()) return;   // a new version answers: the page reloads
+    if (watchUpdate() || watchRestore()) return;   // a new version answers, or a backup is back: the page reloads
     if (useLook(state.look)) recolour();   // someone chose other colours
     useStart(state.start);
     if (view === "start" && !startColor()) showView("home");   // … or switched the start picture off
     const on = state.heaters.filter(h => h.online).length;
     setStatus(`${on}/${state.heaters.length} Heizung(en) online · ${new Date().toLocaleTimeString("de-DE")}`);
     setBanner(updating() ? "Die Heizungs-App wird gerade aktualisiert und ist gleich kurz nicht erreichbar. " +
-      "Die Heizungen heizen weiter." : null, true);
+      "Die Heizungen heizen weiter." : restoring() ? RESTORE_BANNER : null, true);
     showAppInfo(state.app);
     searchAgain();
     powerAgain();
@@ -199,6 +200,7 @@ async function refresh() {
   } catch (e) {
     setStatus("keine Verbindung zur App", true);
     if (updating()) setBanner("Die Heizungs-App startet nach dem Update neu – gleich wieder da. Die Heizungen heizen weiter.", true);
+    else if (restoring()) setBanner(RESTORE_BANNER, true);
     else setBanner("Keine Verbindung zur Heizungs-App. Es wird gleich noch einmal versucht.");
   }
   render();
@@ -523,7 +525,9 @@ let logsEmail = null;   // the e-mail address being typed in Einrichtung › Sys
 
 function fmtBytes(n) {
   if (n == null) return "–";
-  return n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1).replace(".", ",")} MB`;
+  const de = x => x.toFixed(1).replace(".", ",");
+  if (n >= 1e9) return `${de(n / 1e9)} GB`;   // as it says on a stick
+  return n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${de(n / 1048576)} MB`;
 }
 function fmtLocal(iso) {  // "2026-11-01T08:00:01" (the server's local time) -> "01.11.2026, 08:00"
   const d = localTime(iso);
@@ -636,11 +640,14 @@ function logsEmailSave() {
 }
 
 // ------------------------------------------------------------------ Einrichtung › System › Sicherung
-const BACKUP_KINDS = { auto: "automatisch", hand: "von Hand", update: "vor einem Update" };
+const BACKUP_KINDS = { auto: "automatisch", hand: "von Hand", update: "vor einem Update", restore: "vor dem Zurückspielen" };
+const RESTORE_BANNER = "HoLiTherm spielt gerade eine Sicherung zurück und startet dabei neu – in ein bis zwei Minuten ist es " +
+  "wieder da. Die Heizungen heizen weiter.";
 let backupBusy = false;   // „Jetzt sichern“ was tapped here and is not answered yet
 
 function backupCardHTML() {
   const b = state.backup || {}, all = b.backups || [], busy = backupBusy || !!b.busy;
+  const saving = backupBusy || ["make", "save", "stick", "copy"].includes(b.busy);   // else: a backup is being opened, say
   if (!b.supported) return `<div class="card about backup-card">
     <h2>Sicherung</h2>
     <p>Von selbst sichert sich HoLiTherm auf einem Raspberry Pi, der mit dem Installationsbefehl eingerichtet ist.</p>
@@ -648,15 +655,24 @@ function backupCardHTML() {
   </div>`;
   const at = iso => localTime(iso).toLocaleString("de-DE",
     { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
-  const rows = all.map(x => `<li><span>${esc(at(x.at))}</span><span class="muted">${esc(BACKUP_KINDS[x.kind] || "")}</span>
-    <span class="muted">${esc(fmtBytes(x.size))}</span></li>`).join("");
-  return `<div class="card about backup-card">
+  const r = state.restore || {};
+  const rows = all.map(x => `<li><span><b>${esc(at(x.at))}</b><small class="muted">${esc([BACKUP_KINDS[x.kind],
+    fmtBytes(x.size)].filter(Boolean).join(" · "))}</small></span>
+    <button class="small" data-action="backup-restore" data-id="${esc(x.id)}" ${busy ? "disabled" : ""}>Zurückspielen …</button>
+    </li>`).join("");
+  if (r.running) return `<div class="card about backup-card">
+    <h2>Sicherung</h2>
+    <p class="searching"><b>Eine Sicherung wird zurückgespielt …</b></p>
+    <p class="muted">Das dauert ein bis zwei Minuten. HoLiTherm startet dabei neu, danach lädt diese Seite von selbst neu. Die
+      Heizungen heizen in der Zeit ganz normal weiter. Bitte den Pi so lange nicht ausschalten.</p>
+  </div>`;
+  return `${restoredCardHTML(r)}<div class="card about backup-card">
     <h2>Sicherung</h2>
     <p>Jede Nacht legt HoLiTherm eine Sicherung an: Räume, Heizpläne, Verlauf, Zugangsdaten und die angelernten Geräte.</p>
     ${b.failed ? `<p class="error-text">Seit ${esc(at(b.failed.since))} klappt das nicht: ${esc(b.failed.why)}</p>` : ""}
     ${all.length ? `<p class="${b.failed ? "" : "backup-ok"}">Letzte Sicherung: ${esc(agoText(all[0].at))}</p>`
       : b.failed ? "" : `<p class="muted">Noch keine – die erste entsteht in den nächsten Minuten von selbst.</p>`}
-    <button data-action="backup-make" ${busy ? "disabled" : ""}>${busy ? "Wird gerade gesichert …" : "Jetzt sichern"}</button>
+    <button data-action="backup-make" ${busy ? "disabled" : ""}>${saving ? "Wird gerade gesichert …" : "Jetzt sichern"}</button>
     ${all.length ? `<details data-keep="backups"><summary>${all.length === 1 ? "Die Sicherung" : `Alle ${all.length} Sicherungen`}
       auf dem Pi</summary><ul class="backup-list">${rows}</ul></details>` : ""}
   </div>
@@ -671,7 +687,64 @@ function backupCardHTML() {
       </div>`
     : `<p>Ein Passwort schützt die Datei, denn darin stehen auch Zugangsdaten.</p>
       <button class="primary" data-action="backup-password">Passwort festlegen …</button>`}
-    <p class="hint">Den Knopf zum Zurückspielen bringt die nächste Version.</p>
+  </div>
+  ${stickCardHTML(b.stick, busy, at)}
+  <div class="card about backup-card">
+    <h2>Zurückspielen</h2>
+    <p>Nach einem Defekt holt eine Sicherung alles zurück: Räume, Heizpläne, Verlauf und die angelernten Geräte. Nimm eine aus der
+      Liste oben oder eine, die du woanders gespeichert hast.</p>
+    <div class="backup-buttons">
+      <button data-action="backup-file" ${busy ? "disabled" : ""}>Datei auswählen …</button>
+      <button data-action="restore-stick" ${busy ? "disabled" : ""}>Vom USB-Stick …</button>
+    </div>
+  </div>`;
+}
+
+function stickCardHTML(s, busy, at) {   // the USB stick that gets a copy of every backup
+  if (!s) return `<div class="card about backup-card">
+    <h2>USB-Stick am Pi</h2>
+    <p>Auf Wunsch kommt jede Nacht eine Kopie auf einen USB-Stick, der am Pi steckt. Dort ist sie noch da, wenn die Speicherkarte
+      kaputtgeht.</p>
+    <button data-action="stick-setup" ${busy ? "disabled" : ""}>USB-Stick einrichten …</button>
+  </div>`;
+  return `<div class="card about backup-card">
+    <h2>USB-Stick am Pi</h2>
+    <p>Jede Nacht kommt eine Kopie auf diesen Stick: ${esc(stickText(s))}</p>
+    ${s.trouble ? `<p class="error-text">Seit ${esc(at(s.trouble.since))} klappt das nicht: ${esc(s.trouble.why)}</p>` : ""}
+    ${s.last ? `<p class="${s.trouble ? "" : "backup-ok"}">Letzte Kopie: ${esc(agoText(s.last))}</p>` : ""}
+    <p class="muted">Abziehen kannst du ihn, solange nicht gerade gesichert wird. Steckt er wieder, kommt die nächste Kopie von
+      selbst.</p>
+    <div class="backup-buttons">
+      <button data-action="stick-setup" ${busy ? "disabled" : ""}>Anderer Stick …</button>
+      <button data-action="stick-off" ${busy ? "disabled" : ""}>Nicht mehr benutzen</button>
+    </div>
+  </div>`;
+}
+
+function stickText(s) { return [s.name, s.label && `„${s.label}“`, s.size && fmtBytes(s.size)].filter(Boolean).join(" · "); }
+
+function restoredCardHTML(r) {   // after one was put back: what went wrong, or the programs the Pi still sets up
+  if (r.failed) return `<div class="card about backup-card">
+    <h2>Zurückspielen</h2>
+    <p class="error-text">Das hat nicht geklappt: ${esc(r.failed)}</p>
+    <button data-action="notice-ok" data-notice="zurueck">OK</button>
+  </div>`;
+  const steps = r.steps || [];
+  if (!steps.length) return "";
+  const failed = steps.some(s => s.state === "failed"), going = steps.some(s => s.state === "running")
+    || !failed && steps.some(s => s.state === "waiting");
+  const words = { done: "fertig", waiting: "kommt noch", failed: "fehlt", left: "weggelassen" };
+  return `<div class="card about backup-card">
+    <h2>Programme</h2>
+    <p>Die Sicherung ist zurückgespielt. ${going ? `Jetzt richtet der Pi noch die Programme ein, die dazugehören. Das kann eine
+      halbe Stunde dauern, du musst nichts tun.` : "Ein Programm, das dazugehört, fehlt noch."}</p>
+    <ul class="restore-steps">${steps.map(s => `<li class="${esc(s.state)}"><span>${esc(s.what)}</span><span>${
+      s.state === "running" ? `läuft${s.step ? ` – Schritt ${s.step} von ${s.steps}` : ""}${
+        s.progress != null ? `, ${s.progress}\u00a0%` : ""}`
+      : words[s.state]}</span>${s.why ? `<small>${esc(s.why)}</small>` : ""}</li>`).join("")}</ul>
+    ${failed && !going ? `<div class="backup-buttons">
+      <button class="primary" data-action="restore-again">Noch einmal versuchen</button>
+      <button data-action="restore-leave">Weglassen</button></div>` : ""}
   </div>`;
 }
 
@@ -732,6 +805,244 @@ async function backupSave() {
     buttons: [{ label: "Abbrechen", value: null }, { label: "Datei speichern", value: "save", cls: "primary" }],
   });
   if (save) saveFile("api/backup/" + encodeURIComponent(res.id), res.name);
+}
+
+function restoring() { return !!(state && state.restore && state.restore.running); }
+
+function watchRestore() {   // after every refresh; true = the page reloads: with a backup, everything on it is another
+  const r = state.restore || {};
+  if (r.running) { loadedRestore = "running"; return false; }
+  const last = r.id || null, came = loadedRestore, said = "heizung.restored";
+  loadedRestore = last;
+  if (came === undefined && sessionStorage.getItem(said)) toast("Die Sicherung ist zurückgespielt.");
+  sessionStorage.removeItem(said);
+  if (came === undefined || came === last) return false;
+  if (r.failed) { toast("Das Zurückspielen hat nicht geklappt: " + r.failed, true); invalidate(); return false; }
+  sessionStorage.setItem(said, "1");   // said once the page is there again
+  location.reload();
+  return true;
+}
+
+async function restoreFromPi(id) {   // „Zurückspielen …“ at a backup of the list
+  ask({ title: "Zurückspielen", text: "Einen Moment bitte – die Sicherung wird geprüft …", buttons: [] });
+  const d = dialog;
+  try {
+    const opened = (await api("POST", "api/backup/open", { backup: id })).opened;
+    if (dialog === d) await restoreConfirm(opened);   // else someone tapped next to it: not after all
+  } catch (e) {
+    if (dialog === d) closeDialog(null);
+    toast(e.message, true);
+    await refresh();
+  }
+}
+
+let restorePick = null;   // the file input – kept, as the page may be drawn anew while the list of files is open
+function restoreFromFile() {   // „Datei auswählen …“
+  if (restorePick) restorePick.remove();
+  restorePick = document.createElement("input");   // without a filter: an iPhone would show the files in grey
+  restorePick.type = "file";
+  restorePick.hidden = true;
+  restorePick.addEventListener("change", () => { if (restorePick.files[0]) restoreOpenFile(restorePick.files[0]); });
+  document.body.append(restorePick);
+  restorePick.click();
+}
+
+async function restoreOpenFile(file) {
+  let head = "", sent = null;
+  try { head = await file.slice(0, 20).text(); } catch (_) { /* gone, or not to be read */ }
+  if (head !== "HoLiTherm-Sicherung ")   // not even sent
+    return toast("Das ist keine Sicherung von HoLiTherm. Die richtige Datei endet auf „.holitherm“.", true);
+  await restoreOpen("Sicherung öffnen", `„${file.name}“ (${fmtBytes(file.size)})`, [], async (v, step) => {
+    if (!sent) {
+      step("Einen Moment bitte – die Datei wird übertragen …");
+      sent = (await apiFile("api/backup/upload", file)).file;
+    }
+    return { file: sent };
+  }, () => { sent = null; });   // it lay there for too long: send it once more
+}
+
+async function restoreOpen(title, text, fields, which, gone) {   // the password of a locked one – then what is in it
+  let opened = null;
+  await ask({
+    title, text,
+    fields: [...fields, { id: "password", type: "text", maxlength: 200, plain: true, label: "Passwort dieser Sicherung" }],
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Öffnen", value: "submit", cls: "primary" }],
+    onSubmit: async v => {
+      const d = dialog, step = t => { d.text = t; if (dialog === d) renderDialog(); };
+      if (!v.password) return "Bitte das Passwort eingeben.";
+      try {
+        const given = await which(v, step);
+        if (dialog !== d) return null;
+        step("Einen Moment bitte – die Sicherung wird geöffnet und geprüft …");
+        opened = (await api("POST", "api/backup/open", { ...given, password: v.password })).opened;
+        return null;
+      } catch (e) {
+        if (e.status === 404 && gone) gone();
+        return e.message;
+      } finally { d.text = text; }
+    },
+  });
+  if (opened) await restoreConfirm(opened);
+}
+
+async function findSticks(title) {   // the USB sticks at the Pi and what lies on them – null: cancelled, or it did not work
+  ask({ title, text: "Einen Moment bitte – der Pi sieht nach, welche USB-Sticks stecken …", buttons: [] });
+  const d = dialog;
+  try {
+    const found = (await api("POST", "api/backup/sticks")).sticks;
+    return dialog === d ? found : null;
+  } catch (e) {
+    if (dialog === d) closeDialog(null);
+    toast(e.message, true);
+    return null;
+  }
+}
+
+async function stickSetup() {   // „USB-Stick einrichten …“: which one – the first copy goes there at once
+  const title = "USB-Stick einrichten", b = () => state.backup || {};
+  if (!b().password) await backupPassword();
+  let again = b().password ? "again" : null;
+  while (again === "again") {
+    const found = await findSticks(title);
+    if (!found) return;
+    found.sort((a, b) => !!a.why - !!b.why);   // the ones it works with come first
+    const good = found.some(s => !s.why);
+    again = await ask({
+      title,
+      text: good ? "Auf dem Stick entsteht der Ordner „HoLiTherm“. Was sonst darauf ist, bleibt."
+        : found.length ? "Hier geht es nicht. Steck einen anderen USB-Stick an den Pi und such noch einmal."
+        : "Am Pi steckt kein USB-Stick. Steck einen ein und such noch einmal.",
+      fields: found.length ? [{ id: "stick", type: "choice", options: found.map((s, i) => (
+        { value: s.id || "x" + i, label: s.name, hint: s.why || stickText({ ...s, name: null }), disabled: !!s.why })) }] : [],
+      buttons: [{ label: "Abbrechen", value: null }, good ? { label: "Diesen nehmen", value: "submit", cls: "primary" }
+        : { label: "Noch einmal suchen", value: "again", cls: "primary" }],
+      onSubmit: async v => {
+        const d = dialog, text = d.text;
+        d.text = "Einen Moment bitte – die erste Kopie wird geschrieben und geprüft …";
+        renderDialog();
+        try {
+          const res = await api("PUT", "api/backup/stick", { stick: v.stick });
+          state.backup = res.backup;
+          toast(res.message);
+          return null;
+        } catch (e) { d.text = text; return e.message; }
+      },
+    });
+  }
+  invalidate();
+  render();
+}
+
+async function stickOff() {   // „Nicht mehr benutzen“
+  await ask({
+    title: "USB-Stick nicht mehr benutzen?", text: "Es kommen keine neuen Kopien mehr darauf. Die alten bleiben.",
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Nicht mehr benutzen", value: "submit", cls: "primary" }],
+    onSubmit: async () => {
+      try {
+        const res = await api("PUT", "api/backup/stick", { stick: null });
+        state.backup = res.backup;
+        toast(res.message);
+        return null;
+      } catch (e) { return e.message; }
+    },
+  });
+  invalidate();
+  render();
+}
+
+async function restoreFromStick() {   // „Vom USB-Stick …“
+  const title = "Vom USB-Stick zurückspielen";
+  let again = "again";
+  while (again === "again") {
+    const found = await findSticks(title);
+    if (!found) return;
+    const files = found.flatMap(s => s.files.map(f => ({ ...f, stick: s.id })))
+      .sort((a, b) => String(b.created).localeCompare(String(a.created)));
+    if (files.length) return restoreOpen(title, "", [{ id: "file", type: "choice", options: files.map((f, i) => ({
+      value: String(i), label: f.created ? fmtLocal(f.created) + " Uhr" : f.file.replace(/^.*\//, ""),
+      hint: [f.same ? "von diesem Pi" : "von einem anderen Pi", f.version && "HoLiTherm " + f.version, fmtBytes(f.size)]
+        .filter(Boolean).join(" · ") })) }],
+      v => ({ stick: files[v.file].stick, file: files[v.file].file }));
+    again = await ask({
+      title, text: "Am Pi steckt kein USB-Stick mit einer Sicherung. Steck ihn ein und such noch einmal." +
+        found.filter(s => s.why && !s.system).map(s => ` ${s.name}: ${s.why}`).join(""),
+      buttons: [{ label: "Abbrechen", value: null }, { label: "Noch einmal suchen", value: "again", cls: "primary" }],
+    });
+  }
+}
+
+async function apiFile(url, file) {   // a file as it is, not as a form – see heizapp/restore.py
+  let res;
+  try {
+    res = await fetch(url, { method: "POST", body: file, credentials: "same-origin",
+      headers: { "Content-Type": "application/octet-stream" } });
+  } catch (_) { throw Object.assign(new Error(OFFLINE), { offline: true }); }
+  let data = {};
+  try { data = await res.json(); } catch (_) { /* no JSON body */ }
+  if (!res.ok) throw Object.assign(new Error(data.error || `Fehler ${res.status}`), { status: res.status });
+  return data;
+}
+
+async function restoreConfirm(x) {   // what is in it, what happens – and only then it is put back
+  const count = (n, one, many) => n ? `${n} ${n === 1 ? one : many}` : null;
+  const inside = [count(x.rooms, "Raum", "Räume"), count(x.plans, "Heizplan", "Heizpläne"),
+    count(x.devices, "Zigbee-Gerät", "Zigbee-Geräte"), count(x.cameras, "Kamera", "Kameras")].filter(Boolean).join(" · ");
+  const when = localTime(x.created), fresh = nothingYet();
+  const say = [
+    fresh ? null : "Räume, Heizpläne und Einstellungen von jetzt werden ersetzt. Der jetzige Stand bleibt als eigene Sicherung " +
+      "auf dem Pi, du kannst also zurück.",
+    !x.same ? "Die Sicherung kommt von einem anderen Pi. Schalte ihn vorher aus, sonst steuern beide dieselben Geräte." +
+        (x.devices ? " Steck auch seinen Zigbee-Stick hier ein, dann bleiben die Geräte angelernt." : "")
+      : fresh ? (x.devices ? "Der Zigbee-Stick muss am Pi stecken, dann bleiben die Geräte angelernt." : null)
+      : "Geräte, die du seitdem angelernt hast, musst du danach neu anlernen. Was seitdem aufgezeichnet wurde, bleibt.",
+    fresh || !x.same ? "Programme, die hier noch fehlen, holt der Pi danach selbst aus dem Internet." : null,
+    x.pin && x.login ? "Danach gelten die PIN und das Passwort fürs Heimnetz aus der Sicherung."
+      : x.pin ? "Danach gilt die PIN aus der Sicherung."
+      : x.login ? "Danach gilt das Passwort fürs Heimnetz aus der Sicherung." : null,
+  ].filter(Boolean);
+  await ask({
+    title: "Diese Sicherung zurückspielen?",
+    html: `<p class="restore-what"><b>${esc(when ? when.toLocaleString("de-DE", { day: "numeric", month: "long", year: "numeric",
+      hour: "2-digit", minute: "2-digit" }) + " Uhr" : "Zeitpunkt unbekannt")}</b>
+      <span>${esc([BACKUP_KINDS[x.kind], x.version && "HoLiTherm " + x.version].filter(Boolean).join(" · "))}</span>
+      <span>${esc(inside || "ohne Räume und Geräte")}</span></p>${say.map(t => `<p>${esc(t)}</p>`).join("")}`,
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Zurückspielen", value: "submit", cls: "primary" }],
+    onSubmit: async () => {
+      try {
+        state.restore = (await api("POST", "api/backup/restore", { opened: x.id })).restore;
+        loadedRestore = "running";
+        return null;
+      } catch (e) { return e.message; }
+    },
+  });
+  invalidate();
+  await refresh();
+}
+
+function nothingYet() {   // in the app: a new Pi, or a new memory card
+  return !["rooms", "heaters", "plugs", "sensors", "lights", "cameras"].some(list => (state[list] || []).length);
+}
+
+function restoreHintHTML(text, button) {   // … then a backup may bring it all
+  if (!nothingYet() || !(state.restore && state.restore.supported)) return "";
+  return `<p class="${text}">Neue Speicherkarte oder neuer Pi? Mit einer Sicherung ist alles gleich wieder da.</p>
+    <button class="${button}" data-action="restore-here">Sicherung zurückspielen …</button>`;
+}
+
+async function restoreHere() {   // the button there: to the page with the backups
+  if (view !== "setup") await openView("setup");
+  if (view !== "setup") return;   // it needs the PIN
+  [tab, systemTab] = ["system", "backup"];
+  localStorage.setItem("heizung.tab", tab);
+  localStorage.setItem("heizung.systemTab", systemTab);
+  render();
+  window.scrollTo(0, 0);
+}
+
+async function restoreGoOn(what) {   // „Noch einmal versuchen“ and „Weglassen“
+  try { state.restore = (await api("POST", "api/backup/" + what)).restore; } catch (e) { toast(e.message, true); }
+  invalidate();
+  await refresh();
 }
 
 // ------------------------------------------------------------------ the tabs in front: for everyone, without PIN
@@ -1288,7 +1599,8 @@ function renderHome() {   // „Haustechnik“: the notices, then a tile per roo
   const gs = homeGroups(), opens = gs.map(g => tileOpen(g, gs.length));   // only plugs, light or motion: a tile too
   const tiles = document.getElementById("tiles");
   const html = gs.length ? gs.map((g, i) => g.heaters.length ? homeTile(g, opens[i]) : plainTile(g, opens[i])).join("")
-    : '<p class="home-empty">Noch kein Gerät in einem Raum. Räume und Geräte kommen oben unter „Einrichtung“ dazu.</p>';
+    : '<p class="home-empty">Noch kein Gerät in einem Raum. Räume und Geräte kommen oben unter „Einrichtung“ dazu.</p>'
+      + restoreHintHTML("home-empty", "big-btn");
   const tools = document.getElementById("tiles-tools");   // with several tiles: all open or all closed at once
   tools.hidden = gs.length <= TILES_OPEN_UPTO;
   if (!tools.hidden) setHTML(tools, `<button class="link-btn" data-action="tiles-all" data-open="${opens.every(Boolean)
@@ -2775,7 +3087,7 @@ function renderDialog() {
     <h2 id="dialog-title">${esc(d.title)}</h2>
     ${d.text ? `<p>${esc(d.text)}</p>` : ""}
     ${d.html || ""}
-    ${d.fields.map(f => f.type === "text"   // a name – else a PIN
+    ${d.fields.map(f => f.type === "choice" ? choiceHTML(f, d.busy) : f.type === "text"   // a name – else a PIN
       ? `<label>${esc(f.label)}<input data-dialog-field="${esc(f.id)}" type="text" value="${esc(f.value || "")}"
         placeholder="${esc(f.placeholder || "")}" maxlength="${f.maxlength || 40}" autocomplete="off" ${f.plain   // as typed
           ? 'autocapitalize="none" autocorrect="off" spellcheck="false"' : ""} ${d.busy ? "disabled" : ""}></label>`
@@ -2791,6 +3103,14 @@ function renderDialog() {
   if (first) { first.focus(); if (first.type === "text") first.select(); }
 }
 
+function choiceHTML(f, busy) {   // one of several: {id, options: [{value, label, hint: the line below it, disabled}], value}
+  const picked = f.value || (f.options.find(o => !o.disabled) || {}).value, id = esc(f.id);
+  return `<div class="dialog-choice" role="radiogroup">${f.options.map(o => `<label><input type="radio" name="dialog-${id}"
+    data-dialog-field="${id}" value="${esc(o.value)}" ${o.value === picked ? "checked" : ""}
+    ${o.disabled || busy ? "disabled" : ""}>
+    <span><b>${esc(o.label)}</b><small>${esc(o.hint)}</small></span></label>`).join("")}</div>`;
+}
+
 function closeDialog(value) {
   const d = dialog;
   dialog = null;
@@ -2804,8 +3124,9 @@ async function dialogButton(i) {
   const b = d.buttons[i];
   if (b.value !== "submit" || !d.onSubmit) return closeDialog(b.value);
   const values = {};
-  for (const input of document.querySelectorAll("#dialog [data-dialog-field]")) values[input.dataset.dialogField] = input.value.trim();
-  for (const f of d.fields) if (f.type === "text") f.value = values[f.id];   // drawn again (busy, error): what was typed stays
+  for (const input of document.querySelectorAll("#dialog [data-dialog-field]"))
+    if (input.type !== "radio" || input.checked) values[input.dataset.dialogField] = input.value.trim();
+  for (const f of d.fields) if (f.type) f.value = values[f.id];   // drawn again (busy, error): what was typed or chosen stays
   d.busy = true;
   d.error = "";
   renderDialog();
@@ -2931,7 +3252,8 @@ function renderRooms(el) {   // the list of rooms – a tap opens a room with ev
     + (Object.values(loose).some(list => list.length) ? roomItemHTML("none") : "");
   setHTML(el, head + items + (state.rooms.length || adding ? "" :
     '<p class="empty">Tipp: Über „+ Raum“ einen Raum anlegen. Im Raum stehen dann seine Heizungen, Fühler, Steckdosen ' +
-    'und das Licht beisammen – mehrere Heizungen lassen sich gemeinsam steuern und bekommen einen Heizplan.</p>'));
+    'und das Licht beisammen – mehrere Heizungen lassen sich gemeinsam steuern und bekommen einen Heizplan.</p>'
+    + restoreHintHTML("empty", "")));
 }
 
 function devicesIn(id) {   // every device of a room – id "none": the ones without a room (a plug at a heater: the heater's)
@@ -8100,6 +8422,14 @@ document.addEventListener("click", e => {
     case "backup-make": return backupMake();
     case "backup-password": return backupPassword();
     case "backup-save": return backupSave();
+    case "backup-restore": return restoreFromPi(t.dataset.id);
+    case "backup-file": return restoreFromFile();
+    case "restore-stick": return restoreFromStick();
+    case "stick-setup": return stickSetup();
+    case "stick-off": return stickOff();
+    case "restore-here": return restoreHere();
+    case "restore-again": return restoreGoOn("again");
+    case "restore-leave": return restoreGoOn("leave");
     case "logs-email": return logsEmailSave();
     case "logs-detail": return logsSettings({ detail: t.dataset.on === "1" });
   }
