@@ -637,6 +637,7 @@ class FakeZ2M:
         self.w600_forgets = {"local_temperature_calibration": 0, "anti_freeze_temperature": 5}   # … a W600 (made up)
         self.lost: dict[str, int] = {}      # W600 -> so many of its next sets get lost on the way (it sleeps)
         self.valves: dict[str, float] = {}  # W600 -> how far its valve is open (per cent; not set: from its values)
+        self.motor: dict[str, float] = {}   # TRV-ZBT -> how far its motor has the valve open – it does not say so (_drive)
         self.calibrating: dict[str, float] = {}   # W600 -> until when (monotonic) it measures its valve
         self.calibrate_time = 0.3           # seconds „Ventil einmessen“ takes (real: a few minutes)
         self.held: dict[str, dict] = {}     # W600 -> the weekly plan it has got: {day: "06:00/home, 22:00/sleep"}
@@ -755,8 +756,23 @@ class FakeZ2M:
         """The device reports by itself (someone turned the wheel, the room cooled down, the heater behind a plug
         heats, someone pressed the plug's button …)."""
         with self.lock:
-            self.states.setdefault(ieee, self._fresh(ieee)).update(values)
+            state = self.states.setdefault(ieee, self._fresh(ieee))
+            before = dict(state)
+            state.update(values)
+            self._drive(ieee, before, values)
         self._values(ieee)
+
+    def _drive(self, ieee: str, before: dict, new: dict) -> None:
+        """The motor of a TRV-ZBT, as the recordings of two real ones show it (19.–26.12.2026) and as others heard theirs: it
+        goes to its position when the thermostat changes between heating and pause, and at once when all three values come
+        together. A position that comes without the others the thermostat confirms – but only closes with it, it does not
+        open. (Whether it does from a valve that is not closed, nobody knows: here it does not.)"""
+        state, positions = self.states[ieee], ("heating_valve_position", "idle_valve_position", "temperature_accuracy")
+        if not all(k in state for k in positions):
+            return   # not a TRV-ZBT
+        goal, now = state[positions[0] if state["running_state"] == "heat" else positions[1]], self.motor.get(ieee)
+        if now is None or goal < now or all(k in new for k in positions) or state["running_state"] != before["running_state"]:
+            self.motor[ieee] = goal
 
     # a person at a motion sensor
     def move(self, ieee: str, occupied: bool = True, lux: int | None = None, bright: bool | None = None) -> None:
@@ -1190,8 +1206,10 @@ class FakeZ2M:
             heats = new["temporary_mode_mode"] == "boost" or (new["system_mode"] != "off" and (
                 short >= -new["temperature_accuracy"] or (short > 0 and state["running_state"] == "heat")))
             new["running_state"] = "heat" if heats else "idle"   # a pause lasts until it is that much too cold
+            before = dict(state)
             state.clear()
             state.update(new)
+            self._drive(ieee, before, body)
         self._values(ieee)
 
     @staticmethod

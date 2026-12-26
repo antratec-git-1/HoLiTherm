@@ -9,15 +9,19 @@ Auch sein Heizplan läuft weiter. Bis 0.5.22 bekam es P Prozent beim Heizen und 
 das 5 und 0 %. Ohne die App wäre es morgens nicht mehr ganz aufgegangen, und schon mit ihr war es am Tag davor über eine
 Stunde lang 0,9 °C zu kalt, weil 5 % nicht reichten.
 
-Wie weit offen: P Prozent, wenn es 0,2 °C zu kalt ist, 5 % weniger, sobald es warm genug ist – das bewegt das Ventil nur
-um 5 %, der Heizkörper bleibt gleichmäßig warm. Wird es trotzdem kälter, geht es weiter auf, bevor das Thermostat selbst
-ganz aufmacht: bei 0,5 °C um 5 %, bei 0,8 °C um noch einmal 5 %. Dafür fragt die App alle 5 Minuten nach der Temperatur;
-von allein meldet das Thermostat sie erst bei 0,5 °C Unterschied. Nach jeder ruhigen Stunde (siehe unten) schaut die App,
-wie warm es im Schnitt war:
+Wie weit offen: P Prozent, sobald es 0,2 °C zu kalt ist, 5 % weniger, sobald es 0,3 °C zu warm ist – dazwischen rührt sich
+das Ventil nicht. Wird es trotzdem kälter, geht es weiter auf, bevor das Thermostat selbst ganz aufmacht: bei 0,5 °C um
+5 %, bei 0,8 °C um noch einmal 5 %. Dafür fragt die App alle 5 Minuten nach der Temperatur; von allein meldet das
+Thermostat sie erst bei 0,5 °C Unterschied. Nach jeder ruhigen Stunde (siehe unten) schaut die App, wie warm es im Schnitt
+war:
 
   im Schnitt 0,3 °C und mehr unter dem Sollwert, und es war meist P oder weiter offen –
   oder die ganze Stunde lang, und es blieb trotzdem darunter                        →  P 5 % höher
-  im Schnitt 0,1 °C und mehr darüber, und es war meist weniger offen                →  P 5 % niedriger
+  im Schnitt 0,5 °C und mehr darüber, und es war meist weniger offen                →  P 5 % niedriger, außer diese
+                                          kleinere Öffnung war in den letzten 24 Stunden schon einmal zu wenig
+
+Bis 0.5.32 ging das Ventil schon beim Sollwert wieder 5 % zu, und P sank schon bei 0,1 °C zu warm. Im gerechneten Raum,
+der den Aufzeichnungen vom Dezember 2026 gleicht, bewegt es sich jetzt halb so oft, und im Schnitt ist es 0,2 °C wärmer.
 
 Liegt es bei gleichem Sollwert (seit einer halben Stunde) trotz gleichmäßiger Öffnung 1 °C darüber, war P zu groß: P geht
 sofort um 5 % herunter – und nach jeder weiteren halben Stunde noch einmal, solange es so warm bleibt. In der ersten
@@ -35,6 +39,8 @@ Ganz auf oder ganz zu geht das Ventil nur bei großem Abstand:
   2 °C und mehr zu warm (abends, wenn der Plan herunterschaltet), aus oder Fenster offen   →  „zu“: in den Pausen ganz
                                                          zu, bis es höchstens 0,3 °C zu warm ist
 
+Nur mit P = 5 % ist es auch sonst ganz zu, solange es warm genug ist (P − 5).
+
 Eine ruhige Stunde: der Sollwert blieb, kein Fenster offen, kein Boost, nicht aus, das Thermostat hat geantwortet – und
 die letzte Änderung (von P, vom Sollwert, vom Zustand) ist eine halbe Stunde her: so lange braucht der Raum, bis man sie
 sieht. Beim ersten Blick nach einem Neustart der App (etwa nach einem Update) zählt es, als liefe es schon eine halbe
@@ -42,10 +48,16 @@ Stunde so – ein Neustart kostet keinen Schritt. Ab 0.5.14 merkt sich die App i
 oder zu ist (und warum): Nach einem Neustart geht das Ventil nicht früher auf oder zu als ohne. Am 20.12.2026 öffnete
 es nach dem Update wieder, obwohl es noch 0,7 °C zu warm war.
 
-Am echten Thermostat gesehen: Eine neue Öffnung für die Pausen gilt sofort, auch mitten in einer Pause (20.12.2026: 0 %,
-und es wurde kühler; 10 %, und nach 20 Minuten war es fast 1 °C wärmer). Und das Thermostat bleibt danach in seiner
-Pause: Am 23.12.2026 bekam es mit 100 % und 1 °C Spielraum fünfmal eine neue Öffnung, bei 23,7 bis 24,3 °C und 24 °C
-Sollwert – ganz auf ging es in den 55 Minuten nie. Die Regeln selbst sind mit einem gerechneten Raum geprüft
+Am echten Thermostat gesehen: Eine neue Öffnung für die Pausen gilt sofort, auch mitten in einer Pause – aber nur, wenn
+alle drei Werte zusammen kommen (heizapp.trv.set_valve; 20.12.2026: 10 %, und nach 20 Minuten war es fast 1 °C wärmer).
+Das Thermostat bleibt dabei in seiner Pause: Am 23.12.2026 bekam es mit 100 % und 1 °C Spielraum fünfmal eine neue
+Öffnung, bei 23,7 bis 24,3 °C und 24 °C Sollwert – ganz auf ging es in den 55 Minuten nie.
+
+Von 0.5.23 bis 0.5.32 schickte die App nur noch die eine Öffnung, die sich änderte. Damit ging das Ventil zu, aber nicht
+wieder auf: Alle 20 Mal, die sie nach „ganz zu“ wieder 5 % wollte, wurde es weiter kälter, auch mit 10 und 15 %, bis das
+Thermostat bei 1 °C zu kalt selbst ganz aufmachte – vier- bis sechsmal am Tag, den Morgen nicht mitgezählt (24. und
+25.12.2026, zwei Thermostate). Zugegangen war es, weil P wegen 0,1 bis 0,4 °C von 10 auf 5 % sank. In den 22 Zeiten mit
+10 % davor blieb es zwischen 0,3 °C zu kalt und 1 °C zu warm. Die Regeln selbst sind mit gerechneten Räumen geprüft
 (tests/test_valve.py).
 """
 from __future__ import annotations
@@ -56,14 +68,15 @@ MOST = FULL - STEP  # per cent open in its pauses at most: always less than whil
 START = 25          # per cent without anything better (the real thermostat needed about a quarter, 17./18.12.2026)
 SPIELRAUM = 1       # °C below the setpoint at which the thermostat opens fully by itself: the most it takes, as from the
                     # factory – the app keeps it closer than that
-COLDER = ((2, 0), (5, 3), (8, 6))   # 0.1 °C too cold from which the valve is one step further open … and at which it
-                                    # goes back: P − 5, P, P + 5, P + 10
+COLDER = ((2, -3), (5, 3), (8, 6))   # 0.1 °C too cold from which the valve is one step further open … and at which it
+                                     # goes back (−3: 0.3 °C too warm): P − 5, P, P + 5, P + 10
 HOT = 20            # 0.1 °C above the setpoint from which it closes … (until 0.5.9: 1 °C)
 COOLED = 3          # … until it is at most this much too warm again
 OFF_BY = 10         # 0.1 °C too warm while it runs evenly: P a STEP down at once …
 AGAIN = 1800        # … and again after so many seconds while it stays that warm
 TOO_COOL = 3        # 0.1 °C: a quiet hour this much below the setpoint on average, mostly at P or more: P up
-TOO_WARM = 1        # … this much above on average, mostly below P: P down
+TOO_WARM = 5        # … this much above on average, mostly below P: P down …
+TRIED = 24 * 3600   # … but not to an opening that was too little within so many seconds
 BELOW = 1           # 0.1 °C: at P or more the whole hour (WHOLE of it) and still this much below on average: P up
 WHOLE = 0.9
 HOUR = 3600         # seconds of a quiet hour
@@ -123,6 +136,7 @@ class Steady:
         self._sp_since: float | None = None   # … and the setpoint
         self._came: str | None = None     # the state before (auf or zu – None after the start)
         self._moved: float | None = None  # when P last went down because it was OFF_BY too warm
+        self._little: dict[int, tuple[int, float]] = {}   # setpoint -> the last P that was too little, and when
         self._from = 0.0                 # the quiet hour counts from here
         self._secs = self._open = self._dev = 0.0
         # for the one who writes the opening (heizapp.service): a write under way, when to try again, how often it
@@ -225,7 +239,7 @@ class Steady:
         new = old
         if (mean >= TOO_COOL and share >= 0.5) or (mean >= BELOW and share >= WHOLE):
             new = min(MOST, old + STEP)
-        elif mean <= -TOO_WARM and share <= 0.5:
+        elif mean <= -TOO_WARM and share <= 0.5 and not self._was_little(now, old - STEP):
             new = max(LOWEST, old - STEP)
         if new == old:
             self._restart(now, 0)
@@ -251,7 +265,8 @@ class Steady:
         self._restart(now, SETTLE)
         if phase == "zu":
             return f"Ventil zu – {_deg(-d)} zu warm" if why == "warm" else f"Ventil zu – {WHY[why]}"
-        if phase == "gleich":
+        if phase == "gleich":   # from here on: warm just now is P − 5, as the thermostat has it from heating up
+            self.more = sum(d >= colder for colder, _ in COLDER)
             return f"Wieder gleichmäßig, etwa {old} % offen"
         text = f"Heizt auf, ganz offen – {_deg(d)} zu kalt" if d > 0 else "Heizt auf, ganz offen"
         if was == "gleich" and d > 0 and now - self._sp_since >= SETTLE and not (lately and came in (None, "zu")) \
@@ -263,11 +278,18 @@ class Steady:
     def _learn(self, now: float, p: int, why: str = "") -> str:
         """P for this setpoint from now on – and that in words."""
         old, self.learned[self.setpoint] = self.p(), p
+        if p > old:
+            self._little[self.setpoint] = old, now
         while len(self.learned) > KEEP:   # the setpoint farthest from this one goes
             del self.learned[max(self.learned, key=lambda s: (abs(s - self.setpoint), s))]
         self.changed = True
         self._restart(now, SETTLE)
         return f"Etwa {p} % offen statt {old} % – {why}"
+
+    def _was_little(self, now: float, p: int) -> bool:
+        """Whether this P (or more) was too little for the setpoint within the last day: then it is not tried again yet."""
+        little, when = self._little.get(self.setpoint, (0, 0.0))
+        return p <= little and now - when < TRIED
 
     def _restart(self, now: float, settle: float) -> None:
         self._from = now + settle

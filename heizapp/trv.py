@@ -26,7 +26,8 @@ gelesen am 25.11.2026):
   „Stufen“ (ab 0.4.11)      heating_valve_position und idle_valve_position (0–100 %: so weit ist das Ventil beim
                             Heizen höchstens und in den Pausen offen), temperature_accuracy (−1 … −0,2 °C in 0,2-°C-
                             Schritten: so weit unter dem Sollwert heizt es wieder). Ab Werk 100 %, 0 %, −1 °C. Mit
-                            „sanft“ gelten sie nicht (Zigbee2MQTT: „unavailable“).
+                            „sanft“ gelten sie nicht (Zigbee2MQTT: „unavailable“). Die App schickt immer alle drei
+                            zusammen (ab 0.5.33, siehe set_valve): nur dann bewegt sich das Ventil sofort.
 
 Die Regelung hat drei Arten (regulation): „Ab Werk“, „Sanft“ und „Stufen“ – auf und zu wie ab Werk, aber nur so weit,
 wie die Stufe sagt, in den Pausen einen Spalt offen und schon kurz unter dem Sollwert wieder heizend. Welche Werte
@@ -436,16 +437,19 @@ class Thermostat:
 
     def set_valve(self, heat: int, idle: int, spielraum: float) -> None:
         """„Gleichmäßig“ (heizapp.valve): the positions the app wants – per cent while heating and in the pauses, °C
-        below the setpoint at which it heats again. Only what differs goes out: mostly the pauses' position. „Sanft“ goes
-        off first: with it on, they do not count. ValueError for what the thermostat does not take."""
+        below the setpoint at which it heats again. „Sanft“ goes off first: with it on, they do not count. ValueError for
+        what the thermostat does not take.
+
+        All three always go out together, also when only the pauses' position is new: only then does the thermostat move
+        its valve at once. A position that comes alone it confirms and keeps, but it opens only with its next change
+        between heating and pause – so other owners of the TRV-ZBT heard it at the motor (Koenkk/zigbee2mqtt issue 33543,
+        November and December 2026), and so the recordings of two of them show it (0.5.23 to 0.5.32, see heizapp.valve)."""
         if not (isinstance(heat, int) and isinstance(idle, int) and 0 <= idle < heat <= 100) \
                 or not any(abs(spielraum - x) < 0.01 for x in SPANS):
             raise ValueError(f"Ventil {heat} % / {idle} % / {spielraum} °C geht nicht")
         if self.valve()["smart"] != "OFF":
             self._send({SMART: "OFF"})
-        want = {HEAT: heat, IDLE: idle, ACCURACY: -round(spielraum, 1)}
-        values = (self.net.thermostat(self.ieee) or {}).get("values") or {}
-        self._send({k: x for k, x in want.items() if not _same(values.get(k), x)} or want)
+        self._send({HEAT: heat, IDLE: idle, ACCURACY: -round(spielraum, 1)})
 
     def set_regulation(self, mode: str, heat: int | None = None, idle: int | None = None,
                        spielraum: float | None = None) -> None:
@@ -464,15 +468,14 @@ class Thermostat:
         elif mode == "stufen":
             given = {HEAT: heat, IDLE: idle, ACCURACY: None if spielraum is None else -spielraum}
             start = FIRST if all(x is None or _same(x, FACTORY[k]) for k, x in now.items()) else {}
-            want = {**start, **{k: x for k, x in given.items() if x is not None}}
-            after = {k: want.get(k, FACTORY[k] if now[k] is None else now[k]) for k in VALVE}
-            if after[IDLE] >= after[HEAT]:
+            stays = {**FACTORY, **{k: x for k, x in now.items() if x is not None}, **start}
+            want = {**stays, **{k: x for k, x in given.items() if x is not None}}
+            if want[IDLE] >= want[HEAT]:
                 raise ValueError("In den Pausen muss das Ventil weniger weit offen sein als beim Heizen.")
         else:
             raise ValueError(f"unbekannte Regelung {mode!r}")
         self._send({SMART: "OFF"})
-        if want:
-            self._send(want)   # sends nothing if the thermostat has these already
+        self._send(want)   # all three together (see set_valve); nothing goes out if the thermostat has these already
 
     def set_mode(self, mode: str, *, plan: int = 1, boost_minutes: int = 30) -> None:
         """manual, auto (with plan 1 … 3 of the thermostat), boost, boost_off, off – as Heater.set_mode. Every mode but

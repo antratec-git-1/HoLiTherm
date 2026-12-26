@@ -508,8 +508,11 @@ class ThermostatTest(Base):
         self.assertEqual(regulation(), {"mode": "stufen", "heat": 60, "idle": 5, "spielraum": 0.4})
         for change in ({"heat": 80}, {"idle": 10}, {"spielraum": 0.2}):
             self.service.set_regulation(IEEE, {"mode": "stufen", **change})
-        self.assertEqual(self.sets()[3:], [{"heating_valve_position": 80}, {"idle_valve_position": 10},
-                                           {"temperature_accuracy": -0.2}])
+        stufen = lambda heat, idle, accuracy: {"heating_valve_position": heat, "idle_valve_position": idle,   # noqa: E731
+                                               "temperature_accuracy": accuracy}
+        self.assertEqual(self.sets()[3:], [stufen(80, 5, -0.4), stufen(80, 10, -0.4), stufen(80, 10, -0.2)])
+        self.service.set_regulation(IEEE, {"mode": "stufen", "idle": 10})   # pressed again: nothing goes out
+        self.assertEqual(len(self.sets()), 6)
         self.service.set_regulation(IEEE, {"mode": "sanft"})
         answer = self.service.set_regulation(IEEE, {"mode": "stufen"})   # back to its Stufen: only „sanft“ goes off
         self.assertEqual(answer["message"], "Thermostat 00AA regelt jetzt in Stufe 4 (80 %, Pausen 10 %, Spielraum 0,2 °C).")
@@ -548,6 +551,12 @@ class ThermostatTest(Base):
         until(lambda: self.heater()["regulation"]["mode"] == "werk")
         self.service.poll_all()
         self.assertEqual(len(gets()), 1)
+        with self.net._lock:   # it said one of them: the others go out as from the factory – always all three together
+            self.net._states[IEEE]["values"].update(heating_valve_position=60)
+            for key in trv.VALVE[1:]:
+                self.net._states[IEEE]["values"].pop(key)
+        self.service.set_regulation(IEEE, {"mode": "stufen", "heat": 80})
+        self.assertEqual(self.sets(), [{"heating_valve_position": 80, "idle_valve_position": 0, "temperature_accuracy": -1}])
 
     def available(self, ieee=IEEE, **values):
         self.z2m.report(ieee, update={"state": "available", "installed_version": 4353, "latest_version": 4354}, **values)

@@ -4919,7 +4919,7 @@ function regulationHTML(h) {
     : r.mode === "sanft" ? "Öffnet das Ventil nur so weit wie nötig – wie ein normaler Thermostatkopf. Wie weit, meldet es nicht."
     : r.mode === "stufen" ? "Auf und zu wie ab Werk, aber sanfter. Die passenden Werte zeigt das Ausprobieren."
     : r.mode === "gleich" ? "Die App hält das Ventil fast gleich weit offen und stellt es in Schritten von 5 % nach. " +
-      "Ganz auf geht es nur, wenn es 1 °C zu kalt ist, ganz zu nur bei 2 °C zu warm, Aus oder offenem Fenster. " +
+      "Ganz auf geht es nur, wenn es 1 °C zu kalt ist, ganz zu nur, wenn es zu warm bleibt, bei Aus oder offenem Fenster. " +
       (r.heat === 100 ? "Fällt der Pi aus, hält das Thermostat die Temperatur allein."
         : "Damit es auch ohne den Pi warm bleibt, stellt die App es in seiner nächsten Pause um.")
     : "Das Thermostat hat noch nicht gemeldet, wie es regelt.";
