@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import base64
+import errno
 import hmac
 import json
 import logging
 import mimetypes
+import os
 import re
+import shutil
 import socket
 import socketserver
 import time
@@ -17,6 +20,7 @@ from urllib.parse import urlparse
 
 from . import APP_NAME, COPYRIGHT, LICENSE, REPO_URL, __version__, netzbild
 from .access import COOKIE, SetupAccess
+from .backup import Backups, SavedFile
 from .kamera import Cameras, Live
 from .remote import Remote
 from .service import ActionError, Service
@@ -30,6 +34,7 @@ WEB_DIR = (Path(__file__).resolve().parent.parent / "web").resolve()
 mimetypes.add_type("font/woff2", ".woff2")   # the font in web/fonts – older Pythons and slim images do not know it
 MAX_BODY = 256 * 1024
 VIEWER_PATIENCE = 10.0   # seconds a browser may take nothing of a live picture before the app ends it (a phone gone to sleep)
+SAVE_PATIENCE = 60.0     # … and nothing of a file it saves
 PUBLIC, SETUP = True, False   # PUBLIC: usable from the simple view without PIN
 # When someone switches the light is none of the protocol's business: these requests go to the detailed log only
 # (failures are logged as always)
@@ -38,7 +43,7 @@ QUIET = re.compile(r"/api/(rooms/[\w\-]+/light(/dim)?|lights/(all|(0x[0-9a-f]{16
 PREVIEW = re.compile(r"/api/cameras/[\w\-]+/preview")
 
 
-def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c: Cameras):
+def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c: Cameras, k: Backups):
     h = r"([\w:.\-]+)"  # heater id (serial number or host:<ip>)
     i = r"([\w\-]+)"    # room / plan id
     x = r"(0x[0-9a-f]{16})"   # a Zigbee device: its IEEE address
@@ -143,6 +148,10 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c
         ("DELETE", rf"/api/plans/{i}", lambda m, b, r: s.delete_plan(m[1]), SETUP),
         ("POST", r"/api/update/check", lambda m, b, r: u.check(), SETUP),
         ("POST", r"/api/update/start", lambda m, b, r: u.start(), SETUP),
+        ("POST", r"/api/backup/make", lambda m, b, r: k.make(), SETUP),   # „Jetzt sichern“
+        ("PUT", r"/api/backup/password", lambda m, b, r: k.set_password(b), SETUP),
+        ("POST", r"/api/backup/prepare", lambda m, b, r: k.prepare(), SETUP),   # „Sicherung speichern“ …
+        ("GET", r"/api/backup/([0-9a-f]{16})", lambda m, b, r: k.download(m[1]), SETUP),   # … and here is the file
         ("GET", r"/api/wifi", lambda m, b, r: w.view(r.local_ip()), SETUP),
         ("POST", r"/api/wifi/scan", lambda m, b, r: w.scan(b, r.local_ip()), SETUP),
         ("POST", r"/api/wifi/connect", lambda m, b, r: w.connect(b, r.local_ip()), SETUP),
@@ -191,15 +200,16 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c
 
 def make_handler(service: Service, password: str | None = None, access: SetupAccess | None = None,
                  updater: Updater | None = None, wifi: Wifi | None = None, remote: Remote | None = None,
-                 zigbee: Zigbee | None = None, support: Support | None = None):
+                 zigbee: Zigbee | None = None, support: Support | None = None, backups: Backups | None = None):
     updater = updater or Updater(None)   # without it: no update button (e.g. on the Mac or in Docker)
     wifi = wifi or Wifi(None)            # without it: no WLAN setup
     remote = remote or Remote(None)      # without it: no remote maintenance
     zigbee = zigbee or Zigbee(None)      # without it: no Zigbee programs
     support = support or Support(service, updater, wifi, remote, zigbee, password=bool(password))   # without system logs
+    backups = backups or Backups(service)   # without them: a page that says why
     if service.cameras is None:          # without them: no cameras
         service.attach_cameras(Cameras(service.store, remote=remote))
-    routes = _routes(service, updater, wifi, remote, zigbee, support, service.cameras)
+    routes = _routes(service, updater, wifi, remote, zigbee, support, service.cameras, backups)
     access = access or SetupAccess(service.store)
     expected_auth = ("Basic " + base64.b64encode(f"heizung:{password}".encode()).decode()) if password else None
 
@@ -251,6 +261,24 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
             finally:
                 live.close()
 
+        def _send_file(self, file: SavedFile) -> None:
+            """A file to save, in pieces – with its length: so a browser notices when the end is missing."""
+            self._status = 200
+            with file.source as source:
+                try:
+                    self.connection.settimeout(SAVE_PATIENCE)
+                    self.send_response(200)
+                    for name, value in (("Content-Type", "application/octet-stream"),
+                                        ("Content-Length", str(os.fstat(source.fileno()).st_size)),
+                                        ("Content-Disposition", f'attachment; filename="{file.name}"'),
+                                        ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff")):
+                        self.send_header(name, value)
+                    self.end_headers()
+                    shutil.copyfileobj(source, self.wfile, 1 << 16)
+                except OSError:   # the browser gave up
+                    return
+            file.done()
+
         def _json(self, status: int, obj) -> None:
             self._send(status, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8")
 
@@ -284,6 +312,7 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
             result["update"] = updater.status()   # also shown to residents: "the app restarts in a moment"
             result["remote"] = remote.summary(self.local_ip())   # residents see when remote maintenance is on
             result["logs"] = support.view()   # the helper's e-mail address for „Protokoll speichern“
+            result["backup"] = backups.view()
             return result
 
         def local_ip(self) -> str | None:
@@ -355,6 +384,8 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
                     result = fn(match, body, self)
                     if isinstance(result, Live):   # a camera
                         self._stream(result)
+                    elif isinstance(result, SavedFile):   # „Sicherung speichern“
+                        self._send_file(result)
                     elif isinstance(result, Download):   # a file to save, e.g. „Protokoll speichern“
                         self._send(200, result.data, result.ctype,
                                    {"Content-Disposition": f'attachment; filename="{result.name}"'})
@@ -366,7 +397,9 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
                     self._json(400, {"error": f"ungültige Anfrage: {exc}"})
                 except Exception as exc:  # report, but keep the server alive
                     log.exception("Fehler bei %s %s", method, path)
-                    self._json(500, {"error": f"interner Fehler: {exc}"})
+                    full = isinstance(exc, OSError) and exc.errno == errno.ENOSPC
+                    self._json(500, {"error": "Auf der Speicherkarte ist kein Platz mehr – gespeichert ist das nicht." if full
+                                     else f"interner Fehler: {exc}"})
                 return
             self._json(404, {"error": "unbekannte Adresse"})
 
@@ -431,6 +464,6 @@ class _Server(ThreadingHTTPServer):
 def make_server(service: Service, host: str, port: int, password: str | None = None,
                 updater: Updater | None = None, wifi: Wifi | None = None,
                 remote: Remote | None = None, zigbee: Zigbee | None = None,
-                support: Support | None = None) -> ThreadingHTTPServer:
+                support: Support | None = None, backups: Backups | None = None) -> ThreadingHTTPServer:
     return _Server((host, port), make_handler(service, password, SetupAccess(service.store), updater, wifi, remote, zigbee,
-                                              support))
+                                              support, backups))

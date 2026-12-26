@@ -19,14 +19,13 @@ import json
 import logging
 import os
 import re
-import secrets
 import socket
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
 
-from . import logs
+from . import files, logs
 
 log = logging.getLogger(__name__)
 SOCKET = "rest.sock"
@@ -222,10 +221,7 @@ class ThreadRouter:
     def _save(self) -> None:
         if not self._path:
             return
-        tmp = self._path.with_name(f".{self._path.name}.{secrets.token_hex(4)}.tmp")
         try:
-            tmp.write_text(json.dumps(self._kept, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-            os.replace(tmp, self._path)
+            files.write(self._path, json.dumps(self._kept, ensure_ascii=False, indent=1) + "\n")
         except OSError as exc:
-            tmp.unlink(missing_ok=True)
             log.warning("Thread-Router: Die Aussetzer ließen sich nicht speichern (%s)", exc.strerror)

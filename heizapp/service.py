@@ -16,7 +16,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from typing import Callable
 
-from . import coap, cycles, discovery, energy, history, plans, shelly, trv, valve, w600
+from . import coap, cycles, discovery, energy, files, history, plans, shelly, trv, valve, w600
 from .device import FAST_FIELDS, IDENTITY_FIELDS, MODES, SLOW_FIELDS, TIME_FORMAT, DeviceError, Heater
 from .store import DataStore, HeaterConfig, load_config, new_id
 
@@ -98,6 +98,16 @@ CARE_HINT = {"thermostat": ("Das Thermostat", "bitte einmal die mittlere Taste a
                             "an ist: Die Taste kann das umschalten"),
              "climate": ("Der Raumfühler", "bitte kurz die Taste am Fühler drücken"),
              "detector": ("Der Bewegungsmelder", "bitte kurz die Taste am Bewegungsmelder drücken")}
+# a file was damaged when the app started (heizapp.store): what is gone, and what to do then
+DAMAGED = {("settings", "vorher"): "Die Datei mit den Einstellungen war beschädigt. Jetzt gilt die Fassung davor – bitte kurz "
+                                   "nachsehen, ob die letzte Änderung fehlt.",
+           ("settings", "nichts"): "Die Datei mit den Einstellungen war beschädigt und ließ sich nicht retten. Räume, Namen und "
+                                   "Heizpläne fehlen jetzt.",
+           ("heaters", "vorher"): "Die Liste der Heizungen (heizungen.conf) war beschädigt. Jetzt gilt die Fassung davor – bitte "
+                                  "kurz nachsehen, ob eine Heizung fehlt.",
+           ("heaters", "nichts"): "Die Liste der Heizungen (heizungen.conf) war beschädigt und ließ sich nicht retten. Bitte die "
+                                  "Heizungen neu hinzufügen."}
+BACKUP_WARN = 3 * 86400   # seconds without a working backup (heizapp.backup) until the start page says so
 CLOCK = re.compile(r"([01]\d|2[0-3]):[0-5]\d")   # a time of day, 22:00
 # what data.json keeps of a plug, a lamp, a switch or a motion sensor, by its IEEE address – forgotten when it leaves
 # the Zigbee network
@@ -315,8 +325,12 @@ class W600Memo:
 class Service:
     def __init__(self, config_path: str, data_path: str, poll_interval: float = 10.0):
         self.config_path = config_path
-        self.entries = [HeaterState(c) for c in load_config(config_path)]
+        files.tidy(os.path.dirname(os.path.abspath(config_path)), os.path.basename(config_path))
+        heaters, trouble = load_config(config_path)
+        self.entries = [HeaterState(c) for c in heaters]
         self.store = DataStore(data_path)
+        if trouble:
+            self.store.damaged("heaters", trouble)
         self.zigbee = None   # heizapp.zigbee_net.ZigbeeNet, from attach_zigbee(): brings the thermostats
         self.matter = None   # heizapp.matter_net.MatterNet, from attach_matter(): plugs and lamps too
         self.cameras = None  # heizapp.kamera.Cameras, from attach_cameras()
@@ -427,6 +441,10 @@ class Service:
 
     def stop(self) -> None:
         self._stop.set()
+        self.flush()
+
+    def flush(self) -> None:
+        """What is only in the memory so far, onto the disk – before the app ends and before a backup (heizapp.backup)."""
         self.history.flush()   # the finished entries of the last minutes
         self.energy.flush()
         self.cycles.flush()    # a run going on goes on after the restart
@@ -462,7 +480,8 @@ class Service:
                     summarized = time.monotonic()
                     self.log_summary()
             except Exception:  # the poller must never die
-                log.exception("Fehler im Abfrage-Thread")
+                if not self._stop.is_set():   # the app ends: nothing more can be asked
+                    log.exception("Fehler im Abfrage-Thread")
 
     def log_summary(self) -> None:
         """One line „Stand: …“ – how warm it is where, what each heater does; every 15 minutes."""
@@ -2697,11 +2716,7 @@ class Service:
             header = ["# Heizungen – eine pro Zeile: IP-Adresse und Token (siehe heizungen.conf.example)",
                       "# IP-Adresse        Token"]
         lines = header + [f"{x.label:<19} {x.cfg.token or ''}".rstrip() for x in self._aeroflows()]
-        tmp = f"{self.config_path}.tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write("\n".join(lines) + "\n")
-        os.replace(tmp, self.config_path)
+        files.write(self.config_path, "\n".join(lines) + "\n", before=True)
 
     def _plan_from(self, body: dict) -> dict:
         try:
@@ -3412,7 +3427,7 @@ class Service:
             self._wifi_failed = False
             return {pid for pid, r in readings.items() if r is not None and not r.get("protected")}
         except Exception:
-            if not self._wifi_failed:
+            if not self._wifi_failed and not self._stop.is_set():   # the app ends: nothing more can be asked
                 self._wifi_failed = True
                 log.exception("WLAN-Steckdosen: Lesen fehlgeschlagen")
             return set()
@@ -5173,11 +5188,18 @@ class Service:
                       detectors: list[dict] = (), sensors: list[dict] = ()) -> list[dict]:
         """The notices for the start page, „Die Waschmaschine ist fertig – seit 10:42.“ (heizapp.cycles) – only of
         plugs that still have that device on them –, „Die Batterie im Schalter … ist fast leer“ (in a motion sensor
-        and a Zigbee room sensor too), and „Das Thermostat … meldet sich seit dem Zigbee-Neustart um 11:49 nicht mehr“
-        (_aftercare_check)."""
+        and a Zigbee room sensor too), „Das Thermostat … meldet sich seit dem Zigbee-Neustart um 11:49 nicht mehr“
+        (_aftercare_check), and first of all: a file with settings was damaged (heizapp.store), or the nightly backup has
+        not worked for days (heizapp.backup)."""
         kinds = {p["id"]: p["appliance"] for p in plugs}
         alike = Counter(kinds.values())
-        out = []
+        out = [{"id": "kaputt-" + what, "at": self._iso(x["at"]), "text": DAMAGED[what, x["left"]]}
+               for what, x in (data.get("damaged") or {}).items()]
+        failed = data.get("backup_failed")
+        if failed and not failed.get("ok") and time.time() - failed["since"] > BACKUP_WARN:
+            out.append({"id": "sicherung", "at": self._iso(failed["since"]),
+                        "text": f"Seit dem {datetime.fromtimestamp(failed['since'], self.tz):%d.%m.} klappt die nächtliche "
+                                f"Sicherung nicht: {failed['why']}"})
         for n in self.cycles.notices(time.time()):
             if kinds.get(n["plug"]) != n["art"]:
                 continue
@@ -5221,6 +5243,17 @@ class Service:
 
     def notice_ok(self, notice_id: str) -> dict:
         """„OK“ on a notice of the start page – anyone may tap it, without PIN."""
+        if notice_id.startswith("kaputt-"):   # a file was damaged (heizapp.store)
+            with self.store.edit() as d:
+                if (d.get("damaged") or {}).pop(notice_id[len("kaputt-"):], None) is None:
+                    raise ActionError("Diesen Hinweis gibt es nicht mehr.", 404)
+            return {}
+        if notice_id == "sicherung":   # gone until a backup has worked and then fails again
+            with self.store.edit() as d:
+                if not d.get("backup_failed"):
+                    raise ActionError("Diesen Hinweis gibt es nicht mehr.", 404)
+                d["backup_failed"]["ok"] = True
+            return {}
         if notice_id.startswith("neustart-"):   # silent since a restart of Zigbee2MQTT: gone until the next one
             with self._care_lock:
                 if self._care_lost.pop(notice_id[len("neustart-"):], None) is None:

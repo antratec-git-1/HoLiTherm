@@ -32,7 +32,8 @@ if (["wifi", "remote", "zigbee"].includes(tab)) {   // until 0.4.14 each had a t
   localStorage.setItem("heizung.tab", tab);
   localStorage.setItem("heizung.connTab", connTab);
 }
-const SYSTEM_PARTS = [["update", "Update"], ["logs", "Protokoll"], ["look", "Aussehen"], ["about", "Über"]];
+const SYSTEM_PARTS = [["update", "Update"], ["backup", "Sicherung"], ["logs", "Protokoll"], ["look", "Aussehen"],
+                      ["about", "Über"]];
 let systemTab = localStorage.getItem("heizung.systemTab");   // sub-tab of "System": one of these
 if (["logs", "about"].includes(tab)) {   // in 0.5.29 tabs of their own: „Protokoll und Update“ and „Über“
   systemTab = tab === "about" ? "about" : "update";
@@ -489,11 +490,11 @@ function renderConnections(el) {   // sub-tabs Netzwerk · Heimnetz · Zigbee-Fu
   }
 }
 
-function renderSystem(el) {   // sub-tabs Update · Protokoll · Aussehen · Über: what concerns HoLiTherm itself
+function renderSystem(el) {   // sub-tabs Update · Sicherung · Protokoll · Aussehen · Über: what concerns HoLiTherm itself
   const subtabs = `<div class="subtabs" role="tablist" aria-label="System">${SYSTEM_PARTS.map(([id, label]) =>
     `<button data-systemtab="${id}" role="tab" aria-selected="${systemTab === id}">${label}</button>`).join("")}</div>`;
   setHTML(el, subtabs + (systemTab === "logs" ? logsCardHTML() : systemTab === "look" ? lookCardHTML()
-    : systemTab === "about" ? aboutCardHTML() : updateCardHTML(state.app)));
+    : systemTab === "backup" ? backupCardHTML() : systemTab === "about" ? aboutCardHTML() : updateCardHTML(state.app)));
 }
 
 function aboutCardHTML() {   // "Über": logo, what the app does, version, licence, source code
@@ -590,12 +591,7 @@ async function logsSave() {
     buttons: [{ label: "Abbrechen", value: null }, { label: "Datei speichern", value: "save", cls: "primary" }],
   });
   if (!save) return;
-  const a = document.createElement("a");   // right after the tap: browsers allow the download
-  a.href = "api/logs/" + encodeURIComponent(res.id);
-  a.download = res.name;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
+  saveFile("api/logs/" + encodeURIComponent(res.id), res.name);
   if (!res.mail) {
     await ask({ title: "Protokoll gespeichert", text: "Bitte die Datei an die Person schicken, die bei der Heizung hilft.",
       buttons: [{ label: "OK", value: null, cls: "primary" }] });
@@ -608,6 +604,15 @@ async function logsSave() {
     buttons: [{ label: "Nein, danke", value: null }, { label: "E-Mail vorbereiten", value: "mail", cls: "primary" }],
   });
   if (mail) location.href = mailtoHref(res.mail);
+}
+
+function saveFile(href, name) {   // right after a tap: then browsers allow the download
+  const a = document.createElement("a");
+  a.href = href;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }
 
 function mailtoHref(mail) {  // opens the e-mail program with address, subject and text („@“ stays readable)
@@ -628,6 +633,105 @@ async function logsSettings(body) {
 function logsEmailSave() {
   const input = document.querySelector('#tab-system [data-lfield="email"]');
   return logsSettings({ email: (input ? input.value : logsEmail ?? "").trim() });
+}
+
+// ------------------------------------------------------------------ Einrichtung › System › Sicherung
+const BACKUP_KINDS = { auto: "automatisch", hand: "von Hand", update: "vor einem Update" };
+let backupBusy = false;   // „Jetzt sichern“ was tapped here and is not answered yet
+
+function backupCardHTML() {
+  const b = state.backup || {}, all = b.backups || [], busy = backupBusy || !!b.busy;
+  if (!b.supported) return `<div class="card about backup-card">
+    <h2>Sicherung</h2>
+    <p>Von selbst sichert sich HoLiTherm auf einem Raspberry Pi, der mit dem Installationsbefehl eingerichtet ist.</p>
+    <p class="muted">Hier sicherst du von Hand: Kopiere den Ordner „data“ und die Datei „heizungen.conf“ an einen anderen Ort.</p>
+  </div>`;
+  const at = iso => localTime(iso).toLocaleString("de-DE",
+    { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  const rows = all.map(x => `<li><span>${esc(at(x.at))}</span><span class="muted">${esc(BACKUP_KINDS[x.kind] || "")}</span>
+    <span class="muted">${esc(fmtBytes(x.size))}</span></li>`).join("");
+  return `<div class="card about backup-card">
+    <h2>Sicherung</h2>
+    <p>Jede Nacht legt HoLiTherm eine Sicherung an: Räume, Heizpläne, Verlauf, Zugangsdaten und die angelernten Geräte.</p>
+    ${b.failed ? `<p class="error-text">Seit ${esc(at(b.failed.since))} klappt das nicht: ${esc(b.failed.why)}</p>` : ""}
+    ${all.length ? `<p class="${b.failed ? "" : "backup-ok"}">Letzte Sicherung: ${esc(agoText(all[0].at))}</p>`
+      : b.failed ? "" : `<p class="muted">Noch keine – die erste entsteht in den nächsten Minuten von selbst.</p>`}
+    <button data-action="backup-make" ${busy ? "disabled" : ""}>${busy ? "Wird gerade gesichert …" : "Jetzt sichern"}</button>
+    ${all.length ? `<details data-keep="backups"><summary>${all.length === 1 ? "Die Sicherung" : `Alle ${all.length} Sicherungen`}
+      auf dem Pi</summary><ul class="backup-list">${rows}</ul></details>` : ""}
+  </div>
+  <div class="card about backup-card">
+    <h2>Auf Handy oder PC speichern</h2>
+    <p>Geht die Speicherkarte des Pi kaputt, sind auch die Sicherungen darauf weg. Speichere deshalb ab und zu eine auf einem
+      anderen Gerät.</p>
+    ${b.password ? `<p class="muted">${b.saved ? `Zuletzt gespeichert: ${esc(agoText(b.saved))}` : "Noch keine gespeichert."}</p>
+      <div class="backup-buttons">
+        <button class="primary" data-action="backup-save" ${busy ? "disabled" : ""}>Sicherung speichern …</button>
+        <button data-action="backup-password">Passwort ändern …</button>
+      </div>`
+    : `<p>Ein Passwort schützt die Datei, denn darin stehen auch Zugangsdaten.</p>
+      <button class="primary" data-action="backup-password">Passwort festlegen …</button>`}
+    <p class="hint">Den Knopf zum Zurückspielen bringt die nächste Version.</p>
+  </div>`;
+}
+
+async function backupMake() {
+  backupBusy = true;
+  render();
+  try {
+    const res = await api("POST", "api/backup/make");
+    state.backup = res.backup;
+    toast(res.message);
+  } catch (e) { toast(e.message, true); await refresh(); }
+  backupBusy = false;
+  invalidate();
+  render();
+}
+
+async function backupPassword() {
+  const b = state.backup || {}, typed = { type: "text", maxlength: 200, plain: true };
+  const text = "Schreib es auf und heb es gut auf: Ohne das Passwort lässt sich die Datei nicht öffnen, "
+    + "auch nicht von HoLiTherm.";
+  await ask({
+    title: b.password ? "Passwort ändern" : "Passwort festlegen",
+    text: b.password ? `${text} Was du schon gespeichert hast, behält das bisherige.` : text,
+    fields: [...(b.password ? [{ ...typed, id: "old", label: "Bisheriges Passwort" }] : []),
+      { ...typed, id: "password", label: `${b.password ? "Neues Passwort" : "Passwort"} (mindestens ${b.shortest} Zeichen)` }],
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Speichern", value: "submit", cls: "primary" }],
+    onSubmit: async v => {
+      try {
+        const res = await api("PUT", "api/backup/password", v);
+        state.backup = res.backup;
+        toast(res.message);
+        return null;
+      } catch (e) { return e.message; }
+    },
+  });
+  invalidate();
+  render();
+}
+
+async function backupSave() {
+  const intro = "Der Pi legt eine neue Sicherung an und verschlüsselt sie mit deinem Passwort. Das dauert ein paar Sekunden.";
+  let res = null;
+  const go = await ask({
+    title: "Sicherung speichern?",
+    text: intro,
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Anlegen", value: "submit", cls: "primary" }],
+    onSubmit: async () => {
+      const d = dialog;
+      d.text = "Einen Moment bitte – die Sicherung wird angelegt …";
+      renderDialog();
+      try { res = await api("POST", "api/backup/prepare"); return null; } catch (e) { d.text = intro; return e.message; }
+    },
+  });
+  if (!go || !res) return;
+  const save = await ask({
+    title: "Die Sicherung ist fertig",
+    text: `Jetzt die Datei „${res.name}“ (${fmtBytes(res.size)}) speichern – meist landet sie im Ordner „Downloads“.`,
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Datei speichern", value: "save", cls: "primary" }],
+  });
+  if (save) saveFile("api/backup/" + encodeURIComponent(res.id), res.name);
 }
 
 // ------------------------------------------------------------------ the tabs in front: for everyone, without PIN
@@ -2673,7 +2777,8 @@ function renderDialog() {
     ${d.html || ""}
     ${d.fields.map(f => f.type === "text"   // a name – else a PIN
       ? `<label>${esc(f.label)}<input data-dialog-field="${esc(f.id)}" type="text" value="${esc(f.value || "")}"
-        placeholder="${esc(f.placeholder || "")}" maxlength="${f.maxlength || 40}" autocomplete="off" ${d.busy ? "disabled" : ""}></label>`
+        placeholder="${esc(f.placeholder || "")}" maxlength="${f.maxlength || 40}" autocomplete="off" ${f.plain   // as typed
+          ? 'autocapitalize="none" autocorrect="off" spellcheck="false"' : ""} ${d.busy ? "disabled" : ""}></label>`
       : `<label>${esc(f.label)}<input data-dialog-field="${esc(f.id)}" type="password" inputmode="numeric"
       pattern="[0-9]*" maxlength="8" autocomplete="off" ${d.busy ? "disabled" : ""}></label>`).join("")}
     <p class="dialog-error" ${d.error ? "" : "hidden"}>${esc(d.error)}</p>
@@ -7992,6 +8097,9 @@ document.addEventListener("click", e => {
     case "shade": useShade(t.dataset.value); return recolour();
     case "start-on": return setStart({ on: t.dataset.on === "1" });
     case "start-color": return setStart({ color: t.dataset.color });
+    case "backup-make": return backupMake();
+    case "backup-password": return backupPassword();
+    case "backup-save": return backupSave();
     case "logs-email": return logsEmailSave();
     case "logs-detail": return logsSettings({ detail: t.dataset.on === "1" });
   }

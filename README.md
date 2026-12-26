@@ -77,8 +77,8 @@ Ab 0.5.29 stehen oben auf jeder Seite vier große Tabs, jeder mit Symbol und Wor
 - **Video** – das Livebild der [Kameras](#kameras).
 - **Verbrauch** – was jedes Gerät an einer Steckdose mit Strommessung braucht und kostet, siehe
   [Strom](#strom-was-jedes-gerät-braucht). Wasser und Gas kommen nicht vor: Dafür hat die App noch keinen Zähler.
-- **Einrichtung** – Räume, Heizpläne, Geräte, Verbindungen und System (Update, Protokoll, Aussehen, Über); mit PIN, wenn
-  eine festgelegt ist.
+- **Einrichtung** – Räume, Heizpläne, Geräte, Verbindungen und System (Update, Sicherung, Protokoll, Aussehen, Über);
+  mit PIN, wenn eine festgelegt ist.
 
 Die ersten drei kann jeder benutzen, der HoLiTherm öffnet, ohne PIN. Ein Tipp auf den offenen Tab führt an den Anfang
 der Seite, und nach dem Neuladen ist derselbe Tab wieder offen. Wartet unter *Haustechnik* ein Hinweis (etwa „Die
@@ -292,6 +292,8 @@ wartet die App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als 
 - **System** (Tab, ab 0.5.30): alles, was HoLiTherm selbst betrifft. In 0.5.29 waren das die beiden Tabs „Protokoll und
   Update“ und „Über“, davor nur „Über“.
   - **Update:** nach Updates suchen und aktualisieren – siehe [Installation](#installation-auf-dem-raspberry-pi).
+  - **Sicherung** (ab 0.5.34): jede Nacht von selbst, auf Knopfdruck, und zum Mitnehmen auf Handy oder PC – siehe
+    [Sicherung](#sicherung).
   - **Protokoll:** die E-Mail-Adresse des Helfers eintragen, das ausführliche Protokoll für 24 Stunden einschalten,
     selbst ein Protokoll speichern – siehe [Protokoll](#protokoll-wenn-etwas-schiefgeht).
   - **Aussehen** (ab 0.5.22): eines von sieben Farbschemas für alle, die die App öffnen, und hell oder dunkel für das
@@ -347,9 +349,10 @@ Adresse an – z. B. `http://holitherm.local`.
   [freigegeben und unterschrieben](#updates-freigeben-betreuer-am-mac) hat – was nur auf `main` gepusht ist, kommt nicht
   auf die Pis. Der Pi prüft die Unterschrift, holt genau diese Version, vergleicht jede Datei und startet neu (etwa eine
   Minute, die Heizungen heizen weiter); die Seite lädt danach von selbst neu. Startet die neue Version nicht, läuft die
-  vorherige weiter. Heizungen, Tokens, Räume, Pläne und PIN bleiben erhalten. Den Knopf gibt es ab Version 0.2.0 – ein
-  älterer Pi bekommt ihn, wenn der Befehl oben einmal ausgeführt wird. Bis 0.5.10 holt der Knopf noch den neuesten Stand
-  von `main`; das Update auf 0.5.11 kommt also noch so.
+  vorherige weiter. Heizungen, Tokens, Räume, Pläne und PIN bleiben erhalten; ab 0.5.34 legt der Pi vor jedem Update
+  außerdem eine [Sicherung](#sicherung) an. Den Knopf gibt es ab Version 0.2.0 – ein älterer Pi bekommt ihn, wenn der
+  Befehl oben einmal ausgeführt wird. Bis 0.5.10 holt der Knopf noch den neuesten Stand von `main`; das Update auf
+  0.5.11 kommt also noch so.
 - **Wie der Knopf abgesichert ist:** Die App hat keine Rechte am Programm. Sie legt nur eine Anfrage
   in ihren Datenordner. Daraufhin startet der Dienst `holitherm-update` (als root) das installierte
   `install.py`. Das liest auf GitHub `freigabe/freigabe.txt` (Version, Commit und SHA-256 jeder Datei) und
@@ -372,8 +375,8 @@ Adresse an – z. B. `http://holitherm.local`.
   ```
   Danach die App auf dem Mac beenden – sonst steuern zwei Apps dieselben Heizungen.
 - **Weitere Optionen** hinter `python3 -`: `--port 8080`, `--ref v0.2.0` (bestimmte Version),
-  `--reset-pin` (PIN vergessen), `--uninstall` (Daten bleiben; Zigbee-Programme kommen mit weg),
-  `--uninstall --purge` (alles weg).
+  `--reset-pin` (PIN vergessen), `--uninstall` (Daten und Sicherungen bleiben; Zigbee-Programme kommen mit weg),
+  `--uninstall --purge` (alles weg, auch die Sicherungen).
 - **Meldungen:** `journalctl -u holitherm -f` – oder in der App [Protokoll speichern](#protokoll-wenn-etwas-schiefgeht).
   Passwort fürs Heimnetz: `HEIZAPP_PASSWORD=…` in
   `/etc/default/holitherm` eintragen, dann `sudo systemctl restart holitherm`.
@@ -1756,6 +1759,74 @@ Die Farben stehen in `web/looks.css`: ein Block je Schema, hell und dunkel; `web
 [Startbild](#startbild-das-wichtigste-auf-einen-blick) hat seine eigenen vier Farben (`web/panel.css`), hell und dunkel
 gleich.
 
+## Sicherung
+
+Geht die Speicherkarte des Pi kaputt, wäre ohne Sicherung alles weg: Räume, Heizpläne, Verlauf, angelernte Geräte. Ab
+0.5.34 legt HoLiTherm deshalb von selbst Sicherungen an. Sie stehen unter **Einrichtung › System › Sicherung**:
+
+- **Wann:** jede Nacht um 3:10 Uhr. War der Pi da aus, holt er es nach, sobald er zehn Minuten läuft. Dazu eine vor
+  jedem Update und eine, wenn jemand **Jetzt sichern** drückt.
+- **Welche bleiben:** die der letzten sieben Nächte, davor je eine aus vier Wochen, dazu die drei neuesten von Hand und
+  die drei neuesten vor einem Update. Es zählt die Anzahl, nicht das Alter: War der Pi wochenlang aus, gehen danach
+  nicht alle auf einmal.
+- **Darin:** Räume, Heizpläne, Namen, Einstellungen und PIN; die Heizungen mit ihren Tokens; Verlauf, Strom und
+  Durchgänge; die Kameras mit ihren Zugangsdaten; das Zigbee-Netz mit allen angelernten Geräten; das Thread- und das
+  Matter-Netz; das Passwort fürs Heimnetz aus `/etc/default/holitherm`.
+- **Nicht darin:** das WLAN und sein Passwort, die Anmeldung bei Tailscale, das Protokoll und die Programme selbst. Die
+  lädt ein neuer Pi aus dem Internet.
+- **Klappt es nicht** (etwa weil die Speicherkarte voll ist), steht der Grund auf der Seite, und nach drei Tagen auch
+  als Hinweis auf dem Startbild und unter *Haustechnik*.
+- **Auf Handy oder PC speichern:** Die Sicherungen liegen auf derselben Speicherkarte wie alles andere. Gegen eine
+  kaputte Karte hilft nur eine an einem anderen Ort. Dafür einmal **Passwort festlegen …** (mindestens 10 Zeichen), dann
+  ab und zu **Sicherung speichern …**: Der Pi legt eine neue an, verschlüsselt sie, und der Browser speichert sie als
+  `holitherm-sicherung-<Gerätenummer>-<Datum>-<Uhrzeit>.holitherm`.
+- **Das Passwort gut aufheben:** Ohne das Passwort lässt sich die Datei nicht öffnen, auch nicht vom Betreuer. Der Pi
+  merkt sich nur einen Schlüssel, den er daraus gemacht hat. Ein anderes setzt nur, wer das bisherige kennt; es gilt für
+  die Dateien, die danach entstehen.
+- **Passwort vergessen?** Auf dem Pi löschen und dann in der App ein neues festlegen:
+  ```bash
+  sudo python3 /opt/holitherm/current/install.py --reset-backup-password
+  ```
+  Die Sicherungen auf dem Pi brauchen kein Passwort. Dateien von vorher öffnet nur das alte.
+- **Zurückspielen:** Den Knopf dafür bringt die nächste Version. Die Sicherungen von 0.5.34 gelten dann auch.
+- **Wie es abgesichert ist:** wie beim Update-Knopf. Vieles davon darf die App gar nicht lesen, etwa den Schlüssel des
+  Zigbee-Netzes. Sie legt nur eine Anfrage in ihren Datenordner; der Dienst `holitherm-sicherung` (root, ohne Zugang zum
+  Netz) macht die Sicherung, liest sie zur Probe bis zum letzten Byte und legt sie nach `/var/lib/holitherm-sicherung`.
+  Den Ordner liest nur root. Verweisen (Symlinks) folgt er nicht. Verschlüsselt sind die Sicherungen dort nicht: Wer die
+  Speicherkarte in der Hand hat, kommt auch so an alles. Speichern und Passwort gehören zur Einrichtung. Ohne PIN kann
+  das jeder im Heimnetz, auch das erste Passwort festlegen und die Datei mitnehmen – darum lieber eine **PIN
+  festlegen**. Meldungen: `journalctl -u holitherm-sicherung`.
+- **Die Datei** lässt sich notfalls auch ohne HoLiTherm öffnen: eine Zeile `HoLiTherm-Sicherung 1`, eine Zeile JSON
+  (Datum, Version, `kdf`, `nonce`, `check`), dann ein `tar.gz`, verschlüsselt mit AES-256-GCM, und die 16 Bytes der
+  Prüfsumme, die auch beide Zeilen schützt. Der Schlüssel sind die ersten 32 von 64 Bytes aus scrypt über das Passwort
+  mit den Werten unter `kdf`. Das macht `unlock_backup` in `install.py`.
+- **Schnittstelle:** `POST /api/backup/make`, `PUT /api/backup/password` mit `password` (und `old`),
+  `POST /api/backup/prepare`, danach `GET /api/backup/<id>`; der Stand steht in `/api/state` unter `backup`.
+- **Nur auf dem Pi:** Wer die App ohne Installationsbefehl laufen lässt (Mac, Docker), kopiert den Ordner `data` und die
+  Datei `heizungen.conf` selbst an einen anderen Ort.
+- **Geprüft** am 26.12.2026 in einem Linux wie auf dem Pi (Debian 13, 64-Bit-ARM), mit dem echten Matter-Programm, aber
+  ohne Zigbee: sichern, Passwort, speichern, wieder öffnen, eine ganz volle Speicherkarte und die Sicherung vor einem
+  Update. **Noch nicht geprüft:** ein echter Pi mit seinem Zigbee-Netz und das Speichern auf einem echten Handy.
+
+### Sicher speichern: wenn der Strom ausfällt
+
+Ein Pi wird selten heruntergefahren, meist ist einfach der Strom weg. Geschah das bis 0.5.33 kurz nach dem Speichern,
+konnten die letzten Änderungen fehlen oder im schlimmsten Fall eine leere Datei dastehen – dann startete die App nicht
+mehr. Ab 0.5.34 wartet sie jedes Mal, bis der neue Inhalt wirklich auf der Speicherkarte liegt, und gibt der Datei erst
+dann ihren Namen. So rät es Raspberry Pi in [„Making a more resilient file
+system“](https://pip.raspberrypi.com/documents/RP-003610-WP).
+
+- **Die Fassung davor** bleibt bei den beiden wichtigsten Dateien liegen: `data.json.vorher` und
+  `heizungen.conf.vorher`. Ist eine der beiden beim Start trotzdem beschädigt, nimmt die App die Fassung davor und sagt
+  es auf dem Startbild und unter *Haustechnik*, bis jemand **OK** tippt. Die beschädigte Datei liegt dann als `.kaputt`
+  daneben, für die Suche nach der Ursache.
+- **Verlauf, Strom und Durchgänge:** Was in der letzten Viertelstunde vor dem Ausfall gemessen wurde, kann weiterhin
+  fehlen. Eine abgerissene Zeile verdirbt aber keine andere mehr.
+- **Volle Speicherkarte:** Die App sagt, dass kein Platz mehr ist, und die Datei bleibt, wie sie war.
+- **Geprüft** am 26.12.2026 in einem Linux wie auf dem Pi: Es wurde fünfmal mitten im Schreiben hart neu gestartet.
+  Alles, was als gespeichert gemeldet war, stand danach vollständig da; auf die alte Weise fehlten jedes Mal die Zeilen
+  im Verlauf. Eine echte Speicherkarte kann sich anders verhalten.
+
 ## Protokoll: wenn etwas schiefgeht
 
 Ab Version 0.4.5 schreibt die App mit, was passiert: wann eine Heizung oder ein Fühler nicht antwortet und wann wieder, was in der App
@@ -1772,8 +1843,8 @@ sauber beendet wurde oder etwa der Strom weg war.
   Fernwartung, Zigbee, die letzten Warnungen); `app.log` (das Protokoll der App, ältester Eintrag zuerst);
   `system.txt` (nur auf dem Pi: das Journal seiner Dienste aus den letzten 7 Tagen, Kernel, Neustarts, Netz,
   USB-Geräte, Speicherkarte, Temperatur und Unterspannung); `daten.json` (Räume, Pläne, Namen – ohne PIN).
-- **Nicht in der Datei:** Tokens der Heizungen, Passwörter (WLAN, App, Mosquitto, Kameras) und der Anmelde-Link von
-  Tailscale.
+- **Nicht in der Datei:** Tokens der Heizungen, Passwörter (WLAN, App, Mosquitto, Kameras, Sicherung) und der
+  Anmelde-Link von Tailscale.
   Sie werden schon beim Schreiben jeder Zeile durch `•••` ersetzt und beim Zusammenstellen noch einmal. **Wohl aber**
   Namen von Räumen und Geräten, Adressen im Heimnetz und WLAN-Namen – darauf weist der Dialog hin.
 - **Ausführliches Protokoll** (*Einrichtung › System › Protokoll*), für Fehler, die nur ab und zu auftreten: schreibt
@@ -1819,7 +1890,8 @@ Tipp: In der FRITZ!Box jeder Heizung eine feste IP-Adresse geben. Die Heizungen 
 `Heat4U-` + erste und letzte drei Ziffern der Seriennummer.
 
 `heizungen.conf` enthält die Tokens → nur für den eigenen Benutzer lesbar (`chmod 600`),
-steht in `.gitignore`. Räume, Namen und Heizpläne speichert die App in `data/data.json`.
+steht in `.gitignore`. Räume, Namen und Heizpläne speichert die App in `data/data.json`. Von beiden bleibt ab 0.5.34 die
+Fassung davor liegen, siehe [Sicher speichern](#sicher-speichern-wenn-der-strom-ausfällt).
 
 ## Wichtig zu wissen
 
@@ -2006,8 +2078,17 @@ Schrift in allen vier Farben, nichts, was ein älteres iPad nicht kennt, und kei
 der Seite zweimal gibt – daran lag es, dass von 0.4.24 bis 0.5.31 bei „An durch Bewegung · aus um 21:14 Uhr“ die Uhrzeit
 fehlte. Wie es auf einem echten Tablet aussieht und sich bedienen lässt, prüfen die Tests nicht.
 
+Sicheres Speichern (ab 0.5.34) prüft `tests/test_files.py`: die Reihenfolge, in der etwas auf die Speicherkarte kommt;
+was ein Stromausfall übrig lässt – leere Dateien, Nullen, halbe Zeilen –; eine volle Speicherkarte; die Fassung davor,
+der Hinweis dazu und sein **OK**. Die Sicherung prüft `tests/test_backup.py` an einem Ordner, der einen Pi mit
+erfundenen Daten spielt, und mit dem echten Teil von `install.py`: was hineinkommt und was nicht, Verweise auf fremde
+Dateien, Dateien, die sich gerade ändern, welche Sicherungen bleiben, auch mit einer falschen Uhr, das Verschlüsseln an
+veröffentlichten Beispielen, jede Veränderung der Datei, das Passwort, die Nacht, tagelange Fehlschläge und das
+Speichern im Browser. Ob eine Speicherkarte hält, was sie dem Pi meldet, prüfen die Tests nicht.
+
 ## Ideen für später
 
+- Sicherung, Teil 2: zurückspielen (kommt als Nächstes) und jede Nacht auch auf einen USB-Stick am Pi.
 - Paket für das NAS (Docker); automatische Updates (nur freigegebener Versionen).
 - Raum-Ansicht, Teil 2: von *Haustechnik* in den Raum (nach PIN); der Strom des Raums (heute, Woche).
 - Verbrauch: die Zähler des Hauses – Strom, Gas und Wasser –, optisch gelesen mit einem Lesekopf oder Aufsatz am Zähler.

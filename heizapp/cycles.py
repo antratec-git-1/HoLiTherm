@@ -30,7 +30,6 @@ nobody else's business.
 """
 from __future__ import annotations
 
-import csv
 import json
 import logging
 import math
@@ -41,6 +40,8 @@ import time
 from collections import deque
 from datetime import datetime
 from typing import Callable
+
+from . import files
 
 log = logging.getLogger(__name__)
 
@@ -81,6 +82,7 @@ class Runs:
         self._failed = False
         self._dirty = False                 # a run began or ended: laufend.json is written at the next sample
         self._saved_minute: int | None = None
+        files.tidy(folder)
         notices = self._read_json(os.path.join(folder, NOTICES), list)
         self._notices: list[dict] = [n for n in notices if isinstance(n, dict) and {"id", "plug", "art", "at"} <= set(n)]
         now = clock()
@@ -358,11 +360,10 @@ class Runs:
     def _read_year(self, year: int) -> list[dict]:
         path = os.path.join(self.folder, f"durchgaenge-{year}.csv")
         try:
-            with open(path, encoding="utf-8", newline="") as fh:
-                rows = list(csv.DictReader(fh))
+            rows = [dict(zip(FIELDS, row)) for row in files.rows(path)]
         except FileNotFoundError:
             return []
-        except (OSError, csv.Error, UnicodeDecodeError) as e:
+        except OSError as e:
             log.warning("Durchgänge: %s lässt sich nicht lesen (%s)", path, e)
             return []
         out = []
@@ -371,20 +372,15 @@ class Runs:
                 out.append({"beginn": int(row["beginn"]), "ende": int(row["ende"]), "id": row["id"], "art": row["art"],
                             "wh": float(row["wh"]), "w_max": float(row["w_max"]), "heiz_min": int(row["heiz_min"])})
             except (KeyError, TypeError, ValueError):
-                continue   # a line cut short (power cut while writing)
+                continue   # the header, or a line cut short (power cut while writing)
         return out
 
     def _store(self, item: dict, minutes: list[float]) -> None:
         local = datetime.fromtimestamp(item["beginn"], self.tz)
         try:
             os.makedirs(self.folder, exist_ok=True)
-            path = os.path.join(self.folder, f"durchgaenge-{local:%Y}.csv")
-            new = not os.path.exists(path) or os.path.getsize(path) == 0
-            with open(path, "a", encoding="utf-8", newline="") as fh:
-                out = csv.writer(fh)
-                if new:
-                    out.writerow(FIELDS)
-                out.writerow([item[k] for k in FIELDS])
+            files.append(os.path.join(self.folder, f"durchgaenge-{local:%Y}.csv"), files.table([[item[k] for k in FIELDS]]),
+                         head=files.table([FIELDS]))
             curves_path = os.path.join(self.folder, f"kurven-{local:%Y-%m}.json")
             curves = self._read_json(curves_path, dict)
             curves[f"{item['id']}@{item['beginn']}"] = minutes
@@ -437,7 +433,4 @@ class Runs:
 
     @staticmethod
     def _write_json(path: str, value) -> None:
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(value, fh, ensure_ascii=False, separators=(",", ":"))
-        os.replace(tmp, path)
+        files.write(path, json.dumps(value, ensure_ascii=False, separators=(",", ":")))

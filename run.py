@@ -23,6 +23,7 @@ BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
 
 from heizapp import APP_NAME, __version__, logs  # noqa: E402
+from heizapp.backup import Backups  # noqa: E402
 from heizapp.kamera import LOGINS, Cameras, Program  # noqa: E402
 from heizapp.matter_net import MatterNet  # noqa: E402
 from heizapp.remote import Remote  # noqa: E402
@@ -62,6 +63,8 @@ def main() -> int:
                         help=argparse.SUPPRESS)  # set by install.py: the camera program's socket, once it is set up
     parser.add_argument("--syslog-dir", default=os.environ.get("HEIZAPP_SYSLOG_DIR") or None,
                         help=argparse.SUPPRESS)  # set by install.py: „Protokoll speichern“ adds the Pi's system logs
+    parser.add_argument("--backup-dir", default=os.environ.get("HEIZAPP_BACKUP_DIR") or None,
+                        help=argparse.SUPPRESS)  # set by install.py: enables Einrichtung › System › Sicherung
     parser.add_argument("--reset-pin", action="store_true",
                         help="PIN der Einrichtung löschen (bei gestoppter App) und beenden")
     args = parser.parse_args()
@@ -102,13 +105,15 @@ def main() -> int:
     service.attach_zigbee(zigbee.net)   # the thermostats paired in Zigbee2MQTT are heaters too
     service.attach_matter(zigbee.matter)   # and the plugs and lamps paired in the Matter program are the app's
     service.attach_cameras(Cameras(service.store, camera, remote, Path(args.data).resolve().with_name(LOGINS)))
-    support = Support(service, updater, wifi, remote, zigbee, args.syslog_dir, password=bool(password))
+    backups = Backups(service, args.backup_dir, remote.device)
+    support = Support(service, updater, wifi, remote, zigbee, args.syslog_dir, password=bool(password), backups=backups)
     describe(service, updater, wifi, remote, zigbee, support, password)
     service.start()
     remote.start()   # looks at Tailscale once, in the background
     zigbee.start()   # looks at the Zigbee programs once, in the background – and for the Matter program
     support.start()  # an Ausführliches Protokoll that was switched on goes on until its end
-    server = make_server(service, args.host, args.port, password, updater, wifi, remote, zigbee, support)
+    backups.start()  # every night
+    server = make_server(service, args.host, args.port, password, updater, wifi, remote, zigbee, support, backups)
     log.info("%s %s läuft auf http://%s:%d – Protokoll: %s", APP_NAME, __version__, args.host, args.port,
              logs.files()[-1] if logs.files() else "nur auf der Konsole")
     reason = "beendet"
@@ -122,6 +127,7 @@ def main() -> int:
     finally:
         service.stop()
         support.stop()
+        backups.stop()
         zigbee.stop()
         server.server_close()
         log.info("%s %s", APP_NAME, reason)
@@ -149,9 +155,9 @@ def describe(service: Service, updater: Updater, wifi: Wifi, remote: Remote, zig
                  f", Raum {data['rooms'][meta['room']]['name']}" if meta.get("room") in data["rooms"] else "",
                  "" if e.device.writable else ", ohne Token (nur Anzeige)")
     yes = {True: "ja", False: "nein"}
-    log.info("Zusatzfunktionen: Update-Knopf %s · WLAN %s · Fernwartung %s · Zigbee %s · Systemprotokolle %s",
+    log.info("Zusatzfunktionen: Update-Knopf %s · WLAN %s · Fernwartung %s · Zigbee %s · Systemprotokolle %s · Sicherung %s",
              yes[updater.supported], yes[wifi.supported], yes[remote.supported], yes[zigbee.supported],
-             yes[support.syslog.supported])
+             yes[support.syslog.supported], yes[support.backups.supported])
     installed = updater.installed
     if installed["commit"] or installed["installed"]:
         log.info("Installiert: Commit %s, am %s", (installed["commit"] or "?")[:7], installed["installed"] or "?")

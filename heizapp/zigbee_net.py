@@ -54,7 +54,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import funknetz, logs
+from . import files, funknetz, logs
 from .mqtt import Client, MqttError
 from .service import ActionError
 
@@ -917,12 +917,9 @@ class ZigbeeNet:
                 last = self._map
                 text = json.dumps({"began": last["began"], "at": last["at"], "moved": sorted(last["moved"]),
                                    "map": funknetz.raw(last["found"])}, ensure_ascii=False)
-            tmp = self.kept.with_name(f".{self.kept.name}.{secrets.token_hex(4)}.tmp")
             try:
-                tmp.write_text(text + "\n", encoding="utf-8")
-                os.replace(tmp, self.kept)
+                files.write(self.kept, text + "\n")
             except OSError as exc:
-                tmp.unlink(missing_ok=True)
                 log.warning("Zigbee: Die Prüfung des Funknetzes ließ sich nicht speichern (%s)", exc.strerror)
 
     def _kept_map(self) -> dict | None:

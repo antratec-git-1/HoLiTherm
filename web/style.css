@@ -767,6 +767,19 @@ button.danger-solid { background: var(--danger-fill); border-color: var(--danger
 .updates .update-new { padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); margin-bottom: 4px; }
 .updates .update-new p { margin: 0 0 8px; overflow-wrap: anywhere; }
 .updates .update-new button { font-size: 16px; padding: 9px 16px; }
+/* „Sicherung“ */
+.backup-card h2 { margin-bottom: 8px; }
+.backup-card p { margin: 0 0 10px; }
+.backup-card .backup-ok { color: var(--ok); font-weight: 600; }
+.backup-card .backup-ok::before { content: "✓ "; }
+.backup-card .hint { margin: 12px 0 0; }
+.backup-card details { margin-top: 12px; }
+.backup-card summary { cursor: pointer; color: var(--muted); }
+.backup-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.backup-list { list-style: none; margin: 8px 0 0; padding: 0; font-variant-numeric: tabular-nums; }
+.backup-list li { display: grid; grid-template-columns: 7.5em 1fr auto; gap: 10px; padding: 7px 0;
+                  border-top: 1px solid var(--line); }
+.backup-list span:last-child { text-align: right; }
 .banner.info { background: var(--primary); color: var(--on-primary); }
 /* „Aussehen“: a small picture of every look, in its own colours (it carries data-look and data-shade itself) */
 .look-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 10px; margin: 10px 0 4px; }
@@ -817,7 +830,7 @@ button.danger-solid { background: var(--danger-fill); border-color: var(--danger
 .add-flow > .device { margin-top: 6px; }
 .subtabs button { border-radius: 99px; padding: 7px 16px; font-weight: 600; display: inline-flex; align-items: center; gap: 7px; }
 .subtabs .count { font-size: 12px; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
-@media (max-width: 400px) { .subtabs button { padding: 7px 11px; } }   /* phone: „System“ has its four in one row */
+@media (max-width: 400px) { .subtabs button { padding: 7px 11px; } }   /* phone: „Netzwerk“ and the others in few rows */
 .subtabs button[aria-selected="true"] { background: var(--chosen-soft); border-color: var(--chosen); color: var(--chosen); }
 .subtabs button[aria-selected="true"] .count { color: inherit; }
 .device-head button + button { margin-left: 6px; }

@@ -115,12 +115,15 @@ class PageTest(unittest.TestCase):
         drawn = re.search(r"for \(const name of \[(.*?)\]\) \{\s*const sec = document\.getElementById\(\"tab-\"", SCRIPT)[1]
         self.assertEqual(re.findall(r'"(\w+)"', drawn), names)   # … and the script shows one and hides the others
 
-    def test_the_four_parts_of_system(self):
-        """„System“ (since 0.5.30): Update, Protokoll, Aussehen, Über – each on its own, the update button first."""
-        parts = re.findall(r'\["(\w+)", "([^"]+)"\]', re.search(r"^const SYSTEM_PARTS = (.*);", SCRIPT, re.M)[1])
-        self.assertEqual(parts, [("update", "Update"), ("logs", "Protokoll"), ("look", "Aussehen"), ("about", "Über")])
+    def test_the_five_parts_of_system(self):
+        """„System“ (since 0.5.30): Update, Sicherung (0.5.34), Protokoll, Aussehen, Über – each on its own, the update button
+        first."""
+        parts = re.findall(r'\["(\w+)", "([^"]+)"\]', re.search(r"^const SYSTEM_PARTS = (.*?);", SCRIPT, re.M | re.S)[1])
+        self.assertEqual(parts, [("update", "Update"), ("backup", "Sicherung"), ("logs", "Protokoll"), ("look", "Aussehen"),
+                                 ("about", "Über")])
         drawn = function("renderSystem")
-        cards = {"update": "updateCardHTML", "logs": "logsCardHTML", "look": "lookCardHTML", "about": "aboutCardHTML"}
+        cards = {"update": "updateCardHTML", "backup": "backupCardHTML", "logs": "logsCardHTML", "look": "lookCardHTML",
+                 "about": "aboutCardHTML"}
         shown = dict(re.findall(r'systemTab === "(\w+)" \? (\w+)\(\)', drawn))
         shown["update"] = re.search(r": (\w+)\(state\.app\)\)\);", drawn)[1]   # what is left when it is none of the others
         self.assertEqual(shown, cards)

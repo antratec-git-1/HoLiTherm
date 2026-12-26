@@ -9,9 +9,9 @@ plug without a meter. Readings more than MAX_GAP apart: what flowed in between i
 is left out (the protocol says so).
 
 Finished quarter hours go into a monthly file energy/<YYYY-MM>.csv next to data.json – every 15 minutes in one go,
-like the Verlauf. With them goes the last meter reading of every plug (energy/zaehler.json), so a restart (an update)
-loses nothing: the next reading spreads what flowed meanwhile over the minutes the app was away. Nothing is recorded
-while the clock is not trusted (the service checks that before every sample).
+like the Verlauf (see heizapp.files). With them goes the last meter reading of every plug (energy/zaehler.json), so a
+restart (an update) loses nothing: the next reading spreads what flowed meanwhile over the minutes the app was away.
+Nothing is recorded while the clock is not trusted (the service checks that before every sample).
 
 One line per plug and quarter hour:
 
@@ -35,6 +35,8 @@ import threading
 import time
 from datetime import date, datetime, timedelta
 from typing import Callable
+
+from . import files
 
 log = logging.getLogger(__name__)
 
@@ -60,6 +62,7 @@ class PlugEnergy:
         self.tz = tz
         self._clock = clock                       # monotonic, only for when to write next (tests bring their own)
         self._lock = threading.Lock()
+        files.tidy(folder)
         self._marks: dict[str, dict] = self._load_marks()   # id -> the last reading counted: {at, wh, w}
         self._open: dict[tuple[str, int], dict] = {}        # (id, t) -> the entry of the quarter hour being filled
         self._waiting: list[dict] = []            # finished entries not yet in the file
@@ -172,13 +175,10 @@ class PlugEnergy:
         try:
             os.makedirs(self.folder, exist_ok=True)
             for month, rows in sorted(by_month.items()):
-                path = os.path.join(self.folder, f"{month}.csv")
-                new = not os.path.exists(path)
-                with open(path, "a", encoding="utf-8", newline="") as fh:
-                    out = csv.writer(fh)
-                    if new:
-                        out.writerow(FIELDS)
-                    out.writerows([[("" if row[f] is None else row[f]) for f in FIELDS] for row in rows])
+                files.append(os.path.join(self.folder, f"{month}.csv"), files.table([row[f] for f in FIELDS] for row in rows),
+                             head=files.table([FIELDS]))
+                self._in_file(rows)
+                self._waiting = [row for other, rest in by_month.items() if other > month for row in rest]
             self._save_marks()
         except OSError as exc:
             if not self._warned:
@@ -189,15 +189,16 @@ class PlugEnergy:
         if self._warned:
             self._warned = False
             log.info("Strom der Steckdosen: wird wieder geschrieben")
-        if self._waiting:
-            first = self.local(min(row["t"] for row in self._waiting)).date()
-            self._first = min(self._first, first) if self._first else first
-        if self._day is not None:   # what just went into the files: into the day kept for day_totals as well
+
+    def _in_file(self, rows: list[dict]) -> None:
+        """These entries just went into their file."""
+        first = self.local(min(row["t"] for row in rows)).date()
+        self._first = min(self._first, first) if self._first else first
+        if self._day is not None:   # into the day kept for day_totals as well
             start, end = self.moment(self._day[0]), self.moment(self._day[0] + timedelta(days=1))
-            for row in self._waiting:
+            for row in rows:
                 if start <= row["t"] < end:
                     self._day[1][row["id"]] = self._day[1].get(row["id"], 0.0) + row["wh"]
-        self._waiting = []
 
     def _save_marks(self) -> None:
         """The meter of every plug where the file ends: the quarter hour being filled is not in it yet, so its start
@@ -209,10 +210,7 @@ class PlugEnergy:
             held = [e for (i, _), e in self._open.items() if i == ident]
             marks[ident] = ({"at": min(e["t"] for e in held), "wh": round(mark["wh"] - sum(e["wh"] for e in held), 3),
                              "w": mark["w"]} if held else dict(mark))
-        tmp = os.path.join(self.folder, MARKS + ".tmp")
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(marks, fh)
-        os.replace(tmp, os.path.join(self.folder, MARKS))
+        files.write(os.path.join(self.folder, MARKS), json.dumps(marks))
 
     def _load_marks(self) -> dict[str, dict]:
         try:
@@ -253,10 +251,9 @@ class PlugEnergy:
             while month <= last:
                 path = os.path.join(self.folder, f"{month:%Y-%m}.csv")
                 try:
-                    with open(path, encoding="utf-8", newline="") as fh:
-                        for row in filter(None, map(_parse, csv.reader(fh))):
-                            if keep(row):
-                                _merge(rows.setdefault(row["id"], {}), row)
+                    for row in filter(None, map(_parse, files.rows(path))):
+                        if keep(row):
+                            _merge(rows.setdefault(row["id"], {}), row)
                 except FileNotFoundError:
                     pass
                 except OSError as exc:
@@ -276,10 +273,9 @@ class PlugEnergy:
                 kept: dict[str, float] = {}
                 path = os.path.join(self.folder, f"{day:%Y-%m}.csv")
                 try:
-                    with open(path, encoding="utf-8", newline="") as fh:
-                        for row in filter(None, map(_parse, csv.reader(fh))):
-                            if start <= row["t"] < end:
-                                kept[row["id"]] = kept.get(row["id"], 0.0) + row["wh"]
+                    for row in filter(None, map(_parse, files.rows(path))):
+                        if start <= row["t"] < end:
+                            kept[row["id"]] = kept.get(row["id"], 0.0) + row["wh"]
                 except FileNotFoundError:
                     pass
                 except OSError as exc:   # kept empty for the day: the warning comes once, not every few seconds
@@ -298,8 +294,8 @@ class PlugEnergy:
             return None
         for name in months:
             try:
-                with open(os.path.join(self.folder, name), encoding="utf-8", newline="") as fh:
-                    first = min((row["t"] for row in map(_parse, csv.reader(fh)) if row), default=None)
+                first = min((row["t"] for row in map(_parse, files.rows(os.path.join(self.folder, name))) if row),
+                            default=None)
             except OSError:
                 continue
             if first is not None:

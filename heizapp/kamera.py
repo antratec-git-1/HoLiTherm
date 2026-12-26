@@ -39,7 +39,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, unquote, urlencode
 
-from . import logs
+from . import files, logs
 from .mp4 import own_head
 from .remote import Remote
 from .service import ActionError
@@ -551,13 +551,9 @@ class Cameras:
             if where is not None:
                 kept[camera_id] = where
                 logs.keep_secret(where.password)
-            tmp = self.logins.with_name(f".{LOGINS}.{secrets.token_hex(4)}.tmp")
-            try:
-                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                    json.dump({"version": 1, "cameras": {key: asdict(value) for key, value in kept.items()}}, fh, indent=1)
-                os.replace(tmp, self.logins)
+            try:   # without the version before: a login that is forgotten is in no file any more
+                files.write(self.logins, json.dumps(
+                    {"version": 1, "cameras": {key: asdict(value) for key, value in kept.items()}}, indent=1))
             except OSError as exc:
-                tmp.unlink(missing_ok=True)
                 raise ActionError(f"Die Adresse der Kamera ließ sich nicht speichern ({exc.strerror}).", 500) from exc
             self._where = kept

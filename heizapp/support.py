@@ -38,19 +38,16 @@ import time
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from pathlib import Path
 
 from . import APP_NAME, __version__, logs, trv
+from .dienst import RootJob
 from .service import ActionError, Service
 from .zigbee import WHAT as JOBS
 
 log = logging.getLogger(__name__)
 REQUEST, STATUS, SYSLOG = "logs-request.json", "logs-status.json", "system-log.txt"
-PICKUP = 15.0          # seconds: by then the root service has taken the request (it starts within a second)
-ANSWER = 120.0         # seconds for collecting – journalctl over a week can take a while on a Pi
 CACHE = 60.0           # seconds the system logs are used again (pressing the button twice asks root once)
 MAX_SYSLOG = 8 << 20
-MAX_STATUS = 1 << 16
 KEEP = 15 * 60         # seconds a prepared file can be downloaded
 MAX_FILES = 3          # prepared files kept at the same time
 DETAIL_HOURS = 24
@@ -145,18 +142,13 @@ def _duration(seconds: float) -> str:
 
 
 # ---------------------------------------------------------------------- the Pi's system logs
-class SystemLog:
+class SystemLog(RootJob):
     """The Pi's system logs, collected by the root service „install.py --logs“ (see the module's description)."""
 
-    def __init__(self, folder: str | os.PathLike | None, poll: float = 0.25):
-        self.folder = Path(folder) if folder else None
-        self.poll, self.pickup, self.answer = poll, PICKUP, ANSWER
+    def __init__(self, folder: str | os.PathLike | None, poll: float = 0.25):   # journalctl over a week can take a while
+        super().__init__(folder, REQUEST, STATUS, "die Systemprotokolle", poll)
         self._lock = threading.Lock()   # one collection at a time
         self._cache: tuple[float, str] | None = None
-
-    @property
-    def supported(self) -> bool:
-        return self.folder is not None
 
     def collect(self) -> tuple[str | None, str | None]:
         """(the system logs, None) – or (None, why they are missing)."""
@@ -177,20 +169,7 @@ class SystemLog:
             return text, None
 
     def _ask(self) -> str:
-        rid = secrets.token_hex(8)
-        self._place(rid)
-        start = time.monotonic()
-        while True:
-            status = self._read_status()
-            if status and status.get("id") == rid and status.get("state") in ("done", "failed"):
-                break
-            waited = time.monotonic() - start
-            if waited > self.pickup and self._withdraw(rid):
-                raise ActionError("Der Dienst für die Systemprotokolle reagiert nicht. Bitte den Pi einmal neu starten; "
-                                  "hilft das nicht, den Installationsbefehl noch einmal per SSH ausführen.", 503)
-            if waited > self.answer:
-                raise ActionError("Der Dienst für die Systemprotokolle hat nicht rechtzeitig geantwortet.", 504)
-            time.sleep(self.poll)
+        status = self.order("collect")
         path = self.folder / SYSLOG
         try:
             if status["state"] != "done":
@@ -208,54 +187,15 @@ class SystemLog:
         text = data[:MAX_SYSLOG].decode("utf-8", "replace")
         return text + ("\n… (gekürzt)\n" if len(data) > MAX_SYSLOG else "")
 
-    def _place(self, rid: str) -> None:
-        """The request for the root service: written as a new file (0600) and renamed into place."""
-        tmp = self.folder / f".{REQUEST}.{secrets.token_hex(4)}.tmp"
-        try:
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump({"id": rid, "action": "collect"}, fh)
-            os.replace(tmp, self.folder / REQUEST)
-        except OSError as exc:
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
-            raise ActionError(f"Die Anfrage an den Dienst für die Systemprotokolle ließ sich nicht ablegen "
-                              f"({exc.strerror}).", 500) from exc
-
-    def _withdraw(self, rid: str) -> bool:
-        """Take our request back if the root service has not picked it up. True if it was still there."""
-        path = self.folder / REQUEST
-        try:
-            placed = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return False
-        if not isinstance(placed, dict) or placed.get("id") != rid:
-            return False
-        try:
-            path.unlink()
-        except FileNotFoundError:
-            return False
-        return True
-
-    def _read_status(self) -> dict | None:
-        try:
-            with open(self.folder / STATUS, "rb") as fh:
-                data = fh.read(MAX_STATUS + 1)
-            status = json.loads(data) if len(data) <= MAX_STATUS else None
-        except (OSError, ValueError):
-            return None
-        return status if isinstance(status, dict) else None
-
 
 # ---------------------------------------------------------------------- „Protokoll speichern“
 class Support:
     def __init__(self, service: Service, updater=None, wifi=None, remote=None, zigbee=None,
-                 syslog_dir: str | os.PathLike | None = None, password: bool = False, poll: float = 0.25):
+                 syslog_dir: str | os.PathLike | None = None, password: bool = False, poll: float = 0.25, backups=None):
         self.service, self.store = service, service.store
         self.updater, self.wifi, self.remote, self.zigbee = updater, wifi, remote, zigbee
         self.syslog = SystemLog(syslog_dir, poll)
+        self.backups = backups
         self.password = password
         self.started = _now()
         self._busy = threading.Lock()     # one file is put together at a time
@@ -453,6 +393,8 @@ class Support:
         add(f"Protokoll:            {detail['size'] >> 10} KB" + (f", ältester Eintrag {_when(detail['oldest'])}" if detail["oldest"] else "")
             + (f" · ausführlich bis {_when(detail['detail_until'])}" if detail["detail_until"] else " · normal")
             + (" · E-Mail-Adresse eingetragen" if detail["email"] else ""))
+        if self.backups:
+            add(f"Sicherungen:          {self.backups.summary()}")
 
         heaters = state["heaters"]
         rooms = {r["id"]: r for r in state["rooms"]}

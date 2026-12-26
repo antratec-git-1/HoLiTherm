@@ -235,17 +235,17 @@ class Base(unittest.TestCase):
         self.set_parts(node_archive(), pnpm_archive(), z2m_archive())
         self.fetched, self.said, self.reports = [], [], []
         self.agents = {}   # url -> the name the Pi gave the server (None: Python's own)
-        original = install.write_private
+        original = install.write_status
 
-        def spy(folder, name, text, system):
+        def spy(folder, name, status, system):
             if name == install.ZIGBEE_STATUS:
-                self.reports.append(json.loads(text))
-            return original(folder, name, text, system)
+                self.reports.append(json.loads(json.dumps(status)))
+            return original(folder, name, status, system)
 
         for patcher in (mock.patch.object(install, "fetch_file", self.fake_fetch),
                         mock.patch.object(install, "say", lambda text="": self.said.append(text)),
                         mock.patch.object(install, "free_mb", lambda path: 20_000),
-                        mock.patch.object(install, "write_private", spy)):
+                        mock.patch.object(install, "write_status", spy)):
             patcher.start()
             self.addCleanup(patcher.stop)
 

@@ -142,7 +142,8 @@ class ConfigTest(unittest.TestCase):
         with tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False) as fh:
             fh.write("# Kommentar\n192.168.5.81   " + "A" * 24 + "\n\n192.168.5.152   # ohne Token\nfoo.local:5684\n")
         try:
-            cfg = load_config(fh.name)
+            cfg, trouble = load_config(fh.name)
+            self.assertIsNone(trouble)
         finally:
             os.unlink(fh.name)
         self.assertEqual([(c.host, c.port, c.token) for c in cfg],
@@ -462,7 +463,7 @@ class ApiTest(unittest.TestCase):
             ids = {h["id"] for h in self.call("GET", "/api/state")["heaters"]}
             self.assertEqual(ids, {"91110001", "92220002"})
             self.assertNotIn(host_c, conf.read_text())
-            self.assertEqual([c.host for c in load_config(str(conf))], ["127.0.0.1", "127.0.0.1"])  # still parseable
+            self.assertEqual([c.host for c in load_config(str(conf))[0]], ["127.0.0.1", "127.0.0.1"])  # still parseable
         finally:
             c.close()
 
@@ -557,7 +558,7 @@ class ApiTest(unittest.TestCase):
             self.assertEqual([m["heater"] for m in res["moved"]], ["91110001"])
             self.assertEqual(res["moved"][0]["new"], f"127.0.0.1:{self.a.port}")
             self.assertTrue(ea.online)
-            saved = [(c.host, c.port, c.token) for c in load_config(str(Path(self.tmp.name, "heizungen.conf")))]
+            saved = [(c.host, c.port, c.token) for c in load_config(str(Path(self.tmp.name, "heizungen.conf")))[0]]
             self.assertIn(("127.0.0.1", self.a.port, "A" * 24), saved)
 
             self.call("POST", "/api/discover", {"network": "8.8.8"}, expect=400)       # not a home network

@@ -3,7 +3,7 @@
 The heaters keep no history (Thermotec's Data Act sheet: no time series, neither in the device nor in the cloud), so
 the app writes down what it reads anyway. Every poll (10 s) adds to the current five-minute entry of each device;
 finished entries go into a monthly file history/<YYYY-MM>.csv next to data.json – every 15 minutes in one go, to spare
-the memory card (a power cut loses at most that much). Nothing is recorded while the clock is not trusted: a Pi
+the memory card (a power cut loses at most that much, see heizapp.files). Nothing is recorded while the clock is not trusted: a Pi
 without battery clock would file the readings under the wrong time (the service checks that before every sample).
 
 One line per device and five minutes, temperatures in 0.1 °C:
@@ -21,7 +21,7 @@ corrected power or price counts for the past days as well.
 Schritte (ab 0.5.13), for the own Verlauf of a heater or thermostat: what the app did there („app“ – e.g. a new
 opening learned in „Gleichmäßig“), what the device reported that changed („meldet“ – also through its own plan or a hand
 at it) and what did not work („fehler“). One line per step in history/schritte-<YYYY-MM>.tsv, written with the entries
-(tab-separated: the text has commas; a line cut off by a power cut spoils only itself and the one written after it):
+(tab-separated: the text has commas):
 
     t<Tab>id<Tab>art<Tab>text
 
@@ -29,7 +29,6 @@ The log says the same, with the device's name.
 """
 from __future__ import annotations
 
-import csv
 import logging
 import os
 import re
@@ -37,6 +36,8 @@ import threading
 import time
 from datetime import date, datetime, timedelta
 from typing import Callable
+
+from . import files
 
 log = logging.getLogger(__name__)
 
@@ -181,10 +182,13 @@ class History:
         with self._lock:
             self._write()
 
+    def _month(self, row: dict) -> str:
+        return self.local(row["t"]).strftime("%Y-%m")
+
     def _months(self, rows: list[dict]) -> list[tuple[str, list[dict]]]:
         by_month: dict[str, list[dict]] = {}
         for row in rows:
-            by_month.setdefault(self.local(row["t"]).strftime("%Y-%m"), []).append(row)
+            by_month.setdefault(self._month(row), []).append(row)
         return sorted(by_month.items())
 
     def _write(self) -> None:
@@ -193,25 +197,17 @@ class History:
             return
         try:
             os.makedirs(self.folder, exist_ok=True)
-            if self._waiting:
-                for month, rows in self._months(self._waiting):
-                    path = os.path.join(self.folder, f"{month}.csv")
-                    new = not os.path.exists(path)
-                    with open(path, "a", encoding="utf-8", newline="") as fh:
-                        out = csv.writer(fh)
-                        if new:
-                            out.writerow(FIELDS)
-                        out.writerows([[("" if row[f] is None else row[f]) for f in FIELDS] for row in rows])
-                first = self.day_of(min(row["t"] for row in self._waiting))
+            for month, rows in self._months(self._waiting):
+                files.append(os.path.join(self.folder, f"{month}.csv"), files.table([row[f] for f in FIELDS] for row in rows),
+                             head=files.table([FIELDS]))
+                self._waiting = [row for row in self._waiting if self._month(row) != month]   # gone at once, even if the
+                first = self.day_of(min(row["t"] for row in rows))   # next one fails: written twice, the seconds would add up
                 self._first = min(self._first, first) if self._first else first
-                self._waiting = []   # gone before the steps: written twice, the seconds would add up
             for month, steps in self._months(self._steps):
-                path = os.path.join(self.folder, STEP_FILE.format(month))
-                new = not os.path.exists(path)
-                with open(path, "a", encoding="utf-8", newline="") as fh:
-                    fh.write(("\t".join(STEP_FIELDS) + "\n" if new else "") +
-                             "".join(f"{s['t']}\t{s['id']}\t{s['art']}\t{s['text']}\n" for s in steps))
-                self._steps = [s for s in self._steps if s not in steps]   # a month that fails after it: no twice
+                files.append(os.path.join(self.folder, STEP_FILE.format(month)),
+                             "".join(f"{s['t']}\t{s['id']}\t{s['art']}\t{s['text']}\n" for s in steps),
+                             head="\t".join(STEP_FIELDS) + "\n")
+                self._steps = [s for s in self._steps if self._month(s) != month]
         except OSError as exc:
             if not self._warned:
                 self._warned = True
@@ -260,15 +256,14 @@ class History:
         with self._lock:   # also while reading the file: nothing moves from _steps into it meanwhile
             path = os.path.join(self.folder, STEP_FILE.format(f"{day:%Y-%m}"))
             try:
-                with open(path, encoding="utf-8", newline="") as fh:
-                    for line in fh:
-                        parts = line.rstrip("\r\n").split("\t")
-                        if len(parts) == len(STEP_FIELDS) and parts[0].isdigit() and parts[1] == ident \
-                                and parts[2] in STEP_KINDS and start <= int(parts[0]) < end:
-                            found.append({"t": int(parts[0]), "art": parts[2], "text": parts[3]})
+                for line in files.lines(path):
+                    parts = line.rstrip("\r\n").split("\t")
+                    if len(parts) == len(STEP_FIELDS) and parts[0].isdigit() and parts[1] == ident \
+                            and parts[2] in STEP_KINDS and start <= int(parts[0]) < end:
+                        found.append({"t": int(parts[0]), "art": parts[2], "text": parts[3]})
             except FileNotFoundError:
                 pass
-            except (OSError, UnicodeDecodeError) as exc:
+            except OSError as exc:
                 log.warning("Verlauf: %s nicht lesbar: %s", path, exc)
             found += [{"t": s["t"], "art": s["art"], "text": s["text"]} for s in self._steps
                       if s["id"] == ident and start <= s["t"] < end]
@@ -279,11 +274,9 @@ class History:
         rows: dict[str, dict[int, dict]] = {}
         path = os.path.join(self.folder, f"{day:%Y-%m}.csv")
         try:
-            with open(path, encoding="utf-8", newline="") as fh:
-                for line in csv.reader(fh):
-                    row = _parse(line)
-                    if row and start <= row["t"] < end and (ids is None or row["id"] in ids):
-                        _merge(rows.setdefault(row["id"], {}), row)
+            for row in filter(None, map(_parse, files.rows(path))):
+                if start <= row["t"] < end and (ids is None or row["id"] in ids):
+                    _merge(rows.setdefault(row["id"], {}), row)
         except FileNotFoundError:
             pass
         except OSError as exc:
@@ -297,8 +290,8 @@ class History:
             return None
         for name in months:
             try:
-                with open(os.path.join(self.folder, name), encoding="utf-8", newline="") as fh:
-                    first = min((row["t"] for row in map(_parse, csv.reader(fh)) if row), default=None)
+                first = min((row["t"] for row in map(_parse, files.rows(os.path.join(self.folder, name))) if row),
+                            default=None)
             except OSError:
                 continue
             if first is not None:

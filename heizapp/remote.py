@@ -33,6 +33,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from . import files
 from .service import ActionError
 
 log = logging.getLogger(__name__)   # never the login link (logs.py hides one that slips through)
@@ -478,7 +479,10 @@ class Remote:
     def _store(self, **changes) -> None:
         """Change the settings and save them (call with the lock held). If saving fails, nothing changes."""
         settings = {**self._settings, **changes}
-        self._write(SETTINGS, settings, "Die Einstellung der Fernwartung ließ sich nicht speichern")
+        try:
+            files.write(self.folder / SETTINGS, json.dumps(settings))
+        except OSError as exc:
+            raise ActionError(f"Die Einstellung der Fernwartung ließ sich nicht speichern ({exc.strerror}).", 500) from exc
         self._settings = settings
 
     def _note(self, **changes) -> None:
@@ -628,23 +632,20 @@ class Remote:
             time.sleep(self.poll)
 
     def _place(self, rid: str, request: dict) -> None:
-        """The request for the root service."""
-        self._write(REQUEST, {"id": rid, **request}, "Die Anfrage an den Dienst für die Fernwartung ließ sich nicht ablegen")
-
-    def _write(self, name: str, data: dict, failed: str) -> None:
-        """A file in the folder: written as a new file (0600) and renamed into place."""
-        tmp = self.folder / f".{name}.{secrets.token_hex(4)}.tmp"
+        """The request for the root service: written as a new file (0600) and renamed into place."""
+        tmp = self.folder / f".{REQUEST}.{secrets.token_hex(4)}.tmp"
         try:
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(data, fh)
-            os.replace(tmp, self.folder / name)
+                json.dump({"id": rid, **request}, fh)
+            os.replace(tmp, self.folder / REQUEST)
         except OSError as exc:
             try:
                 tmp.unlink()
             except OSError:
                 pass
-            raise ActionError(f"{failed} ({exc.strerror}).", 500) from exc
+            raise ActionError("Die Anfrage an den Dienst für die Fernwartung ließ sich nicht ablegen "
+                              f"({exc.strerror}).", 500) from exc
 
     def _withdraw(self, rid: str) -> bool:
         """Take our request back if the root service has not picked it up. True if it was still there."""
