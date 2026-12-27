@@ -221,6 +221,8 @@ function panelNews() {   // each stays until someone has seen to it, the urgent 
       const [head, more] = n.text.replace(/\.$/, "").split(" – ");
       const icon = plug && plug.appliance === "trockner" ? "trockner" : "wasch";
       out.push({ tone: "ok", sign: icon, head, text: more || "", button });
+    } else if (n.brief) {   // „Wird nicht wärmer“, „Kühler als eingestellt“ (heizapp/kalt.py)
+      out.push({ tone: n.id === "kalt" ? "bad" : "note", sign: "ausruf", head: n.brief[0], text: n.brief[1], button });
     } else out.push({ tone: "note", sign: "ausruf", head: "Bitte nachsehen", text: n.text, button });
   }
   return out;
@@ -237,7 +239,8 @@ function panelCalm(P) {   // what is well – and small things that need no „O
   if (all) good(there < all ? `${there} von ${all} Geräten antworten` : all > 1 ? `Alle ${all} Geräte antworten`
     : "Das Gerät antwortet");
   const rooms = P.heat.filter(g => { const x = heatNow(g); return !x.off && !x.window && x.felt != null && x.target != null; });
-  const cold = rooms.filter(g => heatNow(g).target > roomTemp(g) + .5), warming = cold.filter(g => heatNow(g).heating);
+  const cold = rooms.filter(g => heatNow(g).target > roomTemp(g) + .5);
+  const warming = cold.filter(g => heatNow(g).heating && !g.heaters.some(h => h.cold === "offen"));   // there it does not
   if (warming.length) good(`${names(warming.slice(0, 2))}: wird gerade wärmer`);
   else if (rooms.length && !cold.length) good(rooms.length > 1 && rooms.length === P.heat.length ? "Überall warm genug"
     : `${rooms.length > 3 ? `${rooms.length} Räume` : names(rooms)}: warm genug`);

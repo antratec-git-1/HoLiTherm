@@ -24,11 +24,12 @@ Ab 0.5.32 geht HoLiTherm mit dem **Startbild** auf, noch vor den vier großen Ta
 farbigem Grund, gemacht für ein Tablet an der Wand, genauso gut auf dem Handy. Alles darauf geht ohne PIN:
 
 - **Uhr, Wärme im Haus und immer eine Meldung:** grün, was gut läuft („Alle 14 Geräte antworten“, „Die Waschmaschine ist
-  fertig“), gelb, was bald jemand tun sollte („Batterie fast leer“, „Fenster offen“), rot, was nicht geht („Keine
-  Antwort“, „Keine Verbindung“). Was jemand gesehen haben sollte, bleibt mit **OK** stehen, bis es jemand antippt; „(1
-  von 3)“ sagt, dass noch mehr wartet. Sonst wechseln sich die ruhigen Meldungen ab. „Keine Antwort“ steht da, wenn eine
-  Heizung oder ein Thermostat seit fünf Minuten nicht antwortet – nach **OK** für dieses Gerät erst wieder, wenn es sich
-  inzwischen gemeldet hatte.
+  fertig“), gelb, was bald jemand tun sollte („Batterie fast leer“, „Fenster offen“, ab 0.5.37 „Kühler als
+  eingestellt“), rot, was nicht geht („Keine Antwort“, „Keine Verbindung“, ab 0.5.37 „Wird nicht wärmer“). Was jemand
+  gesehen haben sollte, bleibt mit **OK** stehen, bis es jemand antippt; „(1 von 3)“ sagt, dass noch mehr wartet. Sonst
+  wechseln sich die ruhigen Meldungen ab. „Keine Antwort“ steht da, wenn eine Heizung oder ein Thermostat seit fünf
+  Minuten nicht antwortet – nach **OK** für dieses Gerät erst wieder, wenn es sich inzwischen gemeldet hatte. Was die
+  beiden Meldungen zur Wärme heißen, steht unter [Wird es nicht warm?](#wird-es-nicht-warm).
 - **Alle Lampen:** Ein Tipp auf die Birnen schaltet alle Lampen an oder aus. Am Ring darum werden die Lampen, die an
   sind, zusammen heller und dunkler. Darunter steht jede Lampe mit Knopf und Schieber (bei vielen: Pfeile zum Blättern,
   auf dem Handy „6 weitere Lampen“), dazu vier Tasten: **Hell** (100 %, neutrales Licht), **Abend** (35 %, warm),
@@ -94,7 +95,8 @@ Gedacht für Menschen, die einfach nur heizen möchten: eine große Kachel pro R
 - **Ausschalten** (mit Rückfrage) = nur noch Frostschutz. **Einschalten** stellt wieder her, was
   vorher lief: Heizplan bzw. die vorherige Temperatur; ohne beides 20 °C bzw. der Plan des Raums.
 - **Wieder nach Plan** erscheint, wenn ein Raum fest eingestellt ist, aber einen Heizplan hat.
-- Hinweise wie „Fenster offen – die Heizung macht eine Pause“ oder „Keine Verbindung zur Heizung“.
+- Hinweise wie „Fenster offen – die Heizung macht eine Pause“ oder „Keine Verbindung zur Heizung“, ab 0.5.37 auch, wenn
+  es in einem Raum [nicht warm wird](#wird-es-nicht-warm).
 - **Aussehen:** ruhige, weiße Kacheln; die Zahl der Raumtemperatur ist ab 18 °C warm gefärbt, darunter kühl, und
   ausgeschaltete Räume sind grau. Ab 0.5.22 gibt es dafür sieben [Farbschemas](#aussehen-farbschemas) – auch eines, in
   dem die ganze Kachel die Wärme des Raums zeigt. Oben rechts steht ein Schild: „heizt“, „volle Kraft“, „Fenster offen“,
@@ -1054,6 +1056,39 @@ mit diesen Unterschieden:
 - **Nur simuliert geprüft** (`tests/test_w600.py`): das Nachsehen und der Boost ohne den Pi, das Einspielen einer
   Firmware, dass die App den Wochenplan ab Werk von selbst ausschaltet, Regeln nach dem Raumfühler, „Ventil einmessen“
   und Kalibrieren; ebenso „Gleichmäßig“ und „Laufend nachstellen“ (`tests/test_korrektur.py`).
+
+### Wird es nicht warm?
+
+Ab 0.5.37 sieht die App jede Minute nach, ob es in den Räumen mit Zigbee-Thermostat auch warm wird, und meldet zweierlei
+– auf dem Startbild, unter *Haustechnik* und im Protokoll. **OK** braucht keine PIN.
+
+- **Wird nicht wärmer** (rot): Das Thermostat misst mindestens 1 °C zu wenig, sein Ventil ist seit drei Stunden offen
+  (10 % und mehr), und trotzdem ist es keine 0,3 °C wärmer geworden. Dann kommt am Heizkörper wohl kein warmes Wasser
+  an: Die Heizung im Haus ist aus, im Heizkörper ist Luft, oder der Stift im Ventil klemmt. Betrifft es mehrere Räume,
+  stehen alle in einer Meldung – dann liegt es eher an der Heizung im Haus. Nach **OK** kommt sie erst wieder, wenn es
+  zwischendurch warm war oder das Ventil zu.
+- **Kühler als eingestellt** (gelb): Das Thermostat ist zufrieden, laut Raumfühler fehlen aber im Schnitt der letzten
+  drei Stunden mindestens 0,7 °C. Dann misst es am Heizkörper zu viel und heizt zu wenig; Kalibrieren hilft
+  (*Einrichtung › Geräte*), bei wechselndem Wetter mit „Laufend nachstellen“. Dafür braucht der Raum einen Raumfühler.
+  Hat er mehrere, gilt der, nach dem das Thermostat zuletzt kalibriert wurde, sonst der wärmste. Nach **OK** meldet die
+  App es für diesen Raum erst wieder, wenn sich die Korrektur ändert.
+- **Warum erst nach drei Stunden?** In den Aufzeichnungen dreier echter Thermostate vom 18. bis 27.12.2026 kam das warme
+  Wasser an Wochenenden und Feiertagen später als der Heizplan. Bis zu 85 Minuten lang wurde es morgens nicht wärmer,
+  ohne dass etwas fehlte.
+- **Was nicht zählt:** Fenster offen, aus, Urlaub, volle Kraft und ein Thermostat, das sich nicht meldet. Danach geht es
+  von vorn los, ebenso nach einem Neustart der App. „Kühler als eingestellt“ entfällt, solange die App „Laufend
+  nachstellt“ oder ein W600 nach dem Raumfühler regelt. AeroFlow-Heizungen haben kein Ventil; für sie gibt es beides
+  nicht.
+- **Aufs Handy kommt nichts:** Die App schickt keine Nachrichten. Wer nicht auf die Seite sieht, erfährt es nicht.
+- **Schnittstelle:** In `GET /api/state` hat jedes Thermostat `cold` (`"offen"`, `"kuehl"` oder `null`); unter `notices`
+  stehen `kalt` (alle Räume zusammen) und `kuehl-<Raum>`, beide mit `brief` (Überschrift und kurzer Text für das
+  Startbild). Ohne PIN: `POST /api/notices/kalt/ok` und `POST /api/notices/kuehl-<Raum>/ok`.
+- **Geprüft** am 27.12.2026 nur an Aufzeichnungen, gerechnet und simuliert: In den Aufzeichnungen dreier echter
+  Thermostate (18, 8 und 5 Tage) hätte sich „Wird nicht wärmer“ einmal gemeldet, am Tag, an dem ein W600 angebaut und
+  auf 24 °C gestellt wurde. „Kühler als eingestellt“ wäre bei den beiden im selben Raum fast jeden Tag gekommen; dort
+  war es wirklich 0,6 bis 1,6 °C zu kühl. Im gerechneten Raum meldet sich ein Ausfall der Heizung am Nachmittag nach
+  drei bis knapp fünf Stunden, einer in der Nacht am Vormittag, einmal erst mittags. **Noch nicht geprüft:** ein echter
+  Ausfall.
 
 ## Netzwerk: alle Geräte in einem Bild
 
@@ -2178,6 +2213,12 @@ nur ein paarmal am Tag eine andere Korrektur, auch wenn es nach kalten Tagen mil
 Geräten: ein Befehl, der verloren geht, ein stummer Raumfühler und einer, der in einen anderen Raum kommt, eine
 Korrektur, die jemand anderswo ändert, ein Firmware-Update und ein Neustart. Ob ein echter W600 auf so kleine Änderungen
 sein Ventil bewegt, und wie schnell, prüfen die Tests nicht.
+„Wird nicht wärmer“ und „Kühler als eingestellt“ (ab 0.5.37) prüft `tests/test_kalt.py`: die Regeln mit erfundenen
+Temperaturen; dazu ein gerechneter Raum mit Heizkörper, mild und kalt, mit „Gleichmäßig“ und ab Werk – solange die
+Heizung läuft, meldet sich nichts, bleibt das warme Wasser aus, kommt die Meldung am selben Tag. In der App mit
+nachgespielten Geräten: ein Raum und mehrere, zwei Thermostate in einem Raum, „OK“ mit und ohne Neustart, eine andere
+Korrektur, welcher Raumfühler gilt, ein stummes Thermostat, ein Firmware-Update und was nicht zählt. Einen echten
+Ausfall der Heizung prüfen die Tests nicht.
 Das Aussehen (ab 0.5.22) prüft `tests/test_looks.py`: Die Wahl gilt für alle, übersteht einen Neustart, braucht die PIN,
 und ein unbekanntes Schema wird nicht genommen. Dazu liest er `web/looks.css` und rechnet für jedes Schema, hell und
 dunkel, den Kontrast von Schrift, Symbolen und Rändern auf jedem Grund, auf dem sie stehen können – auch durch die

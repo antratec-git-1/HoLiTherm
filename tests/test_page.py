@@ -187,6 +187,15 @@ class PageTest(unittest.TestCase):
         self.assertIn('["by", "follow"].includes(t.dataset.field)', SCRIPT)   # at „change“
         self.assertIn("calibAgain();", function("refresh"))                   # the values go on while it is open
 
+    def test_a_room_that_does_not_get_warm(self):
+        """The start picture says it with the short words the app sends along (heizapp.service: brief) – and does not say at the
+        same time that this room is just getting warmer."""
+        news = function("panelNews", PANEL)
+        self.assertIn("} else if (n.brief) {", news)
+        self.assertIn('tone: n.id === "kalt" ? "bad" : "note"', news)
+        self.assertIn("head: n.brief[0], text: n.brief[1], button", news)   # with „OK“, as every notice
+        self.assertIn('heatNow(g).heating && !g.heaters.some(h => h.cold === "offen")', function("panelCalm", PANEL))
+
     def test_the_ways_a_thermostat_regulates(self):
         """The buttons send exactly what the app takes (heizapp.service.REGULATIONS, heizapp.w600.Thermostat.set_regulation)."""
         ways = lambda name: re.findall(r'(?:way|mode)\("(\w+)", "([^"]+)"\)', function(name))   # noqa: E731

@@ -17,7 +17,7 @@ from contextlib import nullcontext
 from datetime import date, datetime, timedelta
 from typing import Callable
 
-from . import coap, cycles, discovery, energy, files, history, korrektur, plans, shelly, trv, valve, w600
+from . import coap, cycles, discovery, energy, files, history, kalt, korrektur, plans, shelly, trv, valve, w600
 from .device import FAST_FIELDS, IDENTITY_FIELDS, MODES, SLOW_FIELDS, TIME_FORMAT, DeviceError, Heater
 from .store import DataStore, HeaterConfig, load_config, new_id
 
@@ -47,6 +47,8 @@ STEADY_SILENT = 15 * 60   # … without a word from it after which the app leave
 ZIGBEE_START_GRACE = 5 * 60   # seconds after the app's start in which a thermostat that has not answered yet is not
                               # „antwortet nicht“: Zigbee comes within seconds (an update) or minutes (a power cut)
 ROOM_FRESH = 10 * 60     # seconds: a room sensor's reading the app gives a W600 is at most this old (read every minute)
+COLD_EVERY = 60          # seconds between two looks whether it gets warm in the rooms of the thermostats (heizapp.kalt) …
+COLD_NOT = (2, 3, 4, trv.OFF)   # … and the operating_mode in which that does not count: boost, holiday, standby, „Aus“
 ROOM_REGULATED = ("Das Thermostat bekommt gerade den Wert des Raumfühlers. Zum Kalibrieren bitte erst unter „Regelt nach“ "
                   "den eigenen Fühler wählen.")
 SUMMARY_EVERY = 15 * 60   # seconds between two lines „Stand: …“ in the log
@@ -191,6 +193,10 @@ def _since(start: float | None) -> str:
     minutes = max(0, int((time.time() - start) // 60))
     hours, minutes = divmod(minutes, 60)
     return f"{hours} Std. {minutes} Min." if hours else f"{minutes} Min."
+
+
+def _joined(names: list[str]) -> str:   # „Bad, Diele und Keller“
+    return " und ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
 
 
 def _first_up(text: str) -> str:
@@ -367,6 +373,8 @@ class Service:
                                                               # driver, which keeps them)
         self._steady: dict[str, valve.Steady] = {}   # thermostat -> „Gleichmäßig“ (heizapp.valve), as data.json says
         self._follow: dict[str, korrektur.Follow] = {}   # thermostat -> „Laufend nachstellen“ (heizapp.korrektur)
+        self._cold: dict[str, kalt.Cold] = {}            # thermostat -> does it get warm in its room? (heizapp.kalt)
+        self._cold_looked = 0.0                          # when the app looked last (time.time())
         self._started = time.monotonic()               # the app's start (ZIGBEE_START_GRACE)
         self._steady_lock = threading.Lock()
         self._plug_samples: dict[str, deque] = {}   # AeroFlow -> watts its plug measured while it heated (in memory)
@@ -471,6 +479,7 @@ class Service:
                     self._lamps_look()
                     self._steady_tick()
                     self._w600_tick()
+                    self._cold_tick()
                 if self.matter:
                     self.matter.look()
                 self._record()
@@ -743,6 +752,7 @@ class Service:
         with self._steady_lock:
             self._steady.pop(ieee, None)
             self._follow.pop(ieee, None)
+        self._cold.pop(ieee, None)
         self._sync_thermostats()
         return result if result is not None else {}
 
@@ -794,16 +804,18 @@ class Service:
         return bool(job and job["state"] in ("waiting", "busy")) \
             or (self.zigbee.firmware_job(e.id) or {}).get("state") == "running"
 
-    def _room_sensor_temp(self, heater_id: str) -> float | None:
-        """What the room sensors in a heater's room measure now (their mean, °C) – None without a fresh value."""
+    def _room_temps(self, heater_id: str) -> dict[str, float]:
+        """What each room sensor in a heater's room measures now (id -> °C) – only those with a fresh value."""
         data = self.store.data
         room = data["heaters"].get(heater_id, {}).get("room")
-        if not room:
-            return None
         since = (self.now() - timedelta(seconds=ROOM_FRESH)).isoformat(timespec="seconds")
-        temps = [r["temp"] for sid, r in list(self._sensor_live.items())
-                 if (data["sensors"].get(sid) or {}).get("room") == room and _real(r.get("temp"))
-                 and str(r.get("at") or "") >= since]
+        return {sid: r["temp"] for sid, r in list(self._sensor_live.items())
+                if room and (data["sensors"].get(sid) or {}).get("room") == room and _real(r.get("temp"))
+                and str(r.get("at") or "") >= since}
+
+    def _room_sensor_temp(self, heater_id: str) -> float | None:
+        """The mean of the room sensors in a heater's room (°C) – None without a fresh value."""
+        temps = self._room_temps(heater_id).values()
         return round(sum(temps) / len(temps), 2) if temps else None
 
     def _w600_tick(self, now: float | None = None) -> None:
@@ -1863,6 +1875,98 @@ class Service:
         for meta in d["heaters"].values():
             if isinstance(meta.get("korrektur"), dict) and meta["korrektur"].get("sensor") == sensor_id:
                 meta.pop("korrektur")
+
+    # ------------------------------------------------------------------ does it get warm? (heizapp.kalt)
+    def _judged_by(self, e: HeaterState) -> tuple[str, float] | None:
+        """The room sensor (id, °C) that says whether a thermostat's room is as warm as set: the one it was calibrated by last –
+        else the warmest of its room, another may lie in a cooler corner. None: none says anything, or the thermostat goes by a
+        room sensor already („Laufend nachstellen“, „Regelt nach“ of a W600)."""
+        if self._follows(e.id) or (e.w600 and e.device.memo.get().get("room")):
+            return None
+        temps = self._room_temps(e.id)
+        kept = self.store.data["heaters"].get(e.id, {}).get("korrektur")
+        chosen = kept.get("sensor") if isinstance(kept, dict) else None
+        return (chosen, temps[chosen]) if chosen in temps else max(temps.items(), key=lambda x: x[1], default=None)
+
+    def _cold_tick(self, now: float | None = None) -> None:
+        """Once a minute a look at every thermostat: does it get warm in its room? What is wrong stands in the notices
+        (_cold_notices) – and once in the protocol and in its Verlauf."""
+        now = time.time() if now is None else now
+        if 0 <= now - self._cold_looked < COLD_EVERY:
+            return
+        self._cold_looked = now
+        for e in [x for x in self.entries if x.zigbee]:
+            c, v, by = self._cold.setdefault(e.id, kalt.Cold()), e.values, self._judged_by(e)
+            since, was, there = c.since, c.wrong, e.online and not self._updating(e)
+            opening = e.device.opening() if there else None
+            is_open = opening >= kalt.OPEN if opening is not None else None if e.w600 else v.get("heater_state") == 1
+            c.look(now, v.get("room_temp") if there else None, v.get("temp_corr"), v.get("setpoint"), is_open, by and by[1],
+                   v.get("open_window") == 1 or v.get("operating_mode") in COLD_NOT)
+            if c.wrong == "offen" and since is None:
+                words = f"Seit {self._since_text(c.since)} Uhr wird es nicht wärmer, obwohl das Ventil offen ist"
+                log.warning("Thermostat %s: %s (%s, Soll %s)", self._who(e), words, _deg10(v["room_temp"]), _deg10(v["setpoint"]))
+                self._step(e, "fehler", words)
+            elif c.wrong == "kuehl" and was != "kuehl" and not self._cool_seen(e):
+                words = f"Kühler als eingestellt: laut Raumfühler im Schnitt {_num(c.room)} °C statt {_deg10(v['setpoint'])}"
+                log.info("Thermostat %s: %s", self._who(e), words)
+                self._step(e, "meldet", words)
+
+    def _cool_seen(self, e: HeaterState) -> bool:
+        """Someone tapped „OK“ on „kühler als eingestellt“: not again until the thermostat has another correction."""
+        return self.store.data["heaters"].get(e.id, {}).get("kuehl_ok") == (e.values.get("temp_corr") or 0)
+
+    def _cold_notices(self, data: dict) -> list[dict]:
+        """What _cold_tick found: all places where it does not get warmer in one notice – with several it is rather the heating
+        of the house –, and one for each room that is cooler than set. brief: head and text on the start picture."""
+        there = [(e, c, data["heaters"].get(e.id, {}).get("room")) for e in self.entries
+                 if e.zigbee and e.online and (c := self._cold.get(e.id))]
+        out, rooms = [], data["rooms"]
+        stuck = [(e, since, room) for e, c, room in there if c.wrong == "offen" and (since := c.since) and not c.seen]
+        if stuck:
+            cold = {e.id for e, _, _ in stuck}   # the room says enough – unless it does get warmer at another one in it
+            names = [rooms[room]["name"] if room in rooms and all(e.id in cold for e, _, r in there if r == room)
+                     else self._name(e) for e, _, room in stuck]
+            where, one = _joined(list(dict.fromkeys(names))), len(stuck) == 1
+            since = max(x for _, x, _ in stuck)
+            text = f"{where}: Seit {self._since_text(since)} Uhr wird es nicht wärmer, obwohl "
+            temps = " statt ".join(_deg10(stuck[0][0].values.get(k)) for k in ("room_temp", "setpoint"))
+            text += (f"das Ventil offen ist – {temps}. Ist der Heizkörper kalt, bitte nach der Heizung im Haus sehen oder ihn "
+                     "entlüften." if one else
+                     "die Ventile offen sind. Sind die Heizkörper kalt, bitte nach der Heizung im Haus sehen.")
+            out.append({"id": "kalt", "at": self._iso(since), "text": text,
+                        "brief": ["Wird nicht wärmer", f"{where}: {'Ventil' if one else 'Ventile'} offen seit "
+                                                       f"{self._since_text(since)} Uhr"]})
+        for room in rooms:
+            mine = [(e, c) for e, c, r in there if r == room]
+            cool = [(e, c) for e, c in mine if c.wrong == "kuehl" and not self._cool_seen(e)]
+            if not cool:
+                continue
+            (e, c), name = cool[0], rooms[room]["name"]
+            by, temps = self._judged_by(e), f"{_num(c.room)} °C statt {_deg10(e.values.get('setpoint'))}"
+            sensor = f"Raumfühler „{self._sensor_name(by[0], data)}“" if by and by[0] in data["sensors"] else "Raumfühler"
+            who = "Die Thermostate messen am Heizkörper zu viel und heizen" if len(cool) > 1 else \
+                f"Das Thermostat{f' „{self._name(e)}“' if len(mine) > 1 else ''} misst am Heizkörper zu viel und heizt"
+            out.append({"id": "kuehl-" + room, "at": None, "room": room,
+                        "text": f"{name}: Laut {sensor} ist es kühler als eingestellt, im Schnitt der letzten drei Stunden "
+                                f"{temps}. {who} deshalb zu wenig. Kalibrieren hilft (Einrichtung › Geräte).",
+                        "brief": ["Kühler als eingestellt", f"{name}: {temps}. Kalibrieren hilft"]})
+        return out
+
+    def _cold_ok(self, notice_id: str) -> bool:
+        """„OK“ on one of them: „kalt“ is gone until it was warm again, „kuehl-<room>“ until its thermostats have another
+        correction."""
+        if notice_id == "kalt":
+            found = [c for c in list(self._cold.values()) if c.wrong == "offen" and not c.seen]
+            for c in found:
+                c.seen = True
+            return bool(found)
+        room = notice_id[len("kuehl-"):]
+        mine = [e for e in self.entries if e.zigbee and self.store.data["heaters"].get(e.id, {}).get("room") == room]
+        if not any((c := self._cold.get(e.id)) and c.wrong == "kuehl" and not self._cool_seen(e) for e in mine):
+            return False
+        for e in mine:   # also the one in the same room that would say so in a few minutes
+            self._heater_meta_set(e, "kuehl_ok", e.values.get("temp_corr") or 0)
+        return True
 
     def sync_clocks(self, only_drifted: bool = False, heater_id: str | None = None) -> dict:
         if not self.clock_trusted():
@@ -5422,7 +5526,8 @@ class Service:
         plugs that still have that device on them –, „Die Batterie im Schalter … ist fast leer“ (in a motion sensor
         and a Zigbee room sensor too), „Das Thermostat … meldet sich seit dem Zigbee-Neustart um 11:49 nicht mehr“
         (_aftercare_check), and first of all: a file with settings was damaged (heizapp.store), the nightly backup has not
-        worked for days or did not get onto the USB stick (heizapp.backup), or a backup was put back (heizapp.restore)."""
+        worked for days or did not get onto the USB stick (heizapp.backup), a backup was put back (heizapp.restore), or it does
+        not get warm in a room (_cold_notices)."""
         kinds = {p["id"]: p["appliance"] for p in plugs}
         alike = Counter(kinds.values())
         out = [{"id": "kaputt-" + what, "at": self._iso(x["at"]), "text": DAMAGED[what, x["left"]]}
@@ -5440,6 +5545,7 @@ class Service:
         back = data.get("restored")   # a backup was put back (heizapp.restore)
         if back and not back.get("ok"):
             out.append({"id": "zurueck", "at": self._iso(back["at"]), "text": self._restored_text(back)})
+        out += self._cold_notices(data)
         for n in self.cycles.notices(time.time()):
             if kinds.get(n["plug"]) != n["art"]:
                 continue
@@ -5515,6 +5621,10 @@ class Service:
             with self._care_lock:
                 if self._care_lost.pop(notice_id[len("neustart-"):], None) is None:
                     raise ActionError("Diesen Hinweis gibt es nicht mehr.", 404)
+            return {}
+        if notice_id == "kalt" or notice_id.startswith("kuehl-"):   # it does not get warm in a room (heizapp.kalt)
+            if not self._cold_ok(notice_id):
+                raise ActionError("Diesen Hinweis gibt es nicht mehr.", 404)
             return {}
         if notice_id.startswith("batterie-"):   # a switch's battery: not again until it had a new one
             bid = notice_id[len("batterie-"):]
@@ -5683,6 +5793,7 @@ class Service:
                         **info)
             view["regulation"] = self._steady_view(e, meta, view["regulation"])
             view["follow"] = self._follow_view(e, data)
+            view["cold"] = c.wrong if e.online and (c := self._cold.get(e.id)) else None   # „offen“, „kuehl“ (heizapp.kalt)
             view["valve"] = e.device.opening() if e.online else None   # per cent, from its positions (None: „sanft“) –
             if e.w600:                                                 # the W600's as it answered the app's question
                 view["w600"].update(room_temp=self._room_sensor_temp(e.id),
