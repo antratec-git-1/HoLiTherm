@@ -637,6 +637,7 @@ class FakeZ2M:
         self.w600_forgets = {"local_temperature_calibration": 0, "anti_freeze_temperature": 5}   # … a W600 (made up)
         self.lost: dict[str, int] = {}      # W600 -> so many of its next sets get lost on the way (it sleeps)
         self.valves: dict[str, float] = {}  # W600 -> how far its valve is open (per cent; not set: from its values)
+        self.inner: dict[str, float] = {}   # W600 -> how warm it really is at it, without its correction (from its first one on)
         self.motor: dict[str, float] = {}   # TRV-ZBT -> how far its motor has the valve open – it does not say so (_drive)
         self.calibrating: dict[str, float] = {}   # W600 -> until when (monotonic) it measures its valve
         self.calibrate_time = 0.3           # seconds „Ventil einmessen“ takes (real: a few minutes)
@@ -746,7 +747,7 @@ class FakeZ2M:
                 return
             state = self.states.setdefault(ieee, self._fresh(ieee))
             if not (cached and state.get("last_seen")):
-                state["last_seen"] = datetime.now().astimezone().isoformat(timespec="seconds")
+                state["last_seen"] = datetime.fromtimestamp(time.time()).astimezone().isoformat(timespec="seconds")
             hidden = self.unreported.get(ieee, set())
             hidden.difference_update(asked)
             payload = {k: v for k, v in state.items() if k not in hidden}
@@ -835,7 +836,7 @@ class FakeZ2M:
         if action and ieee not in self.unset:
             with self.lock:
                 state = self.states.setdefault(ieee, button_state())
-                state["last_seen"] = datetime.now().astimezone().isoformat(timespec="seconds")
+                state["last_seen"] = datetime.fromtimestamp(time.time()).astimezone().isoformat(timespec="seconds")
                 payload = {**state, "action": action}
             self.broker.publish(f"{self.BASE}/{ieee}", payload, retain=True)
         with self.lock:
@@ -963,9 +964,13 @@ class FakeZ2M:
                     error = None if value in ("off", "auto", "heat") else f"system_mode {value} unknown"
                     if error is None:   # off and heat switch its own weekly plan off
                         new.update({key: value, "schedule": "ON" if value == "auto" else "OFF", "override_active": False})
-                elif key == "local_temperature_calibration":
+                elif key == "local_temperature_calibration":   # it shows its temperature with it, in halves of a °C
                     if number and -5 <= value <= 5:
-                        new[key] = round(value, 1)
+                        inner, shown = self.inner.get(ieee), state["local_temperature"]
+                        if inner is None or round((inner + state[key]) * 2) / 2 != shown:   # it has said another one since
+                            inner = shown - state[key]
+                        self.inner[ieee] = inner
+                        new.update({key: round(value, 1), "local_temperature": round((inner + value) * 2) / 2})
                     else:
                         error = f"{key} {value} out of range"
                 elif key == "anti_freeze_temperature":
@@ -1149,9 +1154,10 @@ class FakeZ2M:
                 elif key == "system_mode":
                     error = None if value in ("off", "auto", "heat") else f"system_mode {value} unknown"
                     new[key] = value if error is None else new[key]
-                elif key == "local_temperature_calibration":
+                elif key == "local_temperature_calibration":   # it shows its temperature with it
                     if isinstance(value, (int, float)) and -10 <= value <= 10:
                         new[key] = round(value, 1)
+                        new["local_temperature"] = round(state["local_temperature"] + value - state[key], 1)
                     else:
                         error = f"{key} {value} out of range"
                 elif key == "frost_protection_temperature":

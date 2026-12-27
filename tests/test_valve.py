@@ -650,11 +650,11 @@ class ServiceTest(Base):
         self.look()
         time.sleep(0.1)
         self.assertEqual(asked(), [{"local_temperature": ""}])   # … every five minutes
-        self.service._steady[IEEE].asked -= 301
+        self.service._entry(IEEE).device._temp_asked -= 301
         self.look()
         until(lambda: len(asked()) == 2)
         self.look(local_temperature=23.5)   # closed: that can wait for its own word
-        self.service._steady[IEEE].asked -= 301
+        self.service._entry(IEEE).device._temp_asked -= 301
         self.look()
         time.sleep(0.1)
         self.assertEqual(len(asked()), 2)

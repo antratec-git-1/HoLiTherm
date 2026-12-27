@@ -174,6 +174,24 @@ class PageTest(unittest.TestCase):
             self.assertNotIn(picture, card)
         self.assertIn("s.remote.afar ? []", function("panelParts", PANEL))   # … and from afar no card at all
 
+    def test_calibrating_by_a_room_sensor(self):
+        """„Kalibrieren“ asks the app for the room sensors and what they measure; one's own thermometer stays possible, and
+        „Laufend nachstellen“ is off until someone ticks it."""
+        self.assertIn('api("GET", `api/heaters/${encodeURIComponent(f.id)}/calibrate`)', function("loadCalib"))
+        self.assertIn("follow: false", function("openCalib"))
+        choice = function("calibChoiceHTML")
+        self.assertRegex(choice, r'<select data-field="by">')
+        self.assertIn('<option value="" ${f.by === "" ? "selected" : ""}>Eigenes Thermometer</option>', choice)
+        self.assertRegex(function("calibBySensorHTML"), r'type="checkbox" data-field="follow" \$\{f\.follow \? "checked"')
+        self.assertIn('data-field="measured"', function("calibByHandHTML"))
+        self.assertIn('["by", "follow"].includes(t.dataset.field)', SCRIPT)   # at „change“
+        self.assertIn("calibAgain();", function("refresh"))                   # the values go on while it is open
+
+    def test_the_ways_a_thermostat_regulates(self):
+        """The buttons send exactly what the app takes (heizapp.service.REGULATIONS, heizapp.w600.Thermostat.set_regulation)."""
+        ways = lambda name: re.findall(r'(?:way|mode)\("(\w+)", "([^"]+)"\)', function(name))   # noqa: E731
+        self.assertEqual(ways("w600HTML"), [("werk", "Ab Werk"), ("gleich", "Gleichmäßig")])
+
     def test_no_text_names_a_place_that_is_gone(self):
         gone = re.compile(r"Startseite|Heizungsansicht|einfachen? Ansicht|„Strom“ ›|Tab „Strom“|Einrichtung“ oben rechts|"
                           r"Protokoll und Update|Einrichtung › Über|Tab „Über“")

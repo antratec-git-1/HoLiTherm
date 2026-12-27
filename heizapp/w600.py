@@ -36,6 +36,11 @@ src/lib/lumi.ts, createW600…; gelesen am 19.12.2026, in Zigbee2MQTT 2.14.3 ent
   Einmessen                 calibrate "start"; calibrated "not_ready" / "ready" / "error" / "in_progress"
   Störung                   valve_alarm (nur mit temperature_control_abnormal_notification ON)
 
+Er regelt sein Ventil selbst; stellen lässt es sich nicht, position kann man nur lesen (Definition vom 27.12.2026). Seit
+0.5.36 gibt es für ihn trotzdem „Gleichmäßig“: Die App legt eine Kleinigkeit auf seine Korrektur, wenn es länger zu kühl oder
+zu warm bleibt (heizapp.korrektur.Even). Was sie darauf gelegt hat, zieht sie von seiner Temperatur und seiner Korrektur
+wieder ab – room_temp und temp_corr sind immer die Werte ohne diese Kleinigkeit.
+
 Der Heizplan kommt auf den W600 selbst (ab 0.5.24), dann heizt er auch ohne den Pi nach Plan. „Senden“ gilt in der App
 sofort; danach überträgt sie ihn im Hintergrund, solange „Automatik“ läuft: erst die Temperaturen, dann alle sieben Tage.
 Zigbee2MQTT baut daraus ein kleines Paket, das der W600 sich wie eine Firmware abholt. Erst wenn er es hat, schaltet die
@@ -62,8 +67,9 @@ Was die App sich je W600 merkt (Memo – in data.json heaters[<IEEE>]["w600"]): 
 Tag, wie send_plan sie schickt), applied (der letzte Wechsel des Plans, der eingestellt ist), send (der Plan soll noch auf
 das Gerät: tries, next – oder seit wann er unterwegs ist und was: at, days, temps – oder failed), own (was das Gerät davon
 selbst hat: days, temps, frost, at), boost (bis wann, und die Temperatur danach), room (nach dem Raumfühler regeln),
-own_off (wann sie den Wochenplan ab Werk zuletzt ausgeschaltet hat), fw_asked und fw_next (wann sie zuletzt nach neuer
-Firmware gefragt hat und wann sie wieder fragt).
+gleich („Gleichmäßig“: on, corr – seine Korrektur ohne das, was die App darauf legt, in 0,1 °C – und auf: wie viel je Sollwert
+passt), own_off (wann sie den Wochenplan ab Werk zuletzt ausgeschaltet hat), fw_asked und fw_next (wann sie zuletzt nach
+neuer Firmware gefragt hat und wann sie wieder fragt).
 """
 from __future__ import annotations
 
@@ -76,6 +82,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Callable
 
+from . import korrektur
 from .device import DeviceError
 from .trv import (BATTERY_LOW, DAY_KEYS, LOST_AFTER, OFF, QUERY_EVERY, NoAnswer, _matches, _number, _tenths, day_points)
 
@@ -108,7 +115,7 @@ NOT_ANSWERED = ("Das Thermostat hat nach drei Versuchen nicht geantwortet – vi
 NO_PLAN = ("Der W600 hat noch keinen Heizplan von der App – bitte zuerst über seinen Raum senden („Räume“ › "
            "Heizplan › Senden).")
 PLAN_COMES = "kommt in den nächsten Minuten auf das Thermostat selbst"   # what the page says after „Senden“
-SELF = "Der W600 regelt sein Ventil selbst – das lässt sich hier nicht einstellen."
+SELF = "Der W600 regelt sein Ventil selbst – hier geht nur „Ab Werk“ oder „Gleichmäßig“."
 # its own weekly plan knows five temperatures by name; which of them a plan with one to five uses, the warmest first
 USES = (("home",), ("home", "sleep"), ("home", "wind_down", "sleep"), ("home", "wind_down", "away", "sleep"),
         ("home", "wind_down", "away", "sleep", "vacation"))
@@ -264,6 +271,12 @@ class Thermostat:
         self._retry = 0.0                    # before then tick() tries nothing again after a failure
         self.failed = False                  # the last job failed (the app says so once, not at every try)
         self._room_sent: tuple[float, float] | None = None   # (time.time(), °C) of the room value last confirmed
+        self._even: korrektur.Even | None = None   # „Gleichmäßig“, while it is on
+        self._even_said: str | None = None   # why it changes its correction next, for the log
+        self._even_lock = threading.Lock()   # one change of what the memo keeps of it at a time
+        self._corrected = 0.0                # time.time() of the last change of its correction: for korrektur.REST
+        #                                      seconds the app asks along how warm it is
+        self._correcting = False             # its correction is being written from the page: the app's look waits
         self._kept: dict | None = None       # a firmware update runs: the settings to write back afterwards (KEEP)
         self._keep_lock = threading.Lock()
 
@@ -329,12 +342,23 @@ class Thermostat:
     def _same_week(one: dict, week: dict | None) -> bool:
         return week is not None and one.get("days") == week["days"] and one.get("temps") == week["temps"]
 
+    @staticmethod
+    def _nudge(memo: dict, values: dict) -> int:
+        """What the app has put onto its correction for „Gleichmäßig“ (0.1 °C): the one on the W600 minus the one without
+        that. More than the app ever puts there is somebody else's doing: then it all is the correction."""
+        even, corr = memo.get("gleich"), _tenths(values.get("local_temperature_calibration"))
+        plain = _number(even.get("corr")) if isinstance(even, dict) else None
+        n = round(corr - plain) if corr is not None and plain is not None else 0
+        return n if abs(n) <= korrektur.NUDGE_MOST else 0
+
     def _translate(self, st: dict) -> dict:
         v, device, memo = st["values"], st["device"] or {}, self.memo.get()
         mode, left = v.get("system_mode"), self._boost_left(memo)
         plan_runs = memo.get("auto") or (mode == "auto" and self._own(memo) is not None)
+        nudge, shown, corr = (self._nudge(memo, v), _tenths(v.get("local_temperature")),
+                              _tenths(v.get("local_temperature_calibration")))
         return {
-            "room_temp": _tenths(v.get("local_temperature")),
+            "room_temp": None if shown is None else shown - nudge,
             "setpoint": _tenths(v.get("occupied_heating_setpoint")),
             "manual_sp": _tenths(v.get("occupied_heating_setpoint")),
             "heater_state": 1 if v.get("running_state") == "heat" else 0,
@@ -344,7 +368,7 @@ class Thermostat:
             "boost_remaining": f"{left // 60}:{left % 60:02d}" if left else None,
             "antifrost_sp": _tenths(v.get("anti_freeze_temperature")),
             "heating_plan": None,   # it has no places for plans: it holds one (info: plan_state)
-            "temp_corr": _tenths(v.get("local_temperature_calibration")),
+            "temp_corr": None if corr is None else corr - nudge,
             "child_lock_en": {"LOCK": 1, "UNLOCK": 0}.get(v.get("child_lock")),
             "active_fw_ver": device.get("firmware"),
             "idu": self.ieee,
@@ -358,11 +382,13 @@ class Thermostat:
         return self.read((name,))[name]
 
     def info(self) -> dict:
-        """What the setup shows beyond the AeroFlow's values, as heizapp.trv.Thermostat.info – regulation None (the W600
-        regulates itself), and w600: when it last said its valve's position, whether the app gives it the room
-        sensor's value (room) and it takes one (external), its calibration, whether a weekly plan that is not the app's
-        runs on it (own_plan) and the app switches it off presently (own_plan_ends), where the app's plan is (plan_state,
-        plan_why) and whether the W600 runs it itself just now (plan_runs), what its own sensor measures (internal_temp),
+        """What the setup shows beyond the AeroFlow's values, as heizapp.trv.Thermostat.info – regulation: mode „werk“ (it
+        regulates alone) or „gleich“ (the app helps, see heizapp.korrektur) with what is on its correction for that now
+        (nudge, °C) and how it is (phase) –, and w600: when it last said its valve's position, whether the app gives it the
+        room sensor's value (room) and it takes one (external), its calibration, whether a weekly plan that is not the
+        app's runs on it (own_plan) and the app switches it off presently (own_plan_ends), where the app's plan is
+        (plan_state, plan_why) and whether the W600 runs it itself just now (plan_runs), what its own sensor measures
+        (internal_temp),
         when the app last asked for a newer firmware (fw_asked)."""
         st = self.net.thermostat(self.ieee) or {}
         v, device, memo = st.get("values") or {}, st.get("device"), self.memo.get()
@@ -380,7 +406,7 @@ class Thermostat:
                 "battery_low": battery is not None and battery <= BATTERY_LOW,
                 "signal": _number(v.get("linkquality")), "faults": faults,
                 "update": self._newer(v, device), "ota": self.net.firmware_job(self.ieee),
-                "regulation": None, "paired": device is not None,
+                "regulation": self._regulation(memo, v), "paired": device is not None,
                 "firmware": (device or {}).get("firmware"),
                 "model": "Aqara W600" + (f" ({model})" if model else ""),
                 "heard": st.get("heard") or None,
@@ -390,7 +416,14 @@ class Thermostat:
                          "own_plan": v.get("system_mode") == "auto" and self._own(memo) is None,
                          "own_plan_ends": self._own_plan_due(memo, v), "plan_state": plan_state, "plan_why": plan_why,
                          "plan_runs": v.get("system_mode") == "auto" and self._own(memo) is not None,
-                         "internal_temp": self._own_temp(v), "fw_asked": _number(memo.get("fw_asked"))}}
+                         "internal_temp": self._own_temp(v, self._nudge(memo, v)),
+                         "fw_asked": _number(memo.get("fw_asked"))}}
+
+    def _regulation(self, memo: dict, values: dict) -> dict:
+        even = memo.get("gleich")
+        if not (isinstance(even, dict) and even.get("on")):
+            return {"mode": "werk"}
+        return {"mode": "gleich", "nudge": self._nudge(memo, values) / 10, "phase": self._even.phase if self._even else None}
 
     def _plan_state(self, memo: dict, values: dict) -> tuple[str | None, str | None]:
         """Where the app's plan is, for the page: „device“ – the W600 has it; „sending“ – on its way there; „waiting“ – it
@@ -423,11 +456,13 @@ class Thermostat:
         return update.get("state") == "available" and (have is None or there is None or there > have)
 
     @staticmethod
-    def _own_temp(v: dict) -> float | None:
-        """What its own sensor measures (°C). While it regulates by it that is local_temperature – the real one says 0 °C
-        in local_temperature_internal then, which only counts with the room sensor's value."""
+    def _own_temp(v: dict, nudge: int = 0) -> float | None:
+        """What its own sensor measures (°C), without the nudge of „Gleichmäßig“. While it regulates by it that is
+        local_temperature – the real one says 0 °C in local_temperature_internal then, which only counts with the room
+        sensor's value."""
         if v.get("sensor") != "external" or v.get("external_temperature_problem") is True:
-            return _number(v.get("local_temperature"))
+            own = _number(v.get("local_temperature"))
+            return own if own is None or not nudge else round(own - nudge / 10, 1)
         return _number(v.get("local_temperature_internal")) or None
 
     def opening(self) -> int | None:
@@ -490,6 +525,9 @@ class Thermostat:
         if not low <= tenths <= high:
             raise DeviceError(f"{name}: {value} liegt außerhalb von {low / 10:g} … {high / 10:g} °C")
         memo = self.memo.get()
+        if name == "temp_corr" and isinstance(memo.get("gleich"), dict) and _number(memo["gleich"].get("corr")) is not None:
+            self._correct(tenths, low, high)
+            return
         if key == "occupied_heating_setpoint" and memo.get("boost") and self._values().get("system_mode") == "auto" \
                 and self._own(memo):
             self._send({HOLD: 0})   # the boost had it go back to its plan after some minutes
@@ -500,6 +538,31 @@ class Thermostat:
                 self.memo.put(boost=None, applied=self._point(memo, self._values())[0])
             elif memo.get("boost"):
                 self.memo.put(boost=None)
+
+    def _correct(self, tenths: int, low: int, high: int) -> None:
+        """Another correction in „Gleichmäßig“: what the app has put onto the old one stays on top of it."""
+        self._correcting = True
+        try:
+            total = max(low, min(high, tenths + self._nudge(self.memo.get(), self._values())))
+            self._send({"local_temperature_calibration": total / 10})
+            self._note_even(corr=tenths)
+            self._just_corrected(time.time())
+        finally:
+            self._correcting = False
+
+    def _note_even(self, **changes) -> None:
+        """Change what the memo keeps of „Gleichmäßig“; None removes a value."""
+        with self._even_lock:
+            even = self.memo.get().get("gleich")
+            even = {**(even if isinstance(even, dict) else {}), **changes}
+            self.memo.put(gleich={k: x for k, x in even.items() if x is not None})
+
+    def _just_corrected(self, now: float) -> None:
+        """Its correction has changed: how warm is it with this one? By itself it may say so only later."""
+        self._corrected = now
+        if self._even:
+            self._even.written(now)
+        self.net.send(self.ieee, {"local_temperature": ""}, "get")
 
     def _point(self, memo: dict, values: dict) -> tuple[str, int]:
         """The change of its plan that holds now (plan_point)."""
@@ -634,7 +697,8 @@ class Thermostat:
         self._note_position(st)
         if now - self._position_asked >= POSITION_EVERY:
             self._position_asked, self._position_seq = now, st["seq"]
-            self.net.send(self.ieee, {"position": "", **({"calibrated": ""} if now < self._calibrating_until else {})},
+            self.net.send(self.ieee, {"position": "", **({"calibrated": ""} if now < self._calibrating_until else {}),
+                                      **({"local_temperature": ""} if 0 <= now - self._corrected < korrektur.REST else {})},
                           "get")
         if self._busy or now < self._retry:
             return None
@@ -665,7 +729,8 @@ class Thermostat:
             return Job("eigener Wochenplan ausgeschaltet", self._own_plan_off)
         plan = memo.get("plan") and not boost
         return (self._plan_due(memo, now, values) if plan else None) or (self._transfer_due(memo, now, st) if plan else None) \
-            or self._room_due(memo, now, room_temp, values) or self._firmware_due(memo, now, values)
+            or self._room_due(memo, now, room_temp, values) or self._even_due(memo, now, room_temp, st) \
+            or self._firmware_due(memo, now, values)
 
     # the plan: the app sets each change – or the W600 does it itself, and the app looks whether it did
     def _plan_due(self, memo: dict, now: float, values: dict) -> Job | None:
@@ -860,6 +925,60 @@ class Thermostat:
             return Job("regelt wieder nach dem eigenen Fühler", lambda: self.use_room(None))
         return None
 
+    # „Gleichmäßig“ (heizapp.korrektur.Even): a little more or less on its correction
+    def _even_due(self, memo: dict, now: float, room_temp: float | None, st: dict) -> Job | None:
+        """A look at how it regulates – and, if something else is to be on its correction now, that. Switched off: what the
+        app has put there goes again."""
+        values, corr = st["values"], _tenths(st["values"].get("local_temperature_calibration"))
+        if not isinstance(memo.get("gleich"), dict) or corr is None or self._correcting or self._uploading(st, now):
+            return None
+        even = self.memo.get()["gleich"]   # as it is after a correction the page has just written
+        plain = _number(even.get("corr"))
+        if not even.get("on"):
+            self._even = None
+            if plain is None:
+                return None
+            if corr == plain or abs(corr - plain) > korrektur.NUDGE_MOST:   # back as it was – or somebody changed it
+                self._note_even(corr=None)
+                return None
+            return Job("Korrektur wieder ohne Nachstellen", lambda: self._nudge_to(round(plain), round(plain), now), quiet=True)
+        if plain is None or abs(corr - plain) > korrektur.NUDGE_MOST:   # just switched on – or somebody changed it
+            plain = corr
+            self._note_even(corr=corr)
+            if self._even:
+                self._even.written(now)   # what it shows has just jumped
+        if self._even is None:
+            self._even = korrektur.Even(even.get("auf"))
+        e, nudge, shown = self._even, round(corr - plain), _tenths(values.get("local_temperature"))
+        temp = round(room_temp * 10) if memo.get("room") and room_temp is not None \
+            else None if shown is None else shown - nudge
+        said = e.look(now, temp, _tenths(values.get("occupied_heating_setpoint")), self.opening(),
+                      window=values.get("window_open") is True, off=values.get("system_mode") == "off",
+                      boost=self._boost_left(memo) is not None)
+        if e.changed:
+            e.changed = False
+            self._note_even(auf={str(k): x for k, x in e.learned.items()})
+        self._even_said = said or self._even_said
+        _, low, high, _ = WRITABLE["temp_corr"]
+        wanted = max(low, min(high, round(plain) + e.towards(nudge, now)))
+        if wanted == corr:
+            self._even_said = None
+            return None
+        why, what = self._even_said, f"stellt um {_deg(abs(wanted - corr) / 10)} nach"
+        return Job(f"{what} – {why}" if why else what, lambda: self._nudge_to(round(plain), wanted, now), quiet=not why)
+
+    def _nudge_to(self, plain: int, wanted: int, now: float) -> str | None:
+        """Its correction with a little on top of it (0.1 °C) – not if the page has given it another one meanwhile or
+        switched this off. now: the look's time."""
+        even = self.memo.get().get("gleich")
+        if self._correcting or not isinstance(even, dict) or _number(even.get("corr")) != plain \
+                or (wanted != plain and not even.get("on")):
+            return ""
+        self._send({"local_temperature_calibration": wanted / 10})
+        self._even_said = None
+        self._just_corrected(now)
+        return None
+
     # a newer firmware: once a day
     def _firmware_due(self, memo: dict, now: float, values: dict) -> Job | None:
         due = _number(memo.get("fw_next")) or 0.0
@@ -951,4 +1070,9 @@ class Thermostat:
 
     def set_regulation(self, mode: str, heat: int | None = None, idle: int | None = None,
                        spielraum: float | None = None) -> None:
-        raise ValueError(SELF)
+        """„werk“ – it regulates alone – or „gleich“ – the app helps (heizapp.korrektur.Even). Nothing goes out here: the
+        app's next looks put something onto its correction, or take it away again."""
+        if mode not in ("werk", "gleich"):
+            raise ValueError(SELF)
+        if mode == "gleich" or self.memo.get().get("gleich"):
+            self._note_even(on=mode == "gleich")

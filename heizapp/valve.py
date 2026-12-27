@@ -48,6 +48,9 @@ Stunde so – ein Neustart kostet keinen Schritt. Ab 0.5.14 merkt sich die App i
 oder zu ist (und warum): Nach einem Neustart geht das Ventil nicht früher auf oder zu als ohne. Am 20.12.2026 öffnete
 es nach dem Update wieder, obwohl es noch 0,7 °C zu warm war.
 
+Stellt jemand die Temperatur-Korrektur anders ein – oder die App selbst (heizapp.korrektur, ab 0.5.36) –, springt, was das
+Thermostat zeigt, auf einmal. Das sagt nichts über P: Es zählt wie ein neuer Sollwert (shifted).
+
 Am echten Thermostat gesehen: Eine neue Öffnung für die Pausen gilt sofort, auch mitten in einer Pause – aber nur, wenn
 alle drei Werte zusammen kommen (heizapp.trv.set_valve; 20.12.2026: 10 %, und nach 20 Minuten war es fast 1 °C wärmer).
 Das Thermostat bleibt dabei in seiner Pause: Am 23.12.2026 bekam es mit 100 % und 1 °C Spielraum fünfmal eine neue
@@ -141,7 +144,7 @@ class Steady:
         self._secs = self._open = self._dev = 0.0
         # for the one who writes the opening (heizapp.service): a write under way, when to try again, how often it
         # failed in a row, when the app asked for the temperature, since when a thermostat that heats is waited for
-        self.busy, self.retry, self.failed, self.asked, self.waiting = False, 0.0, 0, 0.0, None
+        self.busy, self.retry, self.failed, self.waiting = False, 0.0, 0, None
 
     # ------------------------------------------------------------------ what it should have
     def p(self, setpoint: int | None = None) -> int:
@@ -245,6 +248,12 @@ class Steady:
             self._restart(now, 0)
             return said
         return self._learn(now, new, f"im Schnitt {_deg(abs(mean))} zu {'kühl' if mean > 0 else 'warm'}")
+
+    def shifted(self, now: float) -> None:
+        """Its correction has changed: from now on it shows another temperature. That is no word about P – as with a new
+        setpoint, the next half hour does not count."""
+        self._sp_since = now
+        self._restart(now, SETTLE)
 
     def _next(self, d: int, heating: bool, window: bool, off: bool) -> tuple[str, str | None]:
         if off:

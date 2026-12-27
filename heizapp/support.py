@@ -103,10 +103,13 @@ W600_PLAN = {"device": "auf dem Thermostat", "sending": "kommt gerade auf das Th
              "failed": "von der App, das Übertragen auf das Thermostat hat nicht geklappt"}
 
 
-def _w600_text(w: dict) -> str:
-    """How an Aqara W600 regulates and where its plan is, for the overview (heizapp.w600.Thermostat.info)."""
+def _w600_text(w: dict, r=None) -> str:
+    """How an Aqara W600 regulates and where its plan is, for the overview (heizapp.w600.Thermostat.info: w600 and
+    regulation)."""
     plan = W600_PLAN.get(w.get("plan_state"), "keiner") + (f" ({w['plan_why']})" if w.get("plan_why") else "")
-    return (f"regelt selbst nach dem {'Raumfühler' if w.get('room') else 'eigenen Fühler'}, Heizplan: {plan}"
+    r = r if isinstance(r, dict) else {}
+    helped = f", gleichmäßig (nachgestellt um {r.get('nudge', 0):+.1f} °C)".replace(".", ",") if r.get("mode") == "gleich" else ""
+    return (f"regelt selbst nach dem {'Raumfühler' if w.get('room') else 'eigenen Fühler'}{helped}, Heizplan: {plan}"
             + (", schaltet selbst danach um" if w.get("plan_runs") else "")
             + (", sein eigener Wochenplan läuft" if w.get("own_plan") else ""))
 
@@ -418,7 +421,8 @@ class Support:
                          f"Batterie {h['battery']} %" if h["battery"] is not None else "Batterie ?",
                          f"Funk {h['signal']}" if h["signal"] is not None else "Funk ?"]
                 extra += [f"Störung: {', '.join(h['faults'])}"] if h["faults"] else []
-                extra.append(_w600_text(h["w600"]) if h.get("w600") else _regulation_text(h.get("regulation")))
+                extra.append(_w600_text(h["w600"], h.get("regulation")) if h.get("w600")
+                             else _regulation_text(h.get("regulation")))
             else:
                 extra = [f"Token: {'ja' if h['writable'] else 'nein (nur Anzeige)'}"]
             if h["firmware"]:
@@ -429,7 +433,8 @@ class Support:
             if h["clock_drift"] is not None:
                 extra.append(f"Uhr {h['clock_drift']:+d} s")
             if h["temp_corr"] is not None:
-                extra.append(f"Korrektur {h['temp_corr']:+.1f} °C".replace(".", ","))
+                extra.append(f"Korrektur {h['temp_corr']:+.1f} °C".replace(".", ",")
+                             + (f", laufend nachgestellt nach „{h['follow']['name']}“" if h.get("follow") else ""))
             if h["plan_slot"]:
                 extra.append(f"Plan {h['plan_slot']}")
             extra.append(f"zuletzt gesehen {_when(h['last_seen'])}")

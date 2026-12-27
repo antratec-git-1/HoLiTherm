@@ -844,6 +844,30 @@ class ApiTest(unittest.TestCase):
         self.service.poll_all()
         self.service.poll_sensors(force=True)
 
+    def test_calibrating_by_a_room_sensor(self):
+        pill = FakePill(probes={100: 20.3})                          # heater 91110001 shows 21.5 °C
+        try:
+            _room, sid = self.calib_room(pill, "91110001")
+            self.minute()
+            url = "/api/heaters/91110001/calibrate"
+            c = self.call("GET", url)
+            self.assertEqual([(s["id"], s["here"], s["measured"], s["shown"], s["correction"], s["step"]) for s in c["sensors"]],
+                             [(sid, True, 20.3, 21.5, -1.2, None)])
+            self.assertEqual((c["may_follow"], c["limit"], c["refused"]), (False, 9.9, None))
+            self.call("POST", url, {"sensor": sid, "laufend": True}, expect=409)   # „Laufend nachstellen“: thermostats only
+            res = self.call("POST", url, {"sensor": sid})
+            self.assertEqual((res["new"], self.a.values["temp_corr"]), (-1.2, -12))
+            self.assertIn("(Heizung 21,5 °C, ", res["message"])
+            self.assertIn("20,3 °C)", res["message"])
+            kept = lambda: json.loads(Path(self.tmp.name, "data.json").read_text())["heaters"]["91110001"]   # noqa: E731
+            self.assertEqual(kept()["korrektur"], {"sensor": sid, "laufend": False})
+            self.call("POST", "/api/heaters/92220002/calibrate", {"sensor": sid}, expect=400)   # no token
+            self.call("DELETE", f"/api/sensors/{sid}")
+            self.assertNotIn("korrektur", kept())
+            self.assertEqual(self.call("GET", url)["sensors"], [])
+        finally:
+            pill.close()
+
     def test_calibration_run_proposes_and_applies(self):
         self.service.CALIB_SETTLE, self.service.CALIB_MIN_MINUTES = 0, 3
         pill = FakePill(probes={100: 20.3})                          # heater 91110001 shows 21.5 °C: 1.2 too much

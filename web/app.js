@@ -53,7 +53,9 @@ let roomSections = (() => {      // the parts of the room view that are closed: 
 })();
 let deviceForm = null;   // heater form in "Geräte": {mode: "new"|"edit", id, name, host, token, hasToken, removeToken}
 let deviceFilter = localStorage.getItem("heizung.deviceFilter") || "all";  // "all" | "none" | room id
-let calibForm = null;    // calibration in "Geräte": {id, measured}
+let calibForm = null;    // „Kalibrieren“ in "Geräte": {id, by: a room sensor's id, "" – one's own thermometer – or null:
+                         // not loaded yet –, measured: its value typed in, follow: „Laufend nachstellen“ is ticked,
+                         // choices: the room sensors with what they measure (loadCalib), at: when, loading, error}
 let scan = null;         // network search in "Geräte": {running} | {data} | {error}
 let scanNet = "";        // network typed for "Anderes Netz"
 let sensorSearch = null; // „Fühler suchen“ in "Geräte": {running, waiting, data: {networks, seconds, pills}, error}
@@ -196,6 +198,7 @@ async function refresh() {
     showAppInfo(state.app);
     searchAgain();
     powerAgain();
+    calibAgain();
     if (view === "setup" && !state.setup.unlocked && !pinPromise) showView(firstView());  // e.g. the app was restarted
   } catch (e) {
     setStatus("keine Verbindung zur App", true);
@@ -5255,7 +5258,7 @@ function thermostatFactsHTML(h, roomOptions) {  // a thermostat over Zigbee: no 
     ${others.length ? `<dt>Störung</dt><dd class="error-text">${esc(others.join(", "))}</dd>` : ""}
     ${deviceHistoryRow(h)}
     <dt>Kalibrierung</dt><dd>${h.temp_corr == null ? "–" : `Korrektur ${fmtDelta(h.temp_corr)}`}
-      ${h.online ? '<button class="small" data-action="calib-open">Kalibrieren</button>' : ""}</dd>
+      ${h.online ? '<button class="small" data-action="calib-open">Kalibrieren</button>' : ""}${followHTML(h)}</dd>
     ${h.w600 ? w600HTML(h) : `<dt>Heizpläne</dt><dd>${h.plan_slot ? `Plan ${h.plan_slot} ausgewählt${h.mode === "auto"
       ? ", Automatik läuft" : ""}` : "–"}
       <span class="muted">· den Heizplan bekommt es über seinen Raum („Räume“ › Senden)</span></dd>
@@ -5266,13 +5269,19 @@ function thermostatFactsHTML(h, roomOptions) {  // a thermostat over Zigbee: no 
   </dl>`;
 }
 
+function followHTML(h) {   // „Laufend nachstellen“: by which room sensor – and why it waits
+  const f = h.follow;
+  return !f ? "" : `<br><span class="muted">Wird laufend nach „${esc(f.name)}“ nachgestellt.${f.waits
+    ? ` Gerade nicht: ${esc(f.waits)}` : ""}</span>`;
+}
+
 const W600_CALIBRATED = { ready: "eingemessen", not_ready: "noch nicht eingemessen", in_progress: "misst gerade ein …",
                           error: "hat nicht geklappt" };
 
 function w600HTML(h) {
-  // the Aqara W600 (heizapp.w600): it gets the app's plan (until it has it the app runs it), it says its valve's opening
-  // when asked (every 5 minutes), it regulates by its own sensor or the room sensor's value the app gives it, and measures
-  // its valve on request
+  // the Aqara W600 (heizapp.w600): it gets the app's plan (until it has it the app runs it), it regulates its valve itself –
+  // with „Gleichmäßig“ the app helps it a little (heizapp.korrektur) –, says its opening when asked (every 5 minutes),
+  // regulates by its own sensor or the room sensor's value the app gives it, and measures its valve on request
   const w = h.w600, sending = busy.has("w600:" + h.id), off = !h.online || sending ? "disabled" : "";
   const muted = text => ` <span class="muted">· ${text}</span>`, auto = h.mode === "auto";
   const byApp = "von der App" + (auto ? " · Automatik läuft – zu jeder Wechselzeit stellt die App die Temperatur ein" : "");
@@ -5304,7 +5313,16 @@ function w600HTML(h) {
     : w.room_temp != null ? `Sein eigener Fühler misst ${deg(w.internal_temp)}, der Raumfühler ${deg(w.room_temp)}.`
     : "Für „Raumfühler“ braucht sein Raum einen Raumfühler.";
   const calibrated = w.calibrated ? esc(W600_CALIBRATED[w.calibrated]) + " " : "";
+  const r = h.regulation || {}, changing = busy.has("regulation:" + h.id);
+  const way = (mode, label) => `<button class="${r.mode === mode ? "active" : ""}" data-action="trv-regulation"
+    data-mode="${mode}" aria-pressed="${r.mode === mode}" ${h.online && !changing ? "" : "disabled"}>${label}</button>`;
+  const how = changing ? "wird gesendet …" : r.mode !== "gleich" ? "Er regelt sein Ventil allein."
+    : "Er regelt sein Ventil selbst. Bleibt es eine Stunde lang zu kühl oder zu warm, hilft die App in kleinen Schritten nach. " +
+      (r.nudge ? `Gerade um ${deg(Math.abs(r.nudge))} nachgestellt, damit er ${r.nudge < 0 ? "mehr" : "weniger"} heizt – ` +
+        `so viel ${r.nudge < 0 ? "weniger" : "mehr"} zeigt er selbst an als die App.` : "Gerade ist nichts nachgestellt.");
   return `<dt>Heizpläne</dt><dd>${plan}${hint}</dd>
+    <dt>Regelung</dt><dd><div class="segmented fit" role="group" aria-label="Regelung">${way("werk", "Ab Werk")}${
+      way("gleich", "Gleichmäßig")}</div><div class="segmented-text muted">${esc(how)}</div></dd>
     <dt>Ventil</dt><dd>${valve}</dd>
     <dt>Regelt nach</dt><dd><div class="segmented fit" role="group" aria-label="Regelt nach">${button(!w.room, false,
       "eigenem Fühler")}${button(w.room, true, "Raumfühler")}</div><div class="segmented-text muted">${esc(source)}</div></dd>
@@ -6416,7 +6434,7 @@ function fmtDelta(k) { return (k > 0 ? "+" : k < 0 ? "−" : "±") + Math.abs(k)
 
 function calibBasis(h) {  // what the app compares the measurement with: 30-min average, else the current value
   return h.room_temp_avg != null ? { temp: h.room_temp_avg, text: `Ø der letzten ${h.room_temp_avg_minutes} min` }
-                                 : { temp: h.room_temp, text: "aktueller Wert" };
+                                 : { temp: h.room_temp, text: "aktuellen Wert" };
 }
 
 function roundHalfEven(x) { const r = Math.round(x); return Math.abs(x % 1) === 0.5 && r % 2 !== 0 ? r - 1 : r; }   // as Python
@@ -6439,13 +6457,66 @@ function calibPreview(h, measuredText) {
     : "die Heizung"} zeigt danach etwa ${deg(measured)}.`;
 }
 
-function calibFormHTML(h) {
-  const basis = calibBasis(h);
-  const saving = busy.has("calib");
+function calibFormHTML(h) {   // „Kalibrieren“: by a room sensor of one's choice – or by what one's own thermometer shows
+  const f = calibForm, c = f.choices, saving = busy.has("calib");
+  const chosen = f.by && c ? c.sensors.find(s => s.id === f.by) : null;
+  const ready = f.by === "" || !!(chosen && chosen.possible);
   return `<div class="device-form calib-form">
     <h3>Kalibrieren</h3>
-    <p>${h.kind === "zigbee" ? "Das Thermostat" : "Die Heizung"} misst gerade <b>${deg(h.room_temp)}</b>${h.room_temp_avg != null
-      ? `, im Mittel der letzten ${h.room_temp_avg_minutes} min <b>${deg(h.room_temp_avg)}</b>` : ""}.
+    ${!c ? `<p class="${f.error ? "error-text" : "muted"}">${esc(f.error || "lese die Raumfühler …")}</p>`
+      : c.refused ? `<p class="hint warn">${esc(c.refused)}</p>` : `${calibChoiceHTML(f, c)}
+        ${chosen ? calibBySensorHTML(h, f, c, chosen) : calibByHandHTML(h)}`}
+    <div class="row">
+      ${c && !c.refused ? `<button class="primary" data-action="calib-save" ${saving || !ready ? "disabled" : ""}>${
+        saving ? "übernehme …" : "Übernehmen"}</button>` : ""}
+      <button data-action="calib-cancel">Abbrechen</button>
+      ${h.follow ? `<button data-action="calib-stop" ${saving ? "disabled" : ""}>Nicht mehr nachstellen</button>` : ""}
+      ${h.temp_corr ? `<button data-action="calib-reset" ${saving ? "disabled" : ""}>Korrektur auf 0 setzen</button>` : ""}
+    </div>
+  </div>`;
+}
+
+function calibChoiceHTML(f, c) {   // „Vergleichen mit“: the room sensors of its room, the others, one's own thermometer
+  const option = s => `<option value="${esc(s.id)}" ${f.by === s.id ? "selected" : ""} ${s.measured == null ? "disabled" : ""}>${
+    esc(s.name)}${s.here ? "" : ` (${esc(s.room || "ohne Raum")})`}${
+    s.measured == null ? " – kein aktueller Wert" : ""}</option>`;
+  const group = (label, list) => list.length ? `<optgroup label="${label}">${list.map(option).join("")}</optgroup>` : "";
+  return `<label>Vergleichen mit<select data-field="by">
+    ${group("Raumfühler in diesem Raum", c.sensors.filter(s => s.here))}
+    ${group("Andere Raumfühler", c.sensors.filter(s => !s.here))}
+    <option value="" ${f.by === "" ? "selected" : ""}>Eigenes Thermometer</option></select></label>`;
+}
+
+function calibBySensorHTML(h, f, c, s) {
+  const thermostat = h.kind === "zigbee", limit = String(c.limit).replace(".", ",");
+  const values = `${thermostat ? "das Thermostat" : "die Heizung"} zeigt <b>${deg(s.shown)}</b>, „${esc(s.name)}“ <b>${
+    deg(s.measured)}</b>`;
+  const colder = thermostat && s.correction != null && s.correction <= (h.temp_corr ?? 0) - 0.5;
+  if (s.measured == null) return '<p class="hint warn">Dieser Raumfühler hat gerade keinen aktuellen Messwert.</p>';
+  return `<p>${s.minutes ? `Im Mittel der letzten ${s.minutes} min: ${values}.`
+      : `Gerade: ${values}. In ein paar Minuten rechnet die App mit dem Mittel, das ist genauer.`}</p>
+    <p class="calib-preview">${s.possible ? `Neue Korrektur: <b>${fmtDelta(s.correction)}</b> (bisher ${
+      fmtDelta(h.temp_corr ?? 0)})${colder ? " – danach ist es dem Thermostat zu kühl, es heizt erst einmal kräftig nach" : ""}.`
+      : `Nötig wären ${fmtDelta(s.correction ?? 0)} – mehr als die möglichen ±${limit} °C. Bitte den Raumfühler prüfen.`}</p>
+    ${h.w600 ? `<p class="hint">Das Thermostat meldet seine Temperatur nur in halben Grad: Genauer als etwa ±0,3 °C wird
+      es nicht.</p>` : ""}
+    ${s.step != null && s.step > 0.21 ? `<p class="hint warn">Dieser Raumfühler meldet erst ab ${
+      String(s.step).replace(".", ",")} °C Änderung, das ist ungenau. Besser vorher bei ihm (unter „Sensoren“) „Auf 0,2 °C
+      stellen“ wählen.</p>` : ""}
+    ${!thermostat ? "" : s.here ? `<label class="check"><input type="checkbox" data-field="follow" ${f.follow ? "checked" : ""}>
+        Laufend nachstellen</label>
+      <p class="hint">Am Heizkörper ist es mal mehr, mal weniger wärmer als im Raum. Mit dem Häkchen stellt die App die
+        Korrektur von selbst nach, höchstens einmal in der Stunde.</p>`
+      : `<p class="hint">Dieser Fühler ist nicht in diesem Raum: Er passt nur, wenn du ihn zum Vergleichen hingelegt hast.
+        „Laufend nachstellen“ geht nur mit einem Raumfühler im selben Raum.</p>`}
+    <p class="hint">Am genauesten ist es, wenn der Raum seit 1–2 Stunden warm ist und Türen und Fenster zu sind. Der Raumfühler
+      gehört in die Raummitte auf 1–1,5 m Höhe, nicht neben Heizung oder Fenster und nicht in die Sonne.</p>`;
+}
+
+function calibByHandHTML(h) {   // one's own thermometer: its value typed in
+  const basis = calibBasis(h);
+  return `<p>${h.kind === "zigbee" ? "Das Thermostat" : "Die Heizung"} misst gerade <b>${deg(h.room_temp)}</b>${
+      h.room_temp_avg != null ? `, im Mittel der letzten ${h.room_temp_avg_minutes} min <b>${deg(h.room_temp_avg)}</b>` : ""}.
       Aktuelle Korrektur: ${fmtDelta(h.temp_corr ?? 0)}.</p>
     <label>Gemessene Raumtemperatur in °C<input data-field="measured" type="number" step="0.1" min="0" max="40"
       inputmode="decimal" value="${esc(calibForm.measured)}" placeholder="z. B. 21,0"></label>
@@ -6453,27 +6524,49 @@ function calibFormHTML(h) {
     <p class="hint">Verglichen wird mit dem ${esc(basis.text)} ${h.w600 ? "des Thermostats (es nimmt bis ±5 °C)"
       : h.kind === "zigbee" ? "des Thermostats (es nimmt die Korrektur in Schritten von 0,2 °C)" : "der Heizung"}. So misst du richtig: Thermometer in der
       Raummitte auf 1–1,3 m Höhe, nicht am Fenster oder in der Sonne; der Raum hat seit 1–2 Stunden seine
-      Solltemperatur, Türen und Fenster sind zu. Über 30–60 Minuten mehrmals ablesen und den Durchschnitt eintragen.</p>
-    <div class="row">
-      <button class="primary" data-action="calib-save" ${saving ? "disabled" : ""}>${saving ? "übernehme …" : "Übernehmen"}</button>
-      <button data-action="calib-cancel">Abbrechen</button>
-      ${h.temp_corr ? '<button data-action="calib-reset">Korrektur auf 0 setzen</button>' : ""}
-    </div>
-  </div>`;
+      Solltemperatur, Türen und Fenster sind zu. Über 30–60 Minuten mehrmals ablesen und den Durchschnitt eintragen.</p>`;
 }
 
 function openCalib(heaterId) {
-  calibForm = { id: heaterId, measured: "" };
+  calibForm = { id: heaterId, by: null, measured: "", follow: false, choices: null, at: 0 };
   deviceForm = null;
   render();
-  const input = document.querySelector('.calib-form input[data-field="measured"]');
-  if (input) input.focus();
+  return loadCalib();
+}
+
+async function loadCalib() {   // what the room sensors and the heater measure now, and the correction that makes
+  const f = calibForm;
+  if (!f || f.loading) return;
+  f.loading = true;
+  try {
+    f.choices = await api("GET", `api/heaters/${encodeURIComponent(f.id)}/calibrate`);
+    f.error = null;
+  } catch (e) {
+    f.error = e.message;
+  }
+  f.loading = false;
+  f.at = Date.now();
+  if (calibForm !== f) return;
+  if (f.by == null && f.choices) {   // the one from last time, else the first in its room, else one's own thermometer
+    const usable = f.choices.sensors.filter(s => s.measured != null);
+    const first = usable.find(s => s.id === f.choices.sensor) || usable.find(s => s.here);
+    f.by = first ? first.id : "";
+    f.follow = f.choices.follow;
+  }
+  render();
+}
+
+function calibAgain() {   // while „Kalibrieren“ is open: the newest values every quarter of a minute
+  if (calibForm && !document.hidden && !busy.has("calib") && Date.now() - calibForm.at > 15000) loadCalib();
 }
 
 async function saveCalib(body) {
   const f = calibForm;
   if (!f || busy.has("calib")) return;
-  if (!body) {
+  if (!body && f.by) {
+    const s = f.choices.sensors.find(x => x.id === f.by), h = state.heaters.find(x => x.id === f.id);
+    body = { sensor: f.by, laufend: !!(f.follow && s && s.here && h && h.kind === "zigbee") };
+  } else if (!body) {
     const measured = parseFloat(String(f.measured || "").replace(",", "."));
     if (!(measured >= 0 && measured <= 40)) { toast("Bitte die gemessene Raumtemperatur (0–40 °C) eingeben.", true); return; }
     body = { measured };
@@ -8371,6 +8464,7 @@ document.addEventListener("click", e => {
     case "calib-cancel": calibForm = null; return render();
     case "calib-save": return saveCalib(null);
     case "calib-reset": return saveCalib({ correction: 0 });
+    case "calib-stop": return saveCalib({ laufend: false });
     case "update-check": return checkUpdates();
     case "update-start": return startUpdate();
     case "wifi-scan": return scanWifi();
@@ -8458,6 +8552,11 @@ document.addEventListener("change", e => {
     return;
   }
   if (camForm && t.dataset.camfield) { camForm[t.dataset.camfield] = t.value; return; }
+  if (calibForm && ["by", "follow"].includes(t.dataset.field) && t.closest(".calib-form")) {
+    calibForm[t.dataset.field] = t.type === "checkbox" ? t.checked : t.value;
+    t.blur();
+    return render();
+  }
   if (deviceForm && t.closest(".device-form")) return updateDeviceForm(t);
   if (roomForm && t.dataset.field === "color" && t.closest(".room-form")) {   // „Eigene Farbe …“ chosen
     roomForm.color = t.value.toLowerCase();
@@ -8528,6 +8627,7 @@ document.addEventListener("input", e => {
   }
   if (editing && e.target.id === "plan-name") editing.name = e.target.value;
   if (calibForm && e.target.closest(".calib-form")) {
+    if (e.target.dataset.field !== "measured") return;   // the choice and the tick: at „change“
     calibForm.measured = e.target.value;
     const h = state && state.heaters.find(x => x.id === calibForm.id);
     const preview = document.querySelector(".calib-preview");
@@ -8559,7 +8659,7 @@ document.addEventListener("keydown", e => {
   if (lightSheet && e.key === "Escape") return closeLightSheet();
   if (camSheet && e.key === "Escape") return closeCamera();
   if (e.key === "Enter" && (e.target.dataset.cfield === "price" || e.target.dataset.cpower)) { e.target.blur(); return saveCosts(); }
-  if (e.key === "Enter" && calibForm && e.target.closest(".calib-form")) return saveCalib(null);
+  if (e.key === "Enter" && calibForm && e.target.dataset.field === "measured") return saveCalib(null);
   if (e.key === "Enter" && wifiForm && e.target.closest(".wifi-form")) return connectWifi();
   if (e.key === "Enter" && addFlow && e.target.dataset.afield === "code") return matterPair();
   if (e.key === "Enter" && addFlow && ["address", "user", "password"].includes(e.target.dataset.afield)) return addCamera();

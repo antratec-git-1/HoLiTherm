@@ -236,7 +236,8 @@ class Thermostat:
         self.ieee, self.net = ieee, net
         self._lock = threading.Lock()      # one command at a time per thermostat
         self._asked = 0.0                  # time.time() of the last question „are you there?“
-        self._how_asked = 0.0              # … and of the last one how it regulates
+        self._how_asked = 0.0              # … of the last one how it regulates …
+        self._temp_asked = 0.0             # … and of the last one how warm it is (ask_temperature)
         self._boost_started: float | None = None   # when the app started the boost that runs now
         self._boost_asked = False          # the boost should be over: asked once whether it is
         self._boost_from_off = False       # it was off then and says so all the while – it goes back to off afterwards
@@ -422,9 +423,12 @@ class Thermostat:
                 "spielraum": None if accuracy is None else round(-accuracy, 1), "heating": v.get("running_state") == "heat",
                 "heard": st.get("heard") or 0.0}
 
-    def ask_temperature(self) -> None:
-        """Ask how warm it is – by itself the thermostat only says so when that changed by 0.5 °C."""
-        self.net.send(self.ieee, {"local_temperature": ""}, "get")
+    def ask_temperature(self, every: float = 0.0) -> None:
+        """Ask how warm it is – by itself the thermostat only says so when that changed by 0.5 °C. every: not again within
+        so many seconds."""
+        if time.time() - self._temp_asked >= every:
+            self._temp_asked = time.time()
+            self.net.send(self.ieee, {"local_temperature": ""}, "get")
 
     def opening(self) -> int | None:
         """How far the valve is open now (per cent), from the positions it was given – the thermostat does not say it:

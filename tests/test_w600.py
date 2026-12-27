@@ -198,7 +198,8 @@ class W600Test(Base):
                           "room_temp": 20.5, "setpoint": 21.0, "mode": "manual", "heating": False,
                           "window_open": False, "antifrost": 5.0, "temp_corr": 0.0, "plan_slot": None, "battery": 100,
                           "battery_low": False, "signal": 116, "faults": [], "update": False, "ota": None,
-                          "regulation": None, "paired": True, "host": "Zigbee", "hostname": "Aqara W600 (WT-A03E)",
+                          "regulation": {"mode": "werk"}, "paired": True, "host": "Zigbee",
+                          "hostname": "Aqara W600 (WT-A03E)",
                           "firmware": "0.0.0_0027", "serial": IEEE, "error": None, "valve": None,
                           "w600": {"position_at": None, "room": False, "external": False, "calibrated": None,
                                    "own_plan": False, "own_plan_ends": False, "plan_state": None, "plan_why": None,
@@ -431,9 +432,17 @@ class W600Test(Base):
             self.assertEqual(w600.Thermostat._own_temp({"local_temperature": 21.3, **values}), own, values)
 
     def test_how_it_regulates_is_its_own(self):
+        for mode in ("sanft", "stufen"):   # its valve cannot be set
+            with self.assertRaises(ActionError) as ctx:
+                self.service.set_regulation(IEEE, {"mode": mode})
+            self.assertEqual((str(ctx.exception), ctx.exception.status), (w600.SELF, 409))
         with self.assertRaises(ActionError) as ctx:
-            self.service.set_regulation(IEEE, {"mode": "sanft"})
-        self.assertEqual((str(ctx.exception), ctx.exception.status), (w600.SELF, 409))
+            self.service.set_regulation(IEEE, {"mode": "schnell"})
+        self.assertEqual(ctx.exception.status, 400)
+        self.service.set_regulation(IEEE, {"mode": "werk"})   # so it is already: nothing to keep in mind
+        self.assertNotIn(IEEE, self.service.store.data["heaters"])
+        self.service.set_regulation(IEEE, {"mode": "gleich"})   # the app helps it a little: tests/test_korrektur.py
+        self.assertEqual(self.heater()["regulation"], {"mode": "gleich", "nudge": 0.0, "phase": None})
         self.assertEqual(self.sets(), [])
 
     def test_calibrating_the_valve(self):
@@ -1010,7 +1019,7 @@ class MixedTest(Base):
         self.z2m.devices.append(w600_device(NEW))
         self.z2m._devices()
         self.z2m._values(NEW)
-        until(lambda: NEW in self.net.paired(w600.MODEL))
+        until(lambda: NEW in self.net.paired(w600.MODEL) and self.net.thermostat(NEW)["values"])   # two messages
         with self.assertLogs("heizapp", "INFO") as said:
             self.service.poll_all()
         self.assertIn(f"Thermostat {NEW} ist ein Aqara W600", "\n".join(said.output))

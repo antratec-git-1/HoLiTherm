@@ -228,12 +228,16 @@ wartet die App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als 
   „Automatik“ selbst aus – auch wenn die App aus ist. Ab 0.5.12 stellt **Senden** jede Heizung, die den Plan
   bekommen hat, auch gleich auf „Automatik“ – aus Manuell, Aus oder Boost, ohne Rückfrage (ein neues Thermostat
   stand auf Manuell und ließ den Plan liegen).
-- **Kalibrieren** (Tab „Geräte“, je Heizung): gemessene Raumtemperatur eintragen – die App setzt die
-  Temperatur-Korrektur der Heizung (±9,9 °C) so, dass sie danach diesen Wert anzeigt und danach
-  regelt. Verglichen wird mit dem Mittel der Heizung über die letzten 30 Minuten (sobald die App
-  mindestens 5 Minuten läuft), sonst mit dem aktuellen Wert. „Korrektur auf 0 setzen“ nimmt sie zurück.
-  Richtig messen: Thermometer in der Raummitte auf 1–1,3 m Höhe, Raum seit 1–2 Stunden auf
-  Solltemperatur, über 30–60 Minuten mehrmals ablesen und mitteln.
+- **Kalibrieren** (Tab „Geräte“, je Heizung): Die App setzt die Temperatur-Korrektur der Heizung (±9,9 °C) so, dass sie
+  danach die richtige Raumtemperatur anzeigt und danach regelt. Womit sie vergleicht, wählt man ab 0.5.36 unter
+  „Vergleichen mit“: ein bestimmter **Raumfühler** – oben die im Raum der Heizung, darunter alle anderen, etwa einer,
+  den man für ein paar Stunden dorthin legt – oder **Eigenes Thermometer**, dann trägt man die gemessene Temperatur ein.
+  Beim Raumfühler steht dort, was er und die Heizung messen und welche Korrektur daraus wird. Verglichen wird mit dem
+  Mittel der letzten 30 Minuten (sobald die App mindestens 5 Minuten läuft), sonst mit dem aktuellen Wert. „Korrektur
+  auf 0 setzen“ nimmt sie zurück. Bei Thermostaten kann die App die Korrektur danach auch **laufend nachstellen**, siehe
+  [Zigbee-Thermostate](#zigbee-thermostate-in-arbeit).
+  Richtig messen: Thermometer oder Fühler in der Raummitte auf 1–1,3 m Höhe, nicht in der Sonne, Raum seit 1–2 Stunden
+  auf Solltemperatur; ein Thermometer über 30–60 Minuten mehrmals ablesen und mitteln.
 - **Raumfühler** (Tab „Geräte“ → „Sensoren“, bis 0.4.30 „Raumfühler“): Shelly Pills im Heimnetz suchen, ihre Fühler
   einem Raum zuweisen und einstellen, was in der Pill steckt (DS18B20 oder DHT22). Ab 0.5.0 geht auch ein Zigbee-Fühler
   mit Batterie für Temperatur und Luftfeuchte. Der Fühler zeigt seine Temperatur neben der der Heizungen seines Raums –
@@ -881,8 +885,21 @@ SONOFF-Thermostate (beim W600 geht das).
 - **Heizpläne:** Die App schreibt den Plan des Raums in Plan 1 des Thermostats. Zwischen den Zeitfenstern hält das
   Thermostat seinen Frostschutz – wie die AeroFlow. Es kann höchstens 12 Wechsel am Tag; passt ein Plan nicht, sagt
   die App das vorher und sendet nichts.
-- **Kalibrieren** geht von Hand, in Schritten von 0,2 °C bis ±10 °C. Den Kalibrierlauf mit der Shelly Pill gibt es
-  nur für AeroFlow-Heizungen: Das Thermostat meldet seine Temperatur nur, wenn sie sich um 0,5 °C ändert.
+- **Kalibrieren** geht in Schritten von 0,2 °C bis ±10 °C: nach dem eigenen Thermometer oder ab 0.5.36 nach einem
+  bestimmten Raumfühler. Das Thermostat misst am Heizkörper, und solange der warm ist, ist es dort wärmer als in der
+  Raummitte: Es ist zufrieden, und der Raum bleibt zu kühl. Nach dem Kalibrieren zeigt es, wie warm es im Raum ist. Für
+  das Thermostat ist es damit auf einmal kälter – danach heizt es womöglich erst einmal kräftig auf. Den Kalibrierlauf
+  mit der Shelly Pill gibt es nur für AeroFlow-Heizungen.
+- **Laufend nachstellen** (ab 0.5.36, ein Häkchen beim Kalibrieren nach einem Raumfühler im selben Raum): Je kälter es
+  draußen ist, umso wärmer ist der Heizkörper, und umso mehr zeigt das Thermostat zu viel. Eine feste Korrektur passt
+  deshalb nur bei ähnlichem Wetter. Mit dem Häkchen vergleicht die App jede Minute, was Raumfühler und Thermostat
+  messen. Passt die Korrektur im Mittel der letzten drei Stunden um 0,3 °C und mehr nicht, stellt sie sie nach:
+  höchstens 0,4 °C auf einmal, höchstens einmal in der Stunde, nie über ±4 °C hinaus. Es zählen nur ruhige Minuten:
+  derselbe Sollwert seit einer Stunde, kein offenes Fenster, kein Boost, nicht aus, nicht die Absenkung in der Nacht,
+  und das Thermostat höchstens 1 °C vom Sollwert weg. Meldet sich der Raumfühler nicht, oder liegt er inzwischen in
+  einem anderen Raum, bleibt die Korrektur, wie sie ist; der Grund steht unter „Kalibrierung“. **Nicht mehr
+  nachstellen** beendet es, ebenso jedes andere Kalibrieren. Fällt der Pi aus, regelt das Thermostat mit der letzten
+  Korrektur weiter.
 - **Batterie:** Bei 20 % oder weniger – oder wenn das Thermostat selbst warnt – steht unter *Haustechnik* „Batterie im
   Thermostat bald wechseln“.
 - **Erreichbar** ist ein Thermostat, solange es sich in den letzten 2 Stunden gemeldet hat. Nach 30 Minuten Stille
@@ -987,8 +1004,18 @@ mit diesen Unterschieden:
 - **Ventil:** Der W600 sagt, wie weit sein Ventil offen ist. Die App fragt ihn alle 5 Minuten danach; die Antwort
   steht unter *Haustechnik* und beim Raum („Ventil 35 % offen“, ab 0.5.23), unter „Ventil“ mit der Uhrzeit der Messung
   und im [Verlauf](#verlauf-und-kosten). Ein Wert gilt 15 Minuten.
-- **Regelung:** Sein Ventil regelt der W600 selbst – „Ab Werk“, „Sanft“, „Stufen“ und „Gleichmäßig“ gibt es bei ihm
-  nicht.
+- **Regelung** (ab 0.5.36): „Ab Werk“ oder „Gleichmäßig“. Stellen lässt sich sein Ventil nicht, nur fragen, wie weit es
+  offen ist; „Sanft“ und „Stufen“ gibt es bei ihm deshalb nicht.
+  - **Ab Werk:** Er regelt allein und hält sein Ventil schon von sich aus fast gleich weit offen. In den Aufzeichnungen
+    eines echten W600 macht er allerdings je 0,1 °C, die fehlen, nur etwa 0,2 % weiter auf: Einmal blieb es zehn Stunden
+    lang 0,5 °C zu kühl.
+  - **Gleichmäßig:** Er regelt weiter selbst, und die App hilft in kleinen Schritten nach. War es eine ruhige Stunde
+    lang im Schnitt 0,3 °C und mehr zu kühl, nimmt sie 0,2 °C von seiner Temperatur-Korrektur weg: Dann hält er den Raum
+    für kühler und macht etwas weiter auf. War es zu warm, umgekehrt. Es ist nie mehr als 1 °C, und nach jeder Änderung
+    lässt sie ihn eine halbe Stunde in Ruhe. Was gepasst hat, merkt sie sich je eingestellter Temperatur (bis zu 12).
+    Solange er aufheizt oder es 0,5 °C und mehr zu warm ist, nimmt sie weg, was ihn mehr heizen ließe. Wie viel gerade
+    nachgestellt ist, steht unter „Regelung“; um so viel zeigt er selbst weniger oder mehr an als die App. Fällt der Pi
+    aus, regelt er damit allein weiter. „Ab Werk“ nimmt alles Nachgestellte wieder weg.
 - **Regelt nach** („eigenem Fühler“ oder „Raumfühler“): Liegt im selben Raum ein Raumfühler (Shelly Pill oder Zigbee),
   kann der W600 nach ihm regeln statt nach seinem eigenen Fühler am Heizkörper. Die App schickt ihm dann alle 15 Minuten
   den Wert des Raumfühlers, nach einer Änderung um 0,2 °C schon nach 5 Minuten. Sie nimmt nur Werte, die höchstens 10
@@ -996,10 +1023,13 @@ mit diesen Unterschieden:
   wieder seinen eigenen Fühler, und bei ihm steht „Wert vom Raumfühler kam nicht an“. „eigenem Fühler“ stellt ihn wieder
   auf seinen eigenen Fühler zurück. Nutzer berichten allerdings, dass er mit der Firmware 0.0.0_2848 den Wert des
   Raumfühlers nur anzeigt und weiter nach seinem eigenen Fühler regelt (Zigbee2MQTT #33267, Stand Dezember 2026); ob
-  0.0.0_3452 das kann, ist nicht bekannt.
+  0.0.0_3452 das kann, ist nicht bekannt. Auf eine Korrektur reagiert sein Ventil laut denselben Nutzern: Dann hilft es,
+  ihn nach dem Raumfühler zu kalibrieren.
 - **Ventil einmessen:** Nach dem Anbau oder wenn er nicht richtig regelt: Der W600 fährt sein Ventil einmal ganz auf
   und zu. Das dauert ein paar Minuten, und er brummt dabei; danach steht dort „eingemessen“.
-- **Kalibrieren** geht in Schritten von 0,1 °C bis ±5 °C.
+- **Kalibrieren** geht in Schritten von 0,1 °C bis ±5 °C, ab 0.5.36 auch nach einem bestimmten Raumfühler und mit
+  „Laufend nachstellen“ wie bei den SONOFF-Thermostaten – solange er nach seinem eigenen Fühler regelt. Er meldet seine
+  Temperatur nur in halben Grad; genauer wird der Vergleich damit nicht.
 - **Befehle:** Er schläft und fragt nur etwa alle 5 Sekunden nach Neuem; manche Befehle gehen dabei verloren. Die App
   schickt einen Befehl deshalb bis zu dreimal, bis Zigbee2MQTT den neuen Wert meldet; sonst sagt sie, dass er nicht
   geantwortet hat. Einen Wechsel des Plans, der nicht ankam, versucht sie nach 2 Minuten noch einmal.
@@ -1023,7 +1053,7 @@ mit diesen Unterschieden:
   20 °C. Auf die Frage nach neuer Firmware kam „keine da“.
 - **Nur simuliert geprüft** (`tests/test_w600.py`): das Nachsehen und der Boost ohne den Pi, das Einspielen einer
   Firmware, dass die App den Wochenplan ab Werk von selbst ausschaltet, Regeln nach dem Raumfühler, „Ventil einmessen“
-  und Kalibrieren.
+  und Kalibrieren; ebenso „Gleichmäßig“ und „Laufend nachstellen“ (`tests/test_korrektur.py`).
 
 ## Netzwerk: alle Geräte in einem Bild
 
@@ -1713,10 +1743,10 @@ Heizungen werden dafür nicht öfter gefragt.
   des Geräts oder einen Tipp auf seinen Namen in der Geräteliste des Raums. Er zeigt die Temperatur, die das Gerät
   selbst misst („am Thermostat“, „an der Heizung“), daneben grün die Fühler seines Raums („Raumfühler“) zum Vergleich,
   das Eingestellte, die Heizzeit und beim Thermostat das Ventil. Dazu kommen die **Schritte**: was die App am Gerät
-  eingestellt hat (Temperatur, Modus, Heizplan, Uhr, Regelung, jede neue passende Öffnung von „Gleichmäßig“ mit
-  ihrem Grund, Einstellungen nach einem Update), was das Gerät selbst gemeldet hat (etwa „Soll 17,0 °C → 21,0 °C“ durch
-  seinen Heizplan, „Modus Manuell → Automatik“, „Fenster zu → offen“, „Antwortet wieder“) und was nicht geklappt hat
-  (rot: „Antwortet nicht“, ein Befehl, der nicht ankam). Sie stehen als Liste unter der Kurve, als kleine Striche
+  eingestellt hat (Temperatur, Modus, Heizplan, Uhr, Regelung, Korrektur, jede neue passende Öffnung von „Gleichmäßig“
+  mit ihrem Grund, Einstellungen nach einem Update), was das Gerät selbst gemeldet hat (etwa „Soll 17,0 °C → 21,0 °C“
+  durch seinen Heizplan, „Modus Manuell → Automatik“, „Fenster zu → offen“, „Antwortet wieder“) und was nicht geklappt
+  hat (rot: „Antwortet nicht“, ein Befehl, der nicht ankam). Sie stehen als Liste unter der Kurve, als kleine Striche
   über den Heiz-Balken, beim Tipp auf die Kurve und als Spalte in „Stunde für Stunde“. Gespeichert werden sie in
   `history/schritte-JJJJ-MM.tsv` (Zeit, Gerät, Art, Text, durch Tabulatoren getrennt), mit den Werten alle 15 Minuten
   und erst, wenn die Uhrzeit stimmt; eine Zeile, die ein Stromausfall abschneidet, wird übersprungen. Schritte gibt es
@@ -2140,6 +2170,14 @@ ein verlorener Auftrag neben der alten Erfolgsmeldung; dann sein eigenes Umschal
 Änderung von Hand kurz danach, die App war weg, Aus und Ein am Gerät, Boost ohne den Pi, ein Firmware-Update – und die
 tägliche Frage nach neuer Firmware. Ob der echte W600 einen Plan so annimmt und danach umschaltet, wie schnell er
 antwortet und wie oft er Befehle verliert, prüfen die Tests nicht.
+Das Kalibrieren nach einem bestimmten Raumfühler, „Laufend nachstellen“ und „Gleichmäßig“ beim Aqara W600 (ab 0.5.36)
+prüft `tests/test_korrektur.py`: die Regeln mit erfundenen Temperaturen; dazu gerechnete Räume, in denen das Thermostat
+umso mehr zu viel zeigt, je wärmer sein Heizkörper ist, und ein W600, der so träge nachregelt wie der echte – mild und
+kalt, mit einem knappen und einem reichlichen Heizkörper, und wenn er seine Temperatur erst spät meldet. Dort bekommt er
+nur ein paarmal am Tag eine andere Korrektur, auch wenn es nach kalten Tagen mild wird. In der App mit nachgespielten
+Geräten: ein Befehl, der verloren geht, ein stummer Raumfühler und einer, der in einen anderen Raum kommt, eine
+Korrektur, die jemand anderswo ändert, ein Firmware-Update und ein Neustart. Ob ein echter W600 auf so kleine Änderungen
+sein Ventil bewegt, und wie schnell, prüfen die Tests nicht.
 Das Aussehen (ab 0.5.22) prüft `tests/test_looks.py`: Die Wahl gilt für alle, übersteht einen Neustart, braucht die PIN,
 und ein unbekanntes Schema wird nicht genommen. Dazu liest er `web/looks.css` und rechnet für jedes Schema, hell und
 dunkel, den Kontrast von Schrift, Symbolen und Rändern auf jedem Grund, auf dem sie stehen können – auch durch die
@@ -2182,7 +2220,7 @@ echte Einhängen kennen die Tests nicht.
 - Verbrauch: die Zähler des Hauses – Strom, Gas und Wasser –, optisch gelesen mit einem Lesekopf oder Aufsatz am Zähler.
 - Licht: ein Schalter nur für einzelne Lampen eines Raums; das Sicherheitsnetz in der Lampe (`on_time`) nach einem
   Test mit einer echten Lampe.
-- Regelung über einen Raumfühler auch für die SONOFF-Thermostate und die AeroFlow-Heizungen (beim Aqara W600 ab 0.5.9).
+- Laufend nachstellen nach einem Raumfühler auch für die AeroFlow-Heizungen (bei Thermostaten ab 0.5.36).
 - Verlauf und Kosten, Teil 2: Woche und Monat als Balken, Vergleich, „Als Tabelle speichern“, Aufräumen (0.4.15).
 - Steckdosen, Teil 2: die gemessenen kWh in Verlauf und Kosten statt der Schätzung.
 - Strom, Teil 3: ein Wächter für Kühlschrank und Gefriergerät; später die Spülmaschine (Durchgänge wie bei
