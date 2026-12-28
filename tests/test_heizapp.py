@@ -13,6 +13,7 @@ import threading
 import time
 import unittest
 import urllib.request
+from collections import deque
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -21,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fake_heater import EMPTY, FakeHeater  # noqa: E402
 from fake_shelly import FakePill, FakeShelly  # noqa: E402
-from heizapp import coap, discovery, plans, shelly  # noqa: E402
+from heizapp import coap, discovery, korrektur, plans, shelly  # noqa: E402
 from heizapp.device import AuthError, Heater, NotApplied, ReadOnlyError  # noqa: E402
 from heizapp.server import make_server  # noqa: E402
 from heizapp.service import Service  # noqa: E402
@@ -851,15 +852,39 @@ class ApiTest(unittest.TestCase):
             self.minute()
             url = "/api/heaters/91110001/calibrate"
             c = self.call("GET", url)
-            self.assertEqual([(s["id"], s["here"], s["measured"], s["shown"], s["correction"], s["step"]) for s in c["sensors"]],
-                             [(sid, True, 20.3, 21.5, -1.2, None)])
+            self.assertEqual([(s["id"], s["here"], s["measured"], s["shown"], s["now"], s["step"]) for s in c["sensors"]],
+                             [(sid, True, 20.3, 21.5, False, None)])
             self.assertEqual((c["may_follow"], c["limit"], c["refused"]), (False, 9.9, None))
             self.call("POST", url, {"sensor": sid, "laufend": True}, expect=409)   # „Laufend nachstellen“: thermostats only
-            res = self.call("POST", url, {"sensor": sid})
-            self.assertEqual((res["new"], self.a.values["temp_corr"]), (-1.2, -12))
-            self.assertIn("(Heizung 21,5 °C, ", res["message"])
-            self.assertIn("20,3 °C)", res["message"])
             kept = lambda: json.loads(Path(self.tmp.name, "data.json").read_text())["heaters"]["91110001"]   # noqa: E731
+            heater = lambda: next(h for h in self.call("GET", "/api/state")["heaters"] if h["id"] == "91110001")   # noqa: E731
+            text = self.call("POST", url, {"sensor": sid})["message"]   # at a moment that does not fit: the app waits
+            self.assertTrue(text.endswith(" kalibriert, sobald es passt. Gerade: Die App ist gerade erst gestartet."), text)
+            self.service._started -= 180
+            self.service._moments_look()
+            self.assertEqual(heater()["later"]["why"], "Es ist wärmer als eingestellt.")   # 21.5 °C, set to 20 °C
+            self.assertEqual((heater()["later"]["sensor"], self.a.values["temp_corr"]), (sid, 0))
+
+            def right_moment() -> None:   # it has been warm for hours, and both have measured for half an hour
+                e, now = self.service._entry("91110001"), time.time()
+                e.moment = korrektur.Moment()
+                for i in range(160):
+                    e.moment.look(now - 9600 + i * 60, 215, 215, True)
+                e.temps.clear()
+                e.temps.extend((now - 1700 + i * 60, 215, 0) for i in range(28))
+                self.service._sensor_past[sid] = deque((now - 1700 + i * 60, 20.3) for i in range(28))
+            right_moment()
+            self.minute()
+            deadline = time.monotonic() + 5
+            while "wartet" in kept()["korrektur"] and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual((kept()["korrektur"], self.a.values["temp_corr"], heater()["later"]),
+                             ({"sensor": sid, "laufend": False}, -12, None))
+            self.call("POST", url, {"correction": 0})
+            right_moment()
+            res = self.call("POST", url, {"sensor": sid})   # at the right one: at once
+            self.assertEqual((res["new"], self.a.values["temp_corr"]), (-1.2, -12))
+            self.assertRegex(res["message"], r"\(im Mittel der letzten 28 min: Heizung 21,5 °C, .* 20,3 °C\)\.$")
             self.assertEqual(kept()["korrektur"], {"sensor": sid, "laufend": False})
             self.call("POST", "/api/heaters/92220002/calibrate", {"sensor": sid}, expect=400)   # no token
             self.call("DELETE", f"/api/sensors/{sid}")

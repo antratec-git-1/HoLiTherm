@@ -234,12 +234,22 @@ wartet die App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als 
   danach die richtige Raumtemperatur anzeigt und danach regelt. Womit sie vergleicht, wählt man ab 0.5.36 unter
   „Vergleichen mit“: ein bestimmter **Raumfühler** – oben die im Raum der Heizung, darunter alle anderen, etwa einer,
   den man für ein paar Stunden dorthin legt – oder **Eigenes Thermometer**, dann trägt man die gemessene Temperatur ein.
-  Beim Raumfühler steht dort, was er und die Heizung messen und welche Korrektur daraus wird. Verglichen wird mit dem
-  Mittel der letzten 30 Minuten (sobald die App mindestens 5 Minuten läuft), sonst mit dem aktuellen Wert. „Korrektur
-  auf 0 setzen“ nimmt sie zurück. Bei Thermostaten kann die App die Korrektur danach auch **laufend nachstellen**, siehe
-  [Zigbee-Thermostate](#zigbee-thermostate-in-arbeit).
+  Beim Raumfühler steht dort, was er und die Heizung messen und welche Korrektur daraus wird. Verglichen wird das Mittel
+  der letzten 30 Minuten; beim eigenen Thermometer mit dem aktuellen Wert der Heizung, solange die App noch keine 5
+  Minuten läuft. „Korrektur auf 0 setzen“ nimmt sie zurück. Bei Thermostaten kann die App die Korrektur danach auch
+  **laufend nachstellen**, siehe [Zigbee-Thermostate](#zigbee-thermostate-in-arbeit).
   Richtig messen: Thermometer oder Fühler in der Raummitte auf 1–1,3 m Höhe, nicht in der Sonne, Raum seit 1–2 Stunden
   auf Solltemperatur; ein Thermometer über 30–60 Minuten mehrmals ablesen und mitteln.
+- **Kalibrieren, sobald es passt** (ab 0.5.38): Nachts und beim Aufheizen misst eine Heizung ganz anders als am Tag –
+  wer dann kalibriert, verstellt sie womöglich. Nach einem Raumfühler kalibriert die App deshalb erst, wenn drei Dinge
+  zusammenkommen: Der Raum ist seit zweieinhalb Stunden warm, in der letzten Stunde wurde nichts umgestellt (auch kein
+  Fenster offen, kein Boost, keine Absenkung), und der Heizkörper hat in dieser Stunde geheizt. Passt es schon, wenn man
+  drückt, gilt die neue Korrektur sofort. Sonst merkt die App es sich und stellt sie von selbst ein, auch nach einem
+  Neustart. Bei der Heizung steht so lange, worauf sie wartet und bis wann es wohl soweit ist; **Nicht mehr warten**
+  (unter „Kalibrieren“) beendet es.
+  Wird es vorher abgesenkt oder ausgeschaltet, nimmt sie die letzte halbe Stunde, in der bis auf die zweieinhalb Stunden
+  alles passte, ebenso nach einem Tag. Einen Fühler aus einem anderen Raum legt man zuerst dorthin und drückt dann: Es
+  zählt nur, was er danach misst. Hat es mit ihm einen Tag lang nicht gepasst, gibt die App auf und sagt es im Verlauf.
 - **Raumfühler** (Tab „Geräte“ → „Sensoren“, bis 0.4.30 „Raumfühler“): Shelly Pills im Heimnetz suchen, ihre Fühler
   einem Raum zuweisen und einstellen, was in der Pill steckt (DS18B20 oder DHT22). Ab 0.5.0 geht auch ein Zigbee-Fühler
   mit Batterie für Temperatur und Luftfeuchte. Der Fühler zeigt seine Temperatur neben der der Heizungen seines Raums –
@@ -892,6 +902,13 @@ SONOFF-Thermostate (beim W600 geht das).
   Raummitte: Es ist zufrieden, und der Raum bleibt zu kühl. Nach dem Kalibrieren zeigt es, wie warm es im Raum ist. Für
   das Thermostat ist es damit auf einmal kälter – danach heizt es womöglich erst einmal kräftig auf. Den Kalibrierlauf
   mit der Shelly Pill gibt es nur für AeroFlow-Heizungen.
+- **Warum die App dafür wartet** (ab 0.5.38, „Kalibrieren, sobald es passt“): In den Aufzeichnungen zweier SONOFF vom
+  20. bis 28.12.2026 zeigten beide am Tag etwa 1 °C zu viel und kurz nach dem Aufheizen bis 1,9 °C. Nachts und am frühen
+  Morgen, mit kaltem Heizkörper, war es umgekehrt: Wer um 6 Uhr kalibrierte, hätte das eine um 0,8 °C in die falsche
+  Richtung verstellt. An diesen Aufzeichnungen gerechnet lag die Korrektur am 27.12. im Schnitt 0,16 °C neben dem, was
+  am Tag gepasst hätte, und nie mehr als 0,4 °C; ohne zu warten im Schnitt 0,5 °C und bis 1,65 °C. Steht ein SONOFF
+  nicht auf „Gleichmäßig“, dauert es immer mindestens eine halbe Stunde: Von selbst sagt es zu selten, wie warm es ist;
+  ab dem Drücken fragt die App es alle fünf Minuten.
 - **Laufend nachstellen** (ab 0.5.36, ein Häkchen beim Kalibrieren nach einem Raumfühler im selben Raum): Je kälter es
   draußen ist, umso wärmer ist der Heizkörper, und umso mehr zeigt das Thermostat zu viel. Eine feste Korrektur passt
   deshalb nur bei ähnlichem Wetter. Mit dem Häkchen vergleicht die App jede Minute, was Raumfühler und Thermostat
@@ -1031,7 +1048,8 @@ mit diesen Unterschieden:
   und zu. Das dauert ein paar Minuten, und er brummt dabei; danach steht dort „eingemessen“.
 - **Kalibrieren** geht in Schritten von 0,1 °C bis ±5 °C, ab 0.5.36 auch nach einem bestimmten Raumfühler und mit
   „Laufend nachstellen“ wie bei den SONOFF-Thermostaten – solange er nach seinem eigenen Fühler regelt. Er meldet seine
-  Temperatur nur in halben Grad; genauer wird der Vergleich damit nicht.
+  Temperatur nur in halben Grad; genauer wird der Vergleich damit nicht. Auch bei ihm wartet die App ab 0.5.38, bis es
+  passt.
 - **Befehle:** Er schläft und fragt nur etwa alle 5 Sekunden nach Neuem; manche Befehle gehen dabei verloren. Die App
   schickt einen Befehl deshalb bis zu dreimal, bis Zigbee2MQTT den neuen Wert meldet; sonst sagt sie, dass er nicht
   geantwortet hat. Einen Wechsel des Plans, der nicht ankam, versucht sie nach 2 Minuten noch einmal.
@@ -1077,8 +1095,8 @@ Ab 0.5.37 sieht die App jede Minute nach, ob es in den Räumen mit Zigbee-Thermo
   ohne dass etwas fehlte.
 - **Was nicht zählt:** Fenster offen, aus, Urlaub, volle Kraft und ein Thermostat, das sich nicht meldet. Danach geht es
   von vorn los, ebenso nach einem Neustart der App. „Kühler als eingestellt“ entfällt, solange die App „Laufend
-  nachstellt“ oder ein W600 nach dem Raumfühler regelt. AeroFlow-Heizungen haben kein Ventil; für sie gibt es beides
-  nicht.
+  nachstellt“ oder ein W600 nach dem Raumfühler regelt – ab 0.5.38 auch, solange sie mit dem Kalibrieren wartet, bis es
+  passt. AeroFlow-Heizungen haben kein Ventil; für sie gibt es beides nicht.
 - **Aufs Handy kommt nichts:** Die App schickt keine Nachrichten. Wer nicht auf die Seite sieht, erfährt es nicht.
 - **Schnittstelle:** In `GET /api/state` hat jedes Thermostat `cold` (`"offen"`, `"kuehl"` oder `null`); unter `notices`
   stehen `kalt` (alle Räume zusammen) und `kuehl-<Raum>`, beide mit `brief` (Überschrift und kurzer Text für das
@@ -2213,6 +2231,12 @@ nur ein paarmal am Tag eine andere Korrektur, auch wenn es nach kalten Tagen mil
 Geräten: ein Befehl, der verloren geht, ein stummer Raumfühler und einer, der in einen anderen Raum kommt, eine
 Korrektur, die jemand anderswo ändert, ein Firmware-Update und ein Neustart. Ob ein echter W600 auf so kleine Änderungen
 sein Ventil bewegt, und wie schnell, prüfen die Tests nicht.
+Ab 0.5.38 prüft er auch „Kalibrieren, sobald es passt“: wann es passt und wann nicht; in gerechneten Räumen, dass die
+Korrektur damit besser sitzt als ohne zu warten, wann immer man drückt; in der App mit nachgespielten Geräten das
+Drücken zur falschen und zur richtigen Zeit, noch einmal und mit einem anderen Fühler, einen Fühler aus einem anderen
+Raum, die Absenkung vorher, einen Tag ohne passenden Moment, das Beenden, einen Befehl, der verloren geht, eine
+Korrektur, die das Gerät nicht kann, ein Firmware-Update und den Neustart, auch nachts. Dass die App an einem echten
+Thermostat wartet und danach die richtige Korrektur einstellt, prüfen die Tests nicht.
 „Wird nicht wärmer“ und „Kühler als eingestellt“ (ab 0.5.37) prüft `tests/test_kalt.py`: die Regeln mit erfundenen
 Temperaturen; dazu ein gerechneter Raum mit Heizkörper, mild und kalt, mit „Gleichmäßig“ und ab Werk – solange die
 Heizung läuft, meldet sich nichts, bleibt das warme Wasser aus, kommt die Meldung am selben Tag. In der App mit

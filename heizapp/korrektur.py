@@ -6,6 +6,18 @@ heizt. Am 27.12.2026 zeigten zwei SONOFF über den Tag 0,9 und 1,1 °C mehr als 
 gleicht das aus. Eine feste passt an einem Tag wie diesem, bei Kälte aber nicht mehr: Im gerechneten Raum fehlten mit −1,0 °C
 bei 8 °C kälterem Wetter noch 0,6 °C, laufend nachgestellt 0,35 °C.
 
+Der richtige Moment (Moment, ab 0.5.38): Wie viel zu viel ein Thermostat zeigt, hängt davon ab, wie warm sein Heizkörper ist.
+In den Aufzeichnungen vom 20. bis 28.12.2026 zeigten beide SONOFF am Tag etwa 1 °C zu viel, kurz nach dem Aufheizen bis 1,9 °C
+– und nachts und am frühen Morgen, mit kaltem Heizkörper, so viel wie der Raum oder weniger. Wer um 6 Uhr kalibrierte, hätte
+das eine um 0,8 °C in die falsche Richtung verstellt. Deshalb zählt nur eine halbe Stunde, in der alles passt: Modus, Sollwert
+und Fenster sind seit einer Stunde, wie sie sind, es ist nicht abgesenkt (mehr als 2 °C unter dem höchsten Sollwert der letzten
+24 Stunden), das Thermostat ist weniger als 1 °C vom Sollwert weg, der Heizkörper hat in der letzten Stunde geheizt – und vor
+dieser halben Stunde war es schon zwei Stunden lang warm. Passt es beim Kalibrieren nicht, merkt die App es sich und stellt die
+Korrektur von selbst ein, sobald es passt. Gerechnet für jede halbe Stunde, zu der man drücken könnte, lag sie am 27.12. damit
+im Schnitt 0,16 °C neben dem, was am Tag gepasst hätte, und nie mehr als 0,4 °C; ohne zu warten 0,5 °C und bis 1,65 °C.
+Wird vorher abgesenkt (ein Bad, das nur zwei Stunden warm ist), nimmt sie die letzte halbe Stunde, in der bis auf die zwei
+Stunden alles passte; ebenso, wenn es einen Tag lang nicht passt.
+
 „Laufend nachstellen“ (Follow) – für ein SONOFF und den Aqara W600, nach einem Raumfühler, den man beim Kalibrieren aussucht:
 Jede Minute vergleicht die App, was beide messen. Es zählen nur ruhige Minuten: der Sollwert blieb seit einer Stunde, kein
 Fenster offen, kein Boost, nicht aus, und das Thermostat ist höchstens 1 °C vom Sollwert weg. Die Absenkung in der Nacht
@@ -40,6 +52,14 @@ from __future__ import annotations
 
 from collections import deque
 
+# the right moment to calibrate
+HALF_HOUR = 1800     # seconds in which everything has to fit: over so long both are compared …
+WARM_FOR = 2 * 3600  # … after so many in which it was already warm: right after heating up the radiator is much hotter
+HOLDS = 3600         # seconds mode, setpoint and window have to have stayed as they are
+NEAR = 10            # 0.1 °C: a heater this much cooler than set still heats up, one this much warmer does not heat
+RADIATOR = 3600      # seconds after which a radiator that no longer heats counts as cold
+LOOK_GAP = 900       # seconds between two looks after which nothing is known about the time before
+PATIENCE = 24 * 3600   # seconds after which the best half hour so far has to do
 # „Laufend nachstellen“
 WINDOW = 3 * 3600    # seconds over which the app looks how far the thermostat is off …
 ENOUGH = 100         # … with at least so many calm looks, one a minute
@@ -70,8 +90,89 @@ GAP_MAX = 300        # seconds between two looks after which the hour starts ane
 KEEP = 12            # setpoints the app keeps a value for at most
 
 
+# why it does not fit just now (Moment.why) – for the page
+WHY = {"offen": "Ein Fenster ist offen.",
+       "boost": "Der Boost läuft.",
+       "aus": "Es ist ausgeschaltet.",
+       "urlaub": "Der Urlaub läuft.",
+       "abgesenkt": "Die Temperatur ist gerade abgesenkt.",
+       "kühl": "Der Raum wird erst warm.",
+       "warm": "Es ist wärmer als eingestellt.",
+       "neu": "Die App muss erst eine Stunde lang zusehen.",
+       "geändert": "In der letzten Stunde wurde etwas umgestellt, oder ein Fenster war offen.",
+       "kalt": "Der Heizkörper ist kalt.",
+       "gerade warm": "Der Raum ist gerade erst warm geworden.",
+       None: "Die App misst."}   # everything fits, only the half hour is not over yet
+
+
 def _tenths(value) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+class Moment:
+    """Is this the moment to compare a heater with a room sensor? One look() a minute. rows: its entries of today in the Verlauf
+    (heizapp.history), so that the app knows it right after a restart as well."""
+
+    def __init__(self, rows=(), now: float = 0.0):
+        self.why: str | None = "neu"       # why it does not fit (a key of WHY) – None: it does
+        self.since: float | None = None    # since when it has fitted
+        self._warm: float | None = None    # since when it is not NEAR too cold
+        self._state, self._held = None, 0.0   # what it is set to and what stops it, and since when
+        self._heated: float | None = None  # when it last heated
+        self._first = self._last = None    # the first and the last look without a gap between them
+        self._tops: dict[int, int] = {}    # hour -> the highest setpoint that held for an hour
+        for r in sorted(rows, key=lambda r: r["t"]):
+            if _tenths(r["ist"]) is not None and _tenths(r["soll"]) is not None and r["da"]:
+                self.look(min(now, r["t"] + 300), r["ist"], r["soll"], bool(r["heizt"] or r["ventil"]),
+                          "offen" if r["fenster"] else None)
+
+    def look(self, now: float, temp: int, setpoint: int, heating: bool, stop: str | None = None) -> None:
+        """temp, setpoint in 0.1 °C, heating: water flows (the heater is on), stop: window, boost, off or holiday (as in WHY)."""
+        if self._last is None or not 0 <= now - self._last <= LOOK_GAP:
+            self._first, self._state, self._warm, self._heated, self.since = now, None, None, None, None
+        self._last = now
+        if (setpoint, stop) != self._state:
+            self._state, self._held = (setpoint, stop), now
+        if heating:
+            self._heated = now
+        holds, hour = now - self._held >= HOLDS, int(now // 3600)
+        if holds and stop is None:
+            self._tops = {h: t for h, t in self._tops.items() if 0 <= hour - h <= 24}
+            self._tops[hour] = setpoint   # another one holds an hour later at the earliest
+        cooler = setpoint - temp
+        if cooler >= NEAR:
+            self._warm = None
+        elif self._warm is None:
+            self._warm = now
+        self.why = stop if stop else "abgesenkt" if self._tops and setpoint < max(self._tops.values()) - LOWERED else \
+            "kühl" if cooler >= NEAR else "warm" if -cooler >= NEAR else \
+            ("neu" if self._held == self._first else "geändert") if not holds else \
+            "kalt" if self._heated is None or now - self._heated > RADIATOR else None
+        self.since = None if self.why else now if self.since is None else self.since
+
+    def half_hour(self, now: float) -> bool:
+        """Has everything fitted for half an hour – but for how long it was warm before?"""
+        return self.since is not None and now - self.since >= HALF_HOUR
+
+    def fits(self, now: float) -> bool:
+        warm = self._warm
+        return self.half_hour(now) and warm is not None and now - warm >= WARM_FOR + HALF_HOUR
+
+    def words(self, now: float) -> str:
+        """Why it does not fit, in a sentence (WHY)."""
+        warm = self._warm
+        return WHY["gerade warm" if self.why is None and warm is not None and now - warm < WARM_FOR else self.why]
+
+    def ended(self) -> bool:
+        """It is lowered or off now: today there will be no better half hour."""
+        return self.why in ("abgesenkt", "aus", "urlaub")
+
+    def ready(self) -> float | None:
+        """When it is going to fit if nothing changes – None: nobody can say."""
+        warm = self._warm
+        if warm is None or self.why not in (None, "neu", "geändert"):
+            return None
+        return max(warm + WARM_FOR, self.since or self._held + HOLDS) + HALF_HOUR
 
 
 class Follow:

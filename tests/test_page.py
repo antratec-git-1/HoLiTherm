@@ -187,6 +187,21 @@ class PageTest(unittest.TestCase):
         self.assertIn('["by", "follow"].includes(t.dataset.field)', SCRIPT)   # at „change“
         self.assertIn("calibAgain();", function("refresh"))                   # the values go on while it is open
 
+    def test_calibrating_when_the_moment_fits(self):
+        """At a moment that does not fit the button says that it comes later, and there is no correction that would be wrong. The
+        device says that it waits, and „Nicht mehr warten“ ends it."""
+        form = function("calibFormHTML")
+        self.assertIn('later ? "Kalibrieren, sobald es passt" : "Übernehmen"', form)
+        self.assertRegex(form, r"h\.follow \|\| h\.later \? `<button data-action=\"calib-stop\"")
+        self.assertIn("!s.now ? calibLaterHTML(s) : s.possible ?", function("calibBySensorHTML"))
+        for name in ("calibLaterHTML", "laterHTML"):
+            text = function(name)
+            self.assertIn("${untilWords(", text.replace("\n    untilWords(", "${untilWords("), name)
+            self.assertRegex(text, r"\$\{esc\((s|l)\.why\)\}", name)
+            self.assertNotIn("correction", text)
+        self.assertEqual(SCRIPT.count("${laterHTML(h)}"), 2)   # a thermostat and an AeroFlow
+        self.assertIn("c.why ?", function("calibByHandHTML"))
+
     def test_a_room_that_does_not_get_warm(self):
         """The start picture says it with the short words the app sends along (heizapp.service: brief) – and does not say at the
         same time that this room is just getting warmer."""

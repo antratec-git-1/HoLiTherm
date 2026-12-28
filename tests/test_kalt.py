@@ -400,9 +400,15 @@ class AppTest(Base):
         words = "Kühler als eingestellt: laut Raumfühler im Schnitt 20,2 °C statt 21,0 °C"
         self.assertIn(f"INFO:heizapp.service:Thermostat Thermostat 00CC ({SONOFF}): {words}", said.output)
         self.assertEqual((self.steps().count(words), self.cold()), (1, ["kuehl", None, None]))
-        self.service.calibrate(SONOFF, {"sensor": HERE})
+        self.service.calibrate(SONOFF, {"sensor": HERE})   # while it waits for the right moment nobody has to be told so
         self.hours(.1)
-        self.assertEqual((self.notices(), self.cold()), ([], [None, None, None]))
+        self.assertEqual((self.notices(), self.cold(), bool(self.heater()["later"])), ([], ["kuehl", None, None], True))
+        self.service.calibrate(SONOFF, {"laufend": False})
+        self.assertEqual(len(self.notices()), 1)   # it still holds
+        self.service.calibrate(SONOFF, {"sensor": HERE})
+        self.warm()
+        self.hours(3.1)
+        self.assertEqual((self.corrections(), self.notices(), self.cold()), ([-1.2], [], [None, None, None]))
 
     def test_seen_until_it_is_calibrated(self):
         self.service.update_room(self.bad, {"heaters": [SONOFF, SECOND]})
@@ -429,7 +435,10 @@ class AppTest(Base):
         self.say(HERE, temperature=20.2)
         self.hours(3.1)
         self.assertEqual(self.notices(), [])
+        self.warm()
         self.service.calibrate(SONOFF, {"sensor": HERE})
+        self.minute(30)
+        self.assertEqual(len(self.corrections()), 1)
         self.say(SONOFF, local_temperature=21.0)
         self.say(HERE, temperature=20.0)
         self.hours(3.1)
@@ -437,7 +446,10 @@ class AppTest(Base):
 
     def test_not_while_it_goes_by_the_sensor(self):
         self.say(HERE, temperature=20.2)
+        self.warm()
         self.service.calibrate(SONOFF, {"sensor": HERE, "laufend": True})
+        self.minute(30)
+        self.assertEqual(self.heater()["follow"]["name"], "Regal")
         self.say(HERE, temperature=19.0)
         with mock.patch.object(korrektur, "ENOUGH", 10 ** 6):   # it would soon be right again
             self.hours(3.1)

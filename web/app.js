@@ -5258,7 +5258,7 @@ function thermostatFactsHTML(h, roomOptions) {  // a thermostat over Zigbee: no 
     ${others.length ? `<dt>Störung</dt><dd class="error-text">${esc(others.join(", "))}</dd>` : ""}
     ${deviceHistoryRow(h)}
     <dt>Kalibrierung</dt><dd>${h.temp_corr == null ? "–" : `Korrektur ${fmtDelta(h.temp_corr)}`}
-      ${h.online ? '<button class="small" data-action="calib-open">Kalibrieren</button>' : ""}${followHTML(h)}</dd>
+      ${h.online ? '<button class="small" data-action="calib-open">Kalibrieren</button>' : ""}${followHTML(h)}${laterHTML(h)}</dd>
     ${h.w600 ? w600HTML(h) : `<dt>Heizpläne</dt><dd>${h.plan_slot ? `Plan ${h.plan_slot} ausgewählt${h.mode === "auto"
       ? ", Automatik läuft" : ""}` : "–"}
       <span class="muted">· den Heizplan bekommt es über seinen Raum („Räume“ › Senden)</span></dd>
@@ -5274,6 +5274,14 @@ function followHTML(h) {   // „Laufend nachstellen“: by which room sensor �
   return !f ? "" : `<br><span class="muted">Wird laufend nach „${esc(f.name)}“ nachgestellt.${f.waits
     ? ` Gerade nicht: ${esc(f.waits)}` : ""}</span>`;
 }
+
+function laterHTML(h) {   // „Kalibrieren“ pressed at a moment that does not fit: the app waits for the right one
+  const l = h.later;
+  return !l ? "" : `<br><span class="muted">Wird nach „${esc(l.name)}“ kalibriert, sobald es passt${
+    untilWords(l)}. Gerade: ${esc(l.why)}</span>`;
+}
+
+const untilWords = x => x.until ? `, voraussichtlich bis ${esc(x.until)} Uhr` : "";
 
 const W600_CALIBRATED = { ready: "eingemessen", not_ready: "noch nicht eingemessen", in_progress: "misst gerade ein …",
                           error: "hat nicht geklappt" };
@@ -5492,7 +5500,7 @@ function heaterTileHTML(h, roomOptions) {
       <dt>Uhr</dt><dd>${esc(driftText(h))}${h.device_time && Math.abs(h.clock_drift ?? 0) > 5 ? ` <span class="muted">(Heizung: ${esc(h.device_time)})</span>` : ""}
         ${h.writable && h.online ? '<button class="small" data-action="clock-one">stellen</button>' : ""}</dd>
       <dt>Kalibrierung</dt><dd>${h.temp_corr == null ? "–" : `Korrektur ${fmtDelta(h.temp_corr)}`}
-        ${h.writable && h.online ? '<button class="small" data-action="calib-open">Kalibrieren</button>' : ""}</dd>
+        ${h.writable && h.online ? '<button class="small" data-action="calib-open">Kalibrieren</button>' : ""}${laterHTML(h)}</dd>
       <dt>Heizpläne</dt><dd>${h.plan_slot ? `Plan ${h.plan_slot} ausgewählt${h.mode === "auto" ? ", Automatik läuft" : ""}` : "–"}
         <button class="small" data-action="import-plans" ${h.online ? "" : "disabled"}>${busy.has("dev:" + h.id)
           ? "lese aus …" : "Heizplan aus Heizung auslesen"}</button></dd>
@@ -6460,17 +6468,18 @@ function calibPreview(h, measuredText) {
 function calibFormHTML(h) {   // „Kalibrieren“: by a room sensor of one's choice – or by what one's own thermometer shows
   const f = calibForm, c = f.choices, saving = busy.has("calib");
   const chosen = f.by && c ? c.sensors.find(s => s.id === f.by) : null;
-  const ready = f.by === "" || !!(chosen && chosen.possible);
+  const ready = f.by === "" || !!(chosen && chosen.possible), later = !!(chosen && !chosen.now);
   return `<div class="device-form calib-form">
     <h3>Kalibrieren</h3>
     ${!c ? `<p class="${f.error ? "error-text" : "muted"}">${esc(f.error || "lese die Raumfühler …")}</p>`
       : c.refused ? `<p class="hint warn">${esc(c.refused)}</p>` : `${calibChoiceHTML(f, c)}
-        ${chosen ? calibBySensorHTML(h, f, c, chosen) : calibByHandHTML(h)}`}
+        ${chosen ? calibBySensorHTML(h, f, c, chosen) : calibByHandHTML(h, c)}`}
     <div class="row">
       ${c && !c.refused ? `<button class="primary" data-action="calib-save" ${saving || !ready ? "disabled" : ""}>${
-        saving ? "übernehme …" : "Übernehmen"}</button>` : ""}
+        saving ? "übernehme …" : later ? "Kalibrieren, sobald es passt" : "Übernehmen"}</button>` : ""}
       <button data-action="calib-cancel">Abbrechen</button>
-      ${h.follow ? `<button data-action="calib-stop" ${saving ? "disabled" : ""}>Nicht mehr nachstellen</button>` : ""}
+      ${h.follow || h.later ? `<button data-action="calib-stop" ${saving ? "disabled" : ""}>Nicht mehr ${
+        h.later ? "warten" : "nachstellen"}</button>` : ""}
       ${h.temp_corr ? `<button data-action="calib-reset" ${saving ? "disabled" : ""}>Korrektur auf 0 setzen</button>` : ""}
     </div>
   </div>`;
@@ -6493,10 +6502,10 @@ function calibBySensorHTML(h, f, c, s) {
     deg(s.measured)}</b>`;
   const colder = thermostat && s.correction != null && s.correction <= (h.temp_corr ?? 0) - 0.5;
   if (s.measured == null) return '<p class="hint warn">Dieser Raumfühler hat gerade keinen aktuellen Messwert.</p>';
-  return `<p>${s.minutes ? `Im Mittel der letzten ${s.minutes} min: ${values}.`
-      : `Gerade: ${values}. In ein paar Minuten rechnet die App mit dem Mittel, das ist genauer.`}</p>
-    <p class="calib-preview">${s.possible ? `Neue Korrektur: <b>${fmtDelta(s.correction)}</b> (bisher ${
-      fmtDelta(h.temp_corr ?? 0)})${colder ? " – danach ist es dem Thermostat zu kühl, es heizt erst einmal kräftig nach" : ""}.`
+  return `<p>${s.minutes ? `Im Mittel der letzten ${s.minutes} min` : "Gerade"}: ${values}.</p>
+    <p class="calib-preview">${!s.now ? calibLaterHTML(s) : s.possible ? `Neue Korrektur: <b>${fmtDelta(s.correction)}</b>
+      (bisher ${fmtDelta(h.temp_corr ?? 0)})${
+      colder ? " – danach ist es dem Thermostat zu kühl, es heizt erst einmal kräftig nach" : ""}.`
       : `Nötig wären ${fmtDelta(s.correction ?? 0)} – mehr als die möglichen ±${limit} °C. Bitte den Raumfühler prüfen.`}</p>
     ${h.w600 ? `<p class="hint">Das Thermostat meldet seine Temperatur nur in halben Grad: Genauer als etwa ±0,3 °C wird
       es nicht.</p>` : ""}
@@ -6507,13 +6516,21 @@ function calibBySensorHTML(h, f, c, s) {
         Laufend nachstellen</label>
       <p class="hint">Am Heizkörper ist es mal mehr, mal weniger wärmer als im Raum. Mit dem Häkchen stellt die App die
         Korrektur von selbst nach, höchstens einmal in der Stunde.</p>`
-      : `<p class="hint">Dieser Fühler ist nicht in diesem Raum: Er passt nur, wenn du ihn zum Vergleichen hingelegt hast.
-        „Laufend nachstellen“ geht nur mit einem Raumfühler im selben Raum.</p>`}
-    <p class="hint">Am genauesten ist es, wenn der Raum seit 1–2 Stunden warm ist und Türen und Fenster zu sind. Der Raumfühler
-      gehört in die Raummitte auf 1–1,5 m Höhe, nicht neben Heizung oder Fenster und nicht in die Sonne.</p>`;
+      : '<p class="hint">„Laufend nachstellen“ geht nur mit einem Raumfühler im selben Raum.</p>'}
+    ${s.here ? "" : `<p class="hint">Dieser Fühler ist nicht in diesem Raum: Er passt nur, wenn du ihn zum Vergleichen hinlegst –
+      und liegen lässt, bis kalibriert ist.</p>`}
+    <p class="hint">Der Raumfühler gehört in die Raummitte auf 1–1,5 m Höhe, nicht neben Heizung oder Fenster und nicht in die
+      Sonne.</p>`;
 }
 
-function calibByHandHTML(h) {   // one's own thermometer: its value typed in
+function calibLaterHTML(s) {   // it does not fit just now (heizapp.korrektur.Moment): what the app is going to do
+  return s.measures ? `Die App misst dafür eine halbe Stunde lang mit und kalibriert dann von selbst${untilWords(s)}.`
+    : `<b>Gerade passt es nicht:</b> ${esc(s.why)} Die App wartet und kalibriert von selbst, sobald es passt${untilWords(s)
+      || " – etwa zweieinhalb Stunden, nachdem der Raum warm geworden ist"}. Nachts und beim Aufheizen misst es am Heizkörper
+      ganz anders als am Tag.`;
+}
+
+function calibByHandHTML(h, c) {   // one's own thermometer: its value typed in
   const basis = calibBasis(h);
   return `<p>${h.kind === "zigbee" ? "Das Thermostat" : "Die Heizung"} misst gerade <b>${deg(h.room_temp)}</b>${
       h.room_temp_avg != null ? `, im Mittel der letzten ${h.room_temp_avg_minutes} min <b>${deg(h.room_temp_avg)}</b>` : ""}.
@@ -6521,6 +6538,7 @@ function calibByHandHTML(h) {   // one's own thermometer: its value typed in
     <label>Gemessene Raumtemperatur in °C<input data-field="measured" type="number" step="0.1" min="0" max="40"
       inputmode="decimal" value="${esc(calibForm.measured)}" placeholder="z. B. 21,0"></label>
     <p class="calib-preview">${calibPreview(h, calibForm.measured)}</p>
+    ${c && c.why ? `<p class="hint warn">Gerade passt es nicht gut: ${esc(c.why)}</p>` : ""}
     <p class="hint">Verglichen wird mit dem ${esc(basis.text)} ${h.w600 ? "des Thermostats (es nimmt bis ±5 °C)"
       : h.kind === "zigbee" ? "des Thermostats (es nimmt die Korrektur in Schritten von 0,2 °C)" : "der Heizung"}. So misst du richtig: Thermometer in der
       Raummitte auf 1–1,3 m Höhe, nicht am Fenster oder in der Sonne; der Raum hat seit 1–2 Stunden seine

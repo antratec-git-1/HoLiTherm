@@ -671,6 +671,7 @@ class FakeZ2M:
         self.via_silent = 0.1               # seconds until a silent station fails permit_join (real: 10 and more)
         self.unset: set[str] = set()        # paired again and not yet set up: a switch among them tells no presses
         self.lock = threading.RLock()
+        self.telling = threading.RLock()    # never taken while holding lock
         broker.hooks.append(self._request)
         broker.hooks.append(self._command)
 
@@ -742,16 +743,17 @@ class FakeZ2M:
         """The device's whole state, retained – as after every message from it; what it has not said yet (unreported)
         only once a …/get asked for it. A device the stick does not hear (unheard) says nothing. cached: what
         Zigbee2MQTT sends again after its start – with the time the device said it (last_seen), not now."""
-        with self.lock:
-            if ieee in self.unheard and not cached:
-                return
-            state = self.states.setdefault(ieee, self._fresh(ieee))
-            if not (cached and state.get("last_seen")):
-                state["last_seen"] = datetime.fromtimestamp(time.time()).astimezone().isoformat(timespec="seconds")
-            hidden = self.unreported.get(ieee, set())
-            hidden.difference_update(asked)
-            payload = {k: v for k, v in state.items() if k not in hidden}
-        self.broker.publish(f"{self.BASE}/{ieee}", payload, retain=True)
+        with self.telling:   # one after the other, as Zigbee2MQTT does: an older state never comes after a newer one
+            with self.lock:
+                if ieee in self.unheard and not cached:
+                    return
+                state = self.states.setdefault(ieee, self._fresh(ieee))
+                if not (cached and state.get("last_seen")):
+                    state["last_seen"] = datetime.fromtimestamp(time.time()).astimezone().isoformat(timespec="seconds")
+                hidden = self.unreported.get(ieee, set())
+                hidden.difference_update(asked)
+                payload = {k: v for k, v in state.items() if k not in hidden}
+            self.broker.publish(f"{self.BASE}/{ieee}", payload, retain=True)
 
     def report(self, ieee: str, **values) -> None:
         """The device reports by itself (someone turned the wheel, the room cooled down, the heater behind a plug

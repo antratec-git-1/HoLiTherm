@@ -47,6 +47,10 @@ STEADY_SILENT = 15 * 60   # … without a word from it after which the app leave
 ZIGBEE_START_GRACE = 5 * 60   # seconds after the app's start in which a thermostat that has not answered yet is not
                               # „antwortet nicht“: Zigbee comes within seconds (an update) or minutes (a power cut)
 ROOM_FRESH = 10 * 60     # seconds: a room sensor's reading the app gives a W600 is at most this old (read every minute)
+MOMENT_EVERY = 60        # seconds between two looks whether a heater can be calibrated just now (heizapp.korrektur.Moment)
+MOMENT_ROWS = 3 * 60     # … after the start the app waits at most so long for what the Verlauf has of today
+MOMENT_STOPS = {2: "boost", 3: "urlaub", 4: "aus", trv.OFF: "aus"}   # operating_mode in which it cannot
+MEASURED = 25            # minutes both have to have measured in the half hour by which the app calibrates
 COLD_EVERY = 60          # seconds between two looks whether it gets warm in the rooms of the thermostats (heizapp.kalt) …
 COLD_NOT = (2, 3, 4, trv.OFF)   # … and the operating_mode in which that does not count: boost, holiday, standby, „Aus“
 ROOM_REGULATED = ("Das Thermostat bekommt gerade den Wert des Raumfühlers. Zum Kalibrieren bitte erst unter „Regelt nach“ "
@@ -266,6 +270,7 @@ class HeaterState:
         # as calm only a while after one of them changed
         self.steady: tuple | None = None
         self.steady_since: float | None = None
+        self.moment: korrektur.Moment | None = None   # does it fit to calibrate it just now?
         # until when the boost runs that the app started (time.time()), and what was before it (None: it was off)
         self.before_boost: tuple[float, dict | None] = (0.0, None)
         # what the log has said about this heater: it answers (True), it does not (False), nothing yet (None) –
@@ -373,6 +378,9 @@ class Service:
                                                               # driver, which keeps them)
         self._steady: dict[str, valve.Steady] = {}   # thermostat -> „Gleichmäßig“ (heizapp.valve), as data.json says
         self._follow: dict[str, korrektur.Follow] = {}   # thermostat -> „Laufend nachstellen“ (heizapp.korrektur)
+        self._later: dict[str, dict] = {}   # heater -> a calibration that waits for the right moment (_later_tick): {busy,
+                                            # retry: when to try again, spare: the best half hour so far}
+        self._moments_looked = 0.0          # when the app looked last whether it fits (time.time())
         self._cold: dict[str, kalt.Cold] = {}            # thermostat -> does it get warm in its room? (heizapp.kalt)
         self._cold_looked = 0.0                          # when the app looked last (time.time())
         self._started = time.monotonic()               # the app's start (ZIGBEE_START_GRACE)
@@ -473,6 +481,7 @@ class Service:
                     self._coupler.submit(self._tend_buttons)
                 self.poll_all()
                 self._heal()
+                self._moments_look()
                 self.poll_sensors()
                 if self.zigbee:
                     self._aftercare_check()
@@ -752,6 +761,7 @@ class Service:
         with self._steady_lock:
             self._steady.pop(ieee, None)
             self._follow.pop(ieee, None)
+            self._later.pop(ieee, None)
         self._cold.pop(ieee, None)
         self._sync_thermostats()
         return result if result is not None else {}
@@ -1624,9 +1634,10 @@ class Service:
     def calibrate(self, heater_id: str, body: dict) -> dict:
         """Set the heater's temperature correction from a reference measurement ("measured", °C), from what one room sensor
         measures ("sensor", its id) or directly ("correction", K). The heater reports room_temp WITH its correction, so:
-        new correction = old correction + (measured − shown), shown = 30-min average if available. With a room sensor and
-        "laufend" true the app keeps a thermostat's correction in line with it from then on (heizapp.korrektur.Follow) –
-        every other calibration ends that, as does "laufend" false alone, which leaves the correction as it is."""
+        new correction = old correction + (measured − shown), shown = 30-min average if available. By a room sensor only
+        when the last half hour fits (heizapp.korrektur.Moment) – else the app does it by itself as soon as one does. With
+        "laufend" true it keeps a thermostat's correction in line with the room sensor from then on (heizapp.korrektur.Follow).
+        Every other calibration ends both, as does "laufend" false alone, which leaves the correction as it is."""
         e = self._entry(heater_id)
         body = body if isinstance(body, dict) else {}
         if body.keys() == {"laufend"} and body["laufend"] is False:
@@ -1639,13 +1650,28 @@ class Service:
             raise ActionError("Die Heizung ist nur lesbar – für die Kalibrierung wird ihr Token gebraucht.")
         if not e.online:
             raise ActionError("Die Heizung ist offline.", 409)
+        if sensor is None:
+            return self._calibrate(e, body)
+        asked = self._asked(e.id, sensor)   # it waits already, only „Laufend nachstellen“ is new: it goes on from there
+        pair = self._half_hour(e, sensor, asked)
+        if pair is None or not e.moment.fits(time.time()):
+            return self._calibrate_later(e, sensor, follow, asked)
+        return self._calibrate(e, body, sensor, follow, pair)
+
+    def _calibrate(self, e: HeaterState, body: dict, sensor: str | None = None, follow: bool = False, pair: dict | None = None,
+                   waited: dict | None = None) -> dict:
+        """calibrate, right now. pair: by what the heater and the room sensor measured (_compare), waited: the calibration
+        that waited for that (_later_for) – {} if it has been called off or replaced meanwhile."""
         with e.valve_lock if e.zigbee else nullcontext():   # „Laufend nachstellen“ writes no other one meanwhile
-            old, new, basis_text = self._new_correction(e, body, sensor)
+            if waited is not None and self._later_for(e.id) != waited:
+                return {}
+            old, new, basis_text = self._new_correction(e, body, sensor, pair)
             try:
                 e.device.set("temp_corr", new)
             except (DeviceError, coap.CoapError) as exc:
                 raise ActionError(f"Korrektur nicht übernommen: {exc}", 502) from None
             ended = self._follows(e.id) is not None and not follow
+            called_off = waited is None and self._later_for(e.id) is not None
             with self.store.edit() as d:
                 meta = d["heaters"].setdefault(e.id, self._new_meta(e))
                 meta.pop("korrektur", None)
@@ -1656,7 +1682,7 @@ class Service:
                 if follow:
                     self._follow[e.id] = korrektur.Follow()
         self._corrected(e)
-        log.info("Temperatur-Korrektur %s: %+d -> %+d (in 0,1 °C)%s", self._who(e), old, new,
+        log.info("Temperatur-Korrektur %s: %+d -> %+d (in 0,1 °C)%s%s", self._who(e), old, new, basis_text if sensor else "",
                  ", ab jetzt laufend nachgestellt" if follow else "")
         if sensor is not None:
             name = self._sensor_name(sensor, self.store.data)
@@ -1665,21 +1691,17 @@ class Service:
         return {"old": old / 10, "new": new / 10,
                 "message": f"Temperatur-Korrektur {_num(old / 10, '+.1f')} °C → {_num(new / 10, '+.1f')} °C{basis_text}."
                            + (" Die App stellt sie ab jetzt laufend nach." if follow
-                              else " Laufend nachgestellt wird sie nicht mehr." if ended else "")}
+                              else " Laufend nachgestellt wird sie nicht mehr." if ended
+                              else " Auf den passenden Moment wartet die App nicht mehr." if called_off else "")}
 
-    def _new_correction(self, e: HeaterState, body: dict, sensor: str | None) -> tuple[int, int, str]:
+    def _new_correction(self, e: HeaterState, body: dict, sensor: str | None, pair: dict | None) -> tuple[int, int, str]:
         """calibrate: the correction a heater has, the one it is to get (0.1 °C) and from what that comes, in words."""
         step, limit = (e.device.corr_step, e.device.corr_max) if e.zigbee else (1, MAX_CORRECTION)
         try:
             old = e.device.get("temp_corr")
             if sensor is not None:
-                if old != e.values.get("temp_corr"):   # changed since the last look: what it shows with this one
-                    self.refresh(e, full=True)
-                pair = self._compare(e, sensor)
-                if pair is None:
-                    raise ActionError("Dieser Raumfühler hat gerade keinen aktuellen Messwert – bitte später noch einmal.", 409)
-                new = old + int(round((pair["measured"] - pair["shown"]) * 10))
-                basis_text = (f" ({'im Mittel der letzten ' + str(pair['minutes']) + ' min: ' if pair['minutes'] else ''}"
+                new = pair["corr"] + int(round((pair["measured"] - pair["shown"]) * 10))
+                basis_text = (f" (im Mittel der letzten {pair['minutes']} min: "
                               f"{'Thermostat' if e.zigbee else 'Heizung'} {_num(pair['shown'])} °C, "
                               f"{self._sensor_label(sensor, self.store.data)} {_num(pair['measured'])} °C)")
             elif "correction" in body:
@@ -1725,20 +1747,23 @@ class Service:
 
     def _compare(self, e: HeaterState, sensor_id: str) -> dict | None:
         """What a heater shows and what a room sensor measures (°C), on average over the same last minutes (AVG_WINDOW at
-        most; minutes: how many) – what both say now while there are too few of them. None: one of them says nothing."""
+        most; minutes: how many) – what both say now while there are too few of them –, and the correction with which it shows
+        that (corr, 0.1 °C). None: one of them says nothing."""
         live, now = self._sensor_live.get(sensor_id) or {}, time.time()
         fresh = (self.now() - timedelta(seconds=ROOM_FRESH)).isoformat(timespec="seconds")
-        if not _real(live.get("temp")) or str(live.get("at") or "") < fresh or not isinstance(e.values.get("room_temp"), int):
+        corr = e.values.get("temp_corr")
+        if not _real(live.get("temp")) or str(live.get("at") or "") < fresh or not isinstance(e.values.get("room_temp"), int) \
+                or not isinstance(corr, int):
             return None
         room = [(t, x) for t, x in list(self._sensor_past.get(sensor_id) or ()) if 0 <= now - t <= AVG_WINDOW]
-        mine = [(t, x) for t, x, corr in list(e.temps) if 0 <= now - t <= AVG_WINDOW and corr == e.values.get("temp_corr")]
+        mine = [(t, x) for t, x, c in list(e.temps) if 0 <= now - t <= AVG_WINDOW and c == corr]
         if room and mine:
             since = max(room[0][0], mine[0][0]) - 1
             room, mine = ([x for t, x in rows if t >= since] for rows in (room, mine))
             if now - since >= 300 and len(room) >= 4 and len(mine) >= 4:
                 return {"measured": round(sum(room) / len(room), 2), "shown": round(sum(mine) / len(mine) / 10, 2),
-                        "minutes": round((now - since) / 60)}
-        return {"measured": live["temp"], "shown": e.values["room_temp"] / 10, "minutes": 0}
+                        "minutes": round((now - since) / 60), "corr": corr}
+        return {"measured": live["temp"], "shown": e.values["room_temp"] / 10, "minutes": 0, "corr": corr}
 
     def _may_calibrate(self, e: HeaterState, sensor_id: str, follow: bool) -> None:
         """Calibrating by a room sensor: refuse what makes no sense – with the reason for the page."""
@@ -1758,45 +1783,195 @@ class Service:
     def _follows(self, heater_id: str) -> str | None:
         """The room sensor by which the app keeps correcting a thermostat – None: it does not."""
         kept = self.store.data["heaters"].get(heater_id, {}).get("korrektur")
-        sensor = kept.get("sensor") if isinstance(kept, dict) and kept.get("laufend") is True else None
-        return sensor if sensor in self.store.data["sensors"] else None
+        on = isinstance(kept, dict) and kept.get("laufend") is True and not kept.get("wartet")   # it begins with the first one
+        return kept["sensor"] if on and kept.get("sensor") in self.store.data["sensors"] else None
 
     def _stop_following(self, e: HeaterState) -> dict:
-        """„Nicht mehr nachstellen“: the correction stays as it is."""
-        if self._follows(e.id) is None:
+        """„Nicht mehr nachstellen“, „Nicht mehr warten“: the correction stays as it is."""
+        waited = self._later_for(e.id) is not None
+        if not waited and self._follows(e.id) is None:
             raise ActionError("Die Korrektur wird gar nicht laufend nachgestellt.", 409)
-        with e.valve_lock:   # a write under way comes before this
+        with e.valve_lock if e.zigbee else nullcontext():   # a write under way comes before this
             with self.store.edit() as d:
-                d["heaters"][e.id]["korrektur"]["laufend"] = False
+                d["heaters"][e.id]["korrektur"].update(laufend=False)
+                d["heaters"][e.id]["korrektur"].pop("wartet", None)
             with self._steady_lock:
                 self._follow.pop(e.id, None)
-        log.info("Thermostat %s: Korrektur wird nicht mehr laufend nachgestellt", self._who(e))
-        self._step(e, "app", "Korrektur wird nicht mehr laufend nachgestellt")
+        words = "Wartet nicht mehr auf das Kalibrieren" if waited else "Korrektur wird nicht mehr laufend nachgestellt"
+        log.info("%s: %s", self._who(e), words)
+        self._step(e, "app", words)
         return {"message": f"{self._name(e)}: Die Korrektur bleibt jetzt, wie sie ist."}
 
+    # ------------------------------------------------------------------ calibrating at the right moment (korrektur.Moment)
+    def _moments_look(self) -> None:
+        """Once a minute a look at every heater: does it fit to calibrate it just now? How it was before the app's start says the
+        Verlauf – of yesterday, too: at night only that knows that it is lowered."""
+        now = time.time()
+        if 0 <= now - self._moments_looked < MOMENT_EVERY:
+            return
+        self._moments_looked = now
+        rows, before = None, {}
+        if any(e.moment is None for e in self.entries):
+            today = self.now().date()
+            rows = self.history.day_rows(today, files=False)   # None: before its first entry
+            if rows is None and time.monotonic() - self._started < MOMENT_ROWS:
+                return
+            before = self.history.day_rows(today - timedelta(days=1), {e.id for e in self.entries if e.moment is None})
+        for e in self.entries:
+            if e.moment is None:
+                e.moment = korrektur.Moment([*before.get(e.id, {}).values(), *(rows or {}).get(e.id, {}).values()], now)
+            temp, setpoint, mode = (e.values.get(k) for k in ("room_temp", "setpoint", "operating_mode"))
+            if not e.online or not isinstance(temp, int) or not isinstance(setpoint, int):
+                continue
+            opening = e.device.opening() if e.zigbee else None   # None: nobody knows it
+            e.moment.look(now, temp, setpoint, e.values.get("heater_state") == 1 if opening is None else opening > 0,
+                          "offen" if e.values.get("open_window") == 1 else MOMENT_STOPS.get(mode))
+
+    def _later_for(self, heater_id: str) -> dict | None:
+        """The calibration of a heater that waits for the right moment, as data.json has it – None: none does."""
+        kept = self.store.data["heaters"].get(heater_id, {}).get("korrektur")
+        waits = isinstance(kept, dict) and kept.get("wartet") and kept.get("sensor") in self.store.data["sensors"]
+        return kept if waits else None
+
+    def _asked(self, heater_id: str, sensor_id: str) -> float | None:
+        """Since when a calibration by this room sensor waits (time.time()) – None: none does."""
+        kept = self._later_for(heater_id)
+        return datetime.fromisoformat(kept["wartet"]).timestamp() if kept and kept["sensor"] == sensor_id else None
+
+    def _known_before(self, e: HeaterState, sensor_id: str) -> bool:
+        """Does the half hour before someone asks for a calibration count, too? A room sensor of another room is carried there
+        only then, and a SONOFF nobody asks regularly says how warm it is only after 0.5 °C."""
+        return self._same_room(e.id, sensor_id) and (not e.zigbee or e.w600 or e.id in self._steady
+                                                     or self._follows(e.id) is not None)
+
+    def _half_hour(self, e: HeaterState, sensor_id: str, asked: float | None) -> dict | None:
+        """What a heater and a room sensor measured over the last half hour (_compare) – None: something did not fit in it, or one
+        of them said too little. asked: since when the calibration waits (None: it does not)."""
+        now = time.time()
+        if e.moment is None or not e.moment.half_hour(now) or \
+                not self._known_before(e, sensor_id) and (asked is None or now - asked < korrektur.HALF_HOUR):
+            return None
+        pair = self._compare(e, sensor_id)
+        return pair if pair and pair["minutes"] >= MEASURED else None
+
+    def _calibrate_later(self, e: HeaterState, sensor: str, follow: bool, asked: float | None) -> dict:
+        """It does not fit now: the app keeps in mind what is wanted and does it by itself as soon as it does (_later_tick)."""
+        with e.valve_lock if e.zigbee else nullcontext():   # a write under way comes before this
+            with self.store.edit() as d:
+                d["heaters"].setdefault(e.id, self._new_meta(e))["korrektur"] = {
+                    "sensor": sensor, "laufend": follow, "wartet": self._iso(asked or time.time())}
+        view = self._later_view(e, self.store.snapshot())
+        words = f"wird nach „{view['name']}“ kalibriert, sobald es passt"
+        until = f", voraussichtlich bis {view['until']} Uhr" if view["until"] else ""
+        log.info("%s %s%s. Gerade: %s", self._who(e), words, until, view["why"])
+        self._step(e, "app", _first_up(words))
+        return {"message": f"{self._name(e)} {words}{until}. Gerade: {view['why']}"}
+
+    def _later_view(self, e: HeaterState, data: dict) -> dict | None:
+        """For the page: the calibration that waits – by which room sensor, why, until when (None: none does)."""
+        kept = self._later_for(e.id)
+        if kept is None or kept["sensor"] not in data["sensors"]:
+            return None
+        return {"sensor": kept["sensor"], "name": self._sensor_name(kept["sensor"], data), "follow": kept.get("laufend") is True,
+                **self._later_why(e, kept["sensor"], kept.get("laufend") is True, self._asked(e.id, kept["sensor"]))}
+
+    def _later_why(self, e: HeaterState, sensor_id: str, follow: bool, asked: float | None) -> dict:
+        """Why a calibration would have to wait (why, a sentence), whether it is only for measuring for half an hour (measures),
+        and until when it is likely to (until: „10:05“ – None: nobody can say)."""
+        now = time.time()
+        why = "Die App ist gerade erst gestartet." if e.moment is None else self._follow_waits(e, sensor_id, follow) \
+            if e.online else f"{'Das Thermostat' if e.zigbee else 'Die Heizung'} antwortet nicht."
+        if why:
+            return {"why": why, "measures": False, "until": None}
+        ready, pair = e.moment.ready(), self._compare(e, sensor_id)
+        if ready is not None:
+            if not self._known_before(e, sensor_id):
+                ready = max(ready, (asked or now) + korrektur.HALF_HOUR)
+            if pair and pair["minutes"] < MEASURED:   # the app has just been started, or the room sensor was silent
+                ready = max(ready, now + (MEASURED - pair["minutes"]) * 60)
+            ready = math.ceil(max(ready, now + 60) / 300) * 300   # on the page in steps of five minutes
+        why = e.moment.words(now)
+        return {"why": why, "measures": why == korrektur.WHY[None], "until": ready and self._since_text(ready)}
+
+    def _later_tick(self) -> None:
+        """The calibrations that wait, once a minute: does it fit now? If it is lowered or switched off before it was warm for
+        long enough – or after a day –, the best half hour until then has to do. The new correction goes out in the pool."""
+        now = time.time()
+        for e in self.entries:
+            kept = self._later_for(e.id)
+            if kept is None:
+                self._later.pop(e.id, None)
+                continue
+            sensor, asked = kept["sensor"], self._asked(e.id, kept["sensor"])
+            job = self._later.get(e.id)
+            if job is None or job["of"] != kept:
+                job = self._later[e.id] = {"of": dict(kept), "busy": False, "retry": 0.0, "failed": 0,
+                                           "spare": job["spare"] if job and job["of"]["sensor"] == sensor else None}
+            if job["busy"] or not e.online or (e.zigbee and self._updating(e)):
+                continue
+            waits, late = self._follow_waits(e, sensor, kept.get("laufend") is True), now - asked >= korrektur.PATIENCE
+            pair = None if waits else self._half_hour(e, sensor, asked)
+            job["spare"] = pair or job["spare"]
+            if job["spare"] and not waits and now >= job["retry"] and (pair and e.moment.fits(now) or e.moment.ended() or late):
+                job["busy"] = True
+                self._pool.submit(self._calibrate_waited, e, job)
+            elif late and not job["spare"] and not self._same_room(e.id, sensor):   # nobody leaves a sensor there for longer
+                self._give_up(e, job["of"], "Einen Tag lang hat es nicht gepasst.")
+            elif e.zigbee and not e.w600:   # by itself it says how warm it is only after 0.5 °C
+                e.device.ask_temperature(STEADY_ASK)
+
+    def _calibrate_waited(self, e: HeaterState, job: dict) -> None:
+        """A calibration that has waited – in the pool: it may take a minute. What the heater did not take is tried again."""
+        kept = job["of"]
+        try:
+            self._calibrate(e, {}, kept["sensor"], kept.get("laufend") is True, job["spare"], waited=kept)
+        except Exception as exc:
+            if isinstance(exc, ActionError) and exc.status == 400:   # it needs more than the heater takes: no other try helps
+                self._give_up(e, kept, str(exc))
+            else:
+                job["retry"], job["failed"] = time.time() + STEADY_RETRY, job["failed"] + 1
+                (log.warning if job["failed"] == 1 else log.debug)(
+                    "%s: Kalibrieren hat nicht geklappt (%s)", self._who(e),
+                    exc if isinstance(exc, ActionError) else f"{type(exc).__name__}: {exc}")
+        finally:
+            job["busy"] = False
+
+    def _give_up(self, e: HeaterState, kept: dict, reason: str) -> None:
+        """A calibration that waited will not come: the page, the protocol and the Verlauf say why."""
+        with self.store.edit() as d:
+            meta = d["heaters"].get(e.id, {})
+            if meta.get("korrektur") != kept:   # called off or replaced meanwhile
+                return
+            meta["korrektur"] = {"sensor": kept["sensor"], "laufend": False}
+        log.warning("%s: nicht kalibriert. %s", self._who(e), reason)
+        self._step(e, "fehler", f"Nicht kalibriert: {reason}")
+
     def calibration_choices(self, heater_id: str) -> dict:
-        """For the page's „Kalibrieren“: every room sensor with what it and the heater measure (_compare) and the correction
-        that makes – those of its own room first –, which one was used last (sensor), whether the app follows it and may,
-        and why a W600 is not to be calibrated just now (refused)."""
+        """For the page's „Kalibrieren“: every room sensor with what it and the heater measure (_compare) – those of its own room
+        first –, whether it fits just now (now) with the correction that makes, else why not and until when (_later_why); which
+        one was used last (sensor), whether the app follows it (or will) and may, why the moment does not fit for one's own
+        thermometer (why), and why a W600 is not to be calibrated just now (refused)."""
         e, data = self._entry(heater_id), self.store.snapshot()
         if e.zigbee and not e.w600 and e.online:
             e.device.ask_temperature(60)   # by itself it says so only after 0.5 °C: the next look has it exactly
         meta, corr = data["heaters"].get(e.id, {}), e.values.get("temp_corr")
         step, limit = (e.device.corr_step, e.device.corr_max) if e.zigbee else (1, MAX_CORRECTION)
-        rows = []
+        fits, rows = e.moment is not None and e.moment.fits(time.time()), []
         for sid, s in data["sensors"].items():
-            pair = self._compare(e, sid)
-            new = None if pair is None or not isinstance(corr, int) \
-                else int(round((corr + int(round((pair["measured"] - pair["shown"]) * 10))) / step)) * step
+            pair, asked = self._compare(e, sid), self._asked(e.id, sid)
+            now = fits and self._half_hour(e, sid, asked) is not None
+            new = int(round((corr + int(round((pair["measured"] - pair["shown"]) * 10))) / step)) * step if now else None
             room = s.get("room") if s.get("room") in data["rooms"] else None
             rows.append({"id": sid, "name": self._sensor_name(sid, data), "here": bool(room) and room == meta.get("room"),
                          "room": data["rooms"][room]["name"] if room else None,
-                         **(pair or {"measured": None, "shown": None, "minutes": 0}),
-                         "correction": None if new is None else new / 10, "possible": new is not None and abs(new) <= limit,
+                         **{k: pair[k] if pair else None for k in ("measured", "shown", "minutes")}, "now": now,
+                         **({"why": None, "measures": False, "until": None} if now else self._later_why(e, sid, False, asked)),
+                         "correction": new / 10 if now else None, "possible": abs(new) <= limit if now else pair is not None,
                          "step": self._climate_facts(sid)["step"] if s.get("zigbee") else None})
         kept = meta.get("korrektur") if isinstance(meta.get("korrektur"), dict) else {}
         return {"sensors": sorted(rows, key=lambda r: (not r["here"], r["name"].lower())), "sensor": kept.get("sensor"),
-                "follow": self._follows(e.id) is not None, "may_follow": e.zigbee, "limit": limit / 10,
+                "follow": kept.get("laufend") is True, "may_follow": e.zigbee, "limit": limit / 10,
+                "why": None if fits or e.moment is None else e.moment.words(time.time()),
                 "refused": ROOM_REGULATED if e.w600 and e.device.memo.get().get("room") else None}
 
     def _follow_view(self, e: HeaterState, data: dict) -> dict | None:
@@ -1806,8 +1981,9 @@ class Service:
             return None
         return {"sensor": sensor, "name": self._sensor_name(sensor, data), "waits": self._follow_waits(e, sensor)}
 
-    def _follow_waits(self, e: HeaterState, sensor_id: str) -> str | None:
-        if not self._same_room(e.id, sensor_id):
+    def _follow_waits(self, e: HeaterState, sensor_id: str, here: bool = True) -> str | None:
+        """What stops the comparing with a room sensor. here: it has to be one of the same room."""
+        if here and not self._same_room(e.id, sensor_id):
             return "Der Raumfühler ist nicht mehr im selben Raum."
         if e.w600 and e.device.memo.get().get("room"):
             return "Das Thermostat bekommt gerade selbst den Wert des Raumfühlers („Regelt nach“)."
@@ -1938,7 +2114,8 @@ class Service:
                                                        f"{self._since_text(since)} Uhr"]})
         for room in rooms:
             mine = [(e, c) for e, c, r in there if r == room]
-            cool = [(e, c) for e, c in mine if c.wrong == "kuehl" and not self._cool_seen(e)]
+            cool = [(e, c) for e, c in mine if c.wrong == "kuehl" and not self._cool_seen(e)
+                    and not self._later_for(e.id)]   # someone has pressed „Kalibrieren“ already, it only waits
             if not cool:
                 continue
             (e, c), name = cool[0], rooms[room]["name"]
@@ -2203,6 +2380,7 @@ class Service:
         self._calib_tick(fresh, save)
         self._keep_past(fresh)
         self._follow_tick(fresh)
+        self._later_tick()
         if save:
             self._sensors_saved = now
 
@@ -5786,6 +5964,7 @@ class Service:
             "room_temp_avg": round(avg[0] / 10, 2) if (avg := e.room_temp_average()) else None,
             "room_temp_avg_minutes": avg[2] if avg else None,
         }
+        view["later"] = self._later_view(e, data)   # a calibration that waits for the right moment
         if e.zigbee:   # battery, radio, faults; the last sign of life is the thermostat's own, not the last look
             info = e.device.info()
             view.update(host="Zigbee", hostname=info.pop("model"), mac=None,
