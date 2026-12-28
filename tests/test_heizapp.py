@@ -864,6 +864,13 @@ class ApiTest(unittest.TestCase):
             self.service._moments_look()
             self.assertEqual(heater()["later"]["why"], "Es ist wärmer als eingestellt.")   # 21.5 °C, set to 20 °C
             self.assertEqual((heater()["later"]["sensor"], self.a.values["temp_corr"]), (sid, 0))
+            res = self.call("POST", url, {"sensor": sid, "jetzt": True})   # nobody has to wait: by what both say now
+            self.assertEqual((res["new"], self.a.values["temp_corr"]), (-1.2, -12))
+            self.assertRegex(res["message"], r"\(.*Heizung 21,5 °C, .* 20,3 °C\)\. Vorläufig: Die App rechnet von selbst ")
+            self.assertEqual((kept()["korrektur"]["vorab"], heater()["later"]["rough"]), (True, True))
+            self.call("POST", url, {"correction": 0})   # by hand: that ends it
+            self.assertEqual((heater()["later"], self.a.values["temp_corr"]), (None, 0))
+            self.call("POST", url, {"sensor": sid})
 
             def right_moment() -> None:   # it has been warm for hours, and both have measured for half an hour
                 e, now = self.service._entry("91110001"), time.time()

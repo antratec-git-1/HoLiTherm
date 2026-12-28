@@ -436,7 +436,8 @@ class Support:
                 extra.append(f"Korrektur {h['temp_corr']:+.1f} °C".replace(".", ",")
                              + (f", laufend nachgestellt nach „{h['follow']['name']}“" if h.get("follow") else ""))
             if h.get("later"):
-                extra.append(f"wird nach „{h['later']['name']}“ kalibriert, sobald es passt. Gerade: {h['later']['why']}")
+                how = "vorläufig nach „{}“ kalibriert, wird nachgerechnet" if h["later"]["rough"] else "wird nach „{}“ kalibriert"
+                extra.append(f"{how.format(h['later']['name'])}, sobald es passt. Gerade: {h['later']['why']}")
             if h["plan_slot"]:
                 extra.append(f"Plan {h['plan_slot']}")
             extra.append(f"zuletzt gesehen {_when(h['last_seen'])}")

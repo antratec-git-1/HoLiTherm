@@ -18,6 +18,10 @@ im Schnitt 0,16 °C neben dem, was am Tag gepasst hätte, und nie mehr als 0,4 �
 Wird vorher abgesenkt (ein Bad, das nur zwei Stunden warm ist), nimmt sie die letzte halbe Stunde, in der bis auf die zwei
 Stunden alles passte; ebenso, wenn es einen Tag lang nicht passt.
 
+Warten muss niemand (ab 0.5.41): „Jetzt kalibrieren“ stellt die Korrektur sofort nach dem ein, was beide gerade zeigen. Passt
+der Moment nicht, ist sie nur vorläufig, und die App rechnet von selbst noch einmal nach, sobald es passt. Bis dahin geschah
+nach dem Drücken erst einmal nichts – das sah aus, als ginge es nicht.
+
 Ob es im Raum erst warm wird, sagt nicht das Thermostat allein (ab 0.5.40): Am 28.12.2026 zeigte ein Aqara W600 3 °C weniger,
 als es im Raum war. Er kam nicht an seinen Sollwert, und die App hätte vergeblich darauf gewartet – gerade bei ihm fehlte die
 Korrektur. Zu kühl ist es deshalb nur, wenn auch der Raumfühler das sagt, nach dem kalibriert wird. Zu warm sagt das Thermostat
@@ -111,6 +115,10 @@ WHY = {"offen": "Ein Fenster ist offen.",
        "kalt": "Der Heizkörper ist kalt.",
        "gerade warm": "Der Raum ist gerade erst warm geworden.",
        None: "Die App misst."}   # everything fits, only the half hour is not over yet
+# when it is going to fit where nobody can say the time (Moment.ready) – for the page
+WHEN = {"kalt": "frühestens eine halbe Stunde, nachdem der Heizkörper wieder warm geworden ist",
+        "kühl": "frühestens zweieinhalb Stunden, nachdem der Raum warm geworden ist",
+        "abgesenkt": "frühestens zweieinhalb Stunden, nachdem der Raum wieder warm geworden ist"}
 
 
 def _tenths(value) -> int | None:

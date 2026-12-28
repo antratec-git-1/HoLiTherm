@@ -642,6 +642,8 @@ class FakeZ2M:
         self.calibrating: dict[str, float] = {}   # W600 -> until when (monotonic) it measures its valve
         self.calibrate_time = 0.3           # seconds „Ventil einmessen“ takes (real: a few minutes)
         self.creeping: set[str] = set()     # W600s that open only bit by bit since then, see _w600_valve
+        self.lingering: set[str] = set()    # thermostats that go on saying the old temperature after a new correction, until
+                                            # the test lets them say another one
         self.held: dict[str, dict] = {}     # W600 -> the weekly plan it has got: {day: "06:00/home, 22:00/sleep"}
         self.uploads: dict[str, list[str]] = {}   # W600 -> how its next transfers of a plan end: "success" (if not set),
                                             # "failed", "idle" (Zigbee2MQTT started anew), "" (it never says a word more)
@@ -978,7 +980,9 @@ class FakeZ2M:
                         if inner is None or round((inner + state[key]) * 2) / 2 != shown:   # it has said another one since
                             inner = shown - state[key]
                         self.inner[ieee] = inner
-                        new.update({key: round(value, 1), "local_temperature": round((inner + value) * 2) / 2})
+                        new[key] = round(value, 1)
+                        if ieee not in self.lingering:
+                            new["local_temperature"] = round((inner + value) * 2) / 2
                     else:
                         error = f"{key} {value} out of range"
                 elif key == "anti_freeze_temperature":
@@ -1167,7 +1171,8 @@ class FakeZ2M:
                 elif key == "local_temperature_calibration":   # it shows its temperature with it
                     if isinstance(value, (int, float)) and -10 <= value <= 10:
                         new[key] = round(value, 1)
-                        new["local_temperature"] = round(state["local_temperature"] + value - state[key], 1)
+                        if ieee not in self.lingering:
+                            new["local_temperature"] = round(state["local_temperature"] + value - state[key], 1)
                     else:
                         error = f"{key} {value} out of range"
                 elif key == "frost_protection_temperature":

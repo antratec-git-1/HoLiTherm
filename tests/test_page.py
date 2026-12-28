@@ -188,17 +188,30 @@ class PageTest(unittest.TestCase):
         self.assertIn("calibAgain();", function("refresh"))                   # the values go on while it is open
 
     def test_calibrating_when_the_moment_fits(self):
-        """At a moment that does not fit the button says that it comes later, and there is no correction that would be wrong. The
-        device says that it waits, and „Nicht mehr warten“ ends it."""
+        """„Jetzt kalibrieren“ always calibrates at once. At a moment that does not fit there is a second button that leaves it to
+        the app – not if it is noted already –, and the form says what each of them does. What the app is still going to do by
+        itself stands on its own, with the button that ends that – then the form stays open, so that one sees that it is gone."""
         form = function("calibFormHTML")
-        self.assertIn('later ? "Kalibrieren, sobald es passt" : "Übernehmen"', form)
-        self.assertRegex(form, r"h\.follow \|\| h\.later \? `<button data-action=\"calib-stop\"")
-        self.assertIn("!s.now ? calibLaterHTML(s) : s.possible ?", function("calibBySensorHTML"))
-        for name in ("calibLaterHTML", "laterHTML"):
-            text = function(name)
-            self.assertIn("${untilWords(", text.replace("\n    untilWords(", "${untilWords("), name)
-            self.assertRegex(text, r"\$\{esc\((s|l)\.why\)\}", name)
-            self.assertNotIn("correction", text)
+        self.assertIn('data-action="calib-save" ${saving || !ready ? "disabled" : ""}>${\n        '
+                      'saving ? "kalibriere …" : "Jetzt kalibrieren"}</button>', form)
+        self.assertIn("const wait = !!chosen && !chosen.now && chosen.measured != null\n    && !(h.later &&", form)
+        self.assertRegex(form, r'\$\{wait \? `<button data-action="calib-wait"[^`]*>Erst, wenn es passt</button>`')
+        self.assertIn('<button data-action="calib-cancel">Schließen</button>', form)
+        self.assertNotIn("calib-stop", form)
+        self.assertNotIn("Abbrechen", form)
+        self.assertIn("${calibByItselfHTML(h, saving)}", form)
+        itself = function("calibByItselfHTML")
+        self.assertIn('data-action="calib-stop"', itself)
+        self.assertIn('!l ? "Nicht mehr nachstellen" : l.rough ? "Nicht mehr nachrechnen" : "Vormerkung löschen"', itself)
+        send = function("saveCalib")
+        self.assertIn("jetzt: !wait }", send)
+        self.assertIn('Object.keys(body).join() === "laufend") Object.assign(f, { follow: false, at: 0 });', send)
+        self.assertIn('case "calib-save": return saveCalib(null);\n    case "calib-wait": return saveCalib(null, true);', SCRIPT)
+        self.assertIn('${s.now ? "" : calibNotNowHTML(s, wait)}', function("calibBySensorHTML"))
+        why = function("calibNotNowHTML")
+        for part in ("${esc(why)}", "${untilWords(s)}", "<b>Jetzt kalibrieren</b>", "<b>Erst, wenn es passt:</b>"):
+            self.assertIn(part, why)
+        self.assertIn("${laterWords(l)} Gerade: ${esc(l.why)}", function("laterHTML"))
         self.assertEqual(SCRIPT.count("${laterHTML(h)}"), 2)   # a thermostat and an AeroFlow
         self.assertIn("c.why ?", function("calibByHandHTML"))
 

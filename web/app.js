@@ -5385,13 +5385,15 @@ function followHTML(h) {   // „Laufend nachstellen“: by which room sensor �
     ? ` Gerade nicht: ${esc(f.waits)}` : ""}</span>`;
 }
 
-function laterHTML(h) {   // „Kalibrieren“ pressed at a moment that does not fit: the app waits for the right one
+function laterHTML(h) {   // what waits for the right moment: the calibration – or going over one done at another moment
   const l = h.later;
-  return !l ? "" : `<br><span class="muted">Wird nach „${esc(l.name)}“ kalibriert, sobald es passt${
-    untilWords(l)}. Gerade: ${esc(l.why)}</span>`;
+  return !l ? "" : `<br><span class="muted">${laterWords(l)} Gerade: ${esc(l.why)}</span>`;
 }
 
-const untilWords = x => x.until ? `, voraussichtlich bis ${esc(x.until)} Uhr` : "";
+const laterWords = l => (l.rough ? `Vorläufig nach „${esc(l.name)}“ kalibriert. Die App rechnet von selbst noch einmal nach`
+  : `Vorgemerkt: Die App kalibriert von selbst nach „${esc(l.name)}“`) + `, sobald es passt${untilWords(l)}.`;
+
+const untilWords = x => x.until ? `, voraussichtlich bis ${esc(x.until)} Uhr` : x.when ? ` – ${esc(x.when)}` : "";
 
 const W600_CALIBRATED = { ready: "eingemessen", not_ready: "noch nicht eingemessen", in_progress: "misst gerade ein …",
                           error: "hat nicht geklappt" };
@@ -6581,22 +6583,37 @@ function calibPreview(h, measuredText) {
 function calibFormHTML(h) {   // „Kalibrieren“: by a room sensor of one's choice – or by what one's own thermometer shows
   const f = calibForm, c = f.choices, saving = busy.has("calib");
   const chosen = f.by && c ? c.sensors.find(s => s.id === f.by) : null;
-  const ready = f.by === "" || !!(chosen && chosen.possible), later = !!(chosen && !chosen.now);
+  const ready = f.by === "" || !!(chosen && chosen.possible);
+  // at a moment that does not fit: at once all the same – or by itself as soon as it does, unless just that is noted already
+  const wait = !!chosen && !chosen.now && chosen.measured != null
+    && !(h.later && h.later.sensor === f.by && h.later.follow === calibFollows(h, f, chosen));
   return `<div class="device-form calib-form">
     <h3>Kalibrieren</h3>
+    ${calibByItselfHTML(h, saving)}
     ${!c ? `<p class="${f.error ? "error-text" : "muted"}">${esc(f.error || "lese die Raumfühler …")}</p>`
       : c.refused ? `<p class="hint warn">${esc(c.refused)}</p>` : `${calibChoiceHTML(f, c)}
-        ${chosen ? calibBySensorHTML(h, f, c, chosen) : calibByHandHTML(h, c)}`}
+        ${chosen ? calibBySensorHTML(h, f, c, chosen, wait) : calibByHandHTML(h, c)}`}
     <div class="row">
       ${c && !c.refused ? `<button class="primary" data-action="calib-save" ${saving || !ready ? "disabled" : ""}>${
-        saving ? "übernehme …" : later ? "Kalibrieren, sobald es passt" : "Übernehmen"}</button>` : ""}
-      <button data-action="calib-cancel">Abbrechen</button>
-      ${h.follow || h.later ? `<button data-action="calib-stop" ${saving ? "disabled" : ""}>Nicht mehr ${
-        h.later ? "warten" : "nachstellen"}</button>` : ""}
+        saving ? "kalibriere …" : "Jetzt kalibrieren"}</button>` : ""}
+      ${wait ? `<button data-action="calib-wait" ${saving ? "disabled" : ""}>Erst, wenn es passt</button>` : ""}
+      <button data-action="calib-cancel">Schließen</button>
       ${h.temp_corr ? `<button data-action="calib-reset" ${saving ? "disabled" : ""}>Korrektur auf 0 setzen</button>` : ""}
     </div>
   </div>`;
 }
+
+function calibByItselfHTML(h, saving) {   // what the app is still going to do by itself – right beside it what ends it
+  const l = h.later, f = h.follow;
+  if (!l && !f) return "";
+  return `<div class="calib-by-itself">
+    <p>${l ? laterWords(l) : `Die App stellt die Korrektur laufend nach „${esc(f.name)}“ nach.`}</p>
+    <button class="small" data-action="calib-stop" ${saving ? "disabled" : ""}>${
+      !l ? "Nicht mehr nachstellen" : l.rough ? "Nicht mehr nachrechnen" : "Vormerkung löschen"}</button></div>`;
+}
+
+// „Laufend nachstellen“ counts for a thermostat and a room sensor in its room
+const calibFollows = (h, f, s) => !!(f.follow && s && s.here && h && h.kind === "zigbee");
 
 function calibChoiceHTML(f, c) {   // „Vergleichen mit“: the room sensors of its room, the others, one's own thermometer
   const option = s => `<option value="${esc(s.id)}" ${f.by === s.id ? "selected" : ""} ${s.measured == null ? "disabled" : ""}>${
@@ -6609,17 +6626,19 @@ function calibChoiceHTML(f, c) {   // „Vergleichen mit“: the room sensors of
     <option value="" ${f.by === "" ? "selected" : ""}>Eigenes Thermometer</option></select></label>`;
 }
 
-function calibBySensorHTML(h, f, c, s) {
+function calibBySensorHTML(h, f, c, s, wait) {
   const thermostat = h.kind === "zigbee", limit = String(c.limit).replace(".", ",");
   const values = `${thermostat ? "das Thermostat" : "die Heizung"} zeigt <b>${deg(s.shown)}</b>, „${esc(s.name)}“ <b>${
     deg(s.measured)}</b>`;
   const colder = thermostat && s.correction != null && s.correction <= (h.temp_corr ?? 0) - 0.5;
   if (s.measured == null) return '<p class="hint warn">Dieser Raumfühler hat gerade keinen aktuellen Messwert.</p>';
   return `<p>${s.minutes ? `Im Mittel der letzten ${s.minutes} min` : "Gerade"}: ${values}.</p>
-    <p class="calib-preview">${!s.now ? calibLaterHTML(s) : s.possible ? `Neue Korrektur: <b>${fmtDelta(s.correction)}</b>
+    <p class="calib-preview">${s.possible ? `Neue Korrektur: <b>${fmtDelta(s.correction)}</b>
       (bisher ${fmtDelta(h.temp_corr ?? 0)})${
       colder ? " – danach ist es dem Thermostat zu kühl, es heizt erst einmal kräftig nach" : ""}.`
-      : `Nötig wären ${fmtDelta(s.correction ?? 0)} – mehr als die möglichen ±${limit} °C. Bitte den Raumfühler prüfen.`}</p>
+      : `Nötig wären ${fmtDelta(s.correction ?? 0)} – mehr als die möglichen ±${limit} °C.${
+        s.now ? " Bitte den Raumfühler prüfen." : ""}`}</p>
+    ${s.now ? "" : calibNotNowHTML(s, wait)}
     ${h.w600 ? `<p class="hint">Das Thermostat meldet seine Temperatur nur in halben Grad: Genauer als etwa ±0,3 °C wird
       es nicht.</p>` : ""}
     ${s.step != null && s.step > 0.21 ? `<p class="hint warn">Dieser Raumfühler meldet erst ab ${
@@ -6636,11 +6655,14 @@ function calibBySensorHTML(h, f, c, s) {
       Sonne.</p>`;
 }
 
-function calibLaterHTML(s) {   // it does not fit just now (heizapp.korrektur.Moment): what the app is going to do
-  return s.measures ? `Die App misst dafür eine halbe Stunde lang mit und kalibriert dann von selbst${untilWords(s)}.`
-    : `<b>Gerade passt es nicht:</b> ${esc(s.why)} Die App wartet und kalibriert von selbst, sobald es passt${untilWords(s)
-      || " – etwa zweieinhalb Stunden, nachdem der Raum warm geworden ist"}. Nachts und beim Aufheizen misst es am Heizkörper
-      ganz anders als am Tag.`;
+function calibNotNowHTML(s, wait) {   // it does not fit just now (heizapp.korrektur.Moment): why – and what each button does
+  const why = s.measures ? "Die App hat noch keine halbe Stunde lang verglichen." : s.why;
+  const then = `, sobald es passt${untilWords(s)}.`;
+  return `<p class="hint warn"><b>Gerade wird es ungenau:</b> ${esc(why)}</p>
+    ${s.possible ? `<p class="hint"><b>Jetzt kalibrieren</b> geht trotzdem. Die App rechnet dann von selbst noch einmal nach${
+      then}</p>` : ""}
+    ${wait ? `<p class="hint"><b>Erst, wenn es passt:</b> ${s.possible ? "Bis dahin bleibt die Korrektur, wie sie ist."
+      : `Die App kalibriert von selbst${then}`}</p>` : ""}`;
 }
 
 function calibByHandHTML(h, c) {   // one's own thermometer: its value typed in
@@ -6691,12 +6713,12 @@ function calibAgain() {   // while „Kalibrieren“ is open: the newest values 
   if (calibForm && !document.hidden && !busy.has("calib") && Date.now() - calibForm.at > 15000) loadCalib();
 }
 
-async function saveCalib(body) {
+async function saveCalib(body, wait = false) {   // body: null = by what is chosen – at once, or (wait) only when it fits
   const f = calibForm;
   if (!f || busy.has("calib")) return;
   if (!body && f.by) {
     const s = f.choices.sensors.find(x => x.id === f.by), h = state.heaters.find(x => x.id === f.id);
-    body = { sensor: f.by, laufend: !!(f.follow && s && s.here && h && h.kind === "zigbee") };
+    body = { sensor: f.by, laufend: calibFollows(h, f, s), jetzt: !wait };
   } else if (!body) {
     const measured = parseFloat(String(f.measured || "").replace(",", "."));
     if (!(measured >= 0 && measured <= 40)) { toast("Bitte die gemessene Raumtemperatur (0–40 °C) eingeben.", true); return; }
@@ -6707,7 +6729,8 @@ async function saveCalib(body) {
   render();
   try {
     toast((await api("POST", `api/heaters/${encodeURIComponent(f.id)}/calibrate`, body)).message);
-    calibForm = null;
+    if (Object.keys(body).join() === "laufend") Object.assign(f, { follow: false, at: 0 });   // ended: one sees that it is gone
+    else calibForm = null;
   } catch (e) {
     toast(e.message, true);
     invalidate();
@@ -8597,6 +8620,7 @@ document.addEventListener("click", e => {
     case "w600-calibrate": return w600Action(t.closest(".device").dataset.heater, "valve-calibration");
     case "calib-cancel": calibForm = null; return render();
     case "calib-save": return saveCalib(null);
+    case "calib-wait": return saveCalib(null, true);
     case "calib-reset": return saveCalib({ correction: 0 });
     case "calib-stop": return saveCalib({ laufend: false });
     case "update-check": return checkUpdates();

@@ -2,7 +2,8 @@
 keeps a thermostat's correction in line with that sensor – and „Gleichmäßig“ of an Aqara W600, which regulates its valve
 itself and gets a little more or less on its correction.
 
-„Kalibrieren“ by a room sensor waits for the right moment (ab 0.5.38, korrektur.Moment): see MomentTest and LaterTest.
+„Kalibrieren“ by a room sensor waits for the right moment (ab 0.5.38, korrektur.Moment): see MomentTest and LaterTest. Or it
+does not wait and is gone over once more then (ab 0.5.41, „Jetzt kalibrieren“): see AtOnceTest.
 
 First the rules alone, then in calculated rooms, then in the app. Mosquitto and Zigbee2MQTT are played by
 tests/fake_mqtt.py – nothing real is reached. The calculated rooms are made after recordings of the real thermostats (19. to
@@ -498,10 +499,12 @@ class FollowingRoomTest(unittest.TestCase):
     """A SONOFF at its radiator with „Gleichmäßig“, 24 °C by day and 17 °C by night: the warmer the radiator, the more it
     shows compared with the room – on 27.12.2026 two real ones showed 0.9 and 1.1 °C too much over the day."""
 
-    def run_days(self, seed: int, start: float = 0.0, follow: bool = False) -> list[tuple]:
+    def run_days(self, seed: int, start: float = 0.0, follow: bool = False, press: int | None = None) -> list[tuple]:
         """Every minute of seven days (minute, °C in the room, its correction, what it said last, its setpoint, how far its
-        valve is open, the room sensor)."""
+        valve is open, the room sensor). press: the minute in which somebody presses „Jetzt kalibrieren“ – what both showed in the
+        half hour before counts, whether it fits or not, and once more as soon as it does."""
         room, s, f, log = Room(seed, 22.0, 1.8, colder=8), valve.Steady({"240": 5, "170": 5}, 25), korrektur.Follow(), []
+        m, needs = korrektur.Moment(), []   # needs: with which correction it had shown the room's value
         corr, shown, sensor, known, asked, since = start, 22.0, 22.0, 22.0, 0.0, (None, 0.0)
         heating, idle, motor = False, 5, 5
         for i in range(7 * 1440 * 4):
@@ -523,6 +526,15 @@ class FollowingRoomTest(unittest.TestCase):
                     corr = new / 10
                     f.written(t * 60)
                     s.shifted(t * 60)
+            if press is not None and i % 4 == 0:
+                m.look(t * 60, round(known * 10), round(setpoint * 10), motor > 0, None, [round(sensor * 10)])
+                needs = needs[-29:] + [sensor - known + corr]
+                again = t > press and len(needs) == 30 and m.fits(t * 60)
+                if t == press or again:
+                    corr, needs = round(mean(needs) * 5) / 5, []
+                    known, asked = round(shown + corr, 1), t
+                    s.shifted(t * 60)
+                    press = None if again else press
             room.step(t, motor, 3.0)
             shown += (room.air + 0.12 * room.warmth - 0.7 - shown) / 10 / 4   # it sits at the radiator …
             sensor += (room.air - sensor) / 8 / 4                             # … the room sensor in the room
@@ -573,6 +585,29 @@ class MomentRoomTest(unittest.TestCase):
         self.assertLess(mean(waited), 0.25)
         self.assertLess(max(hours), 13)       # pressed late in the evening: the next morning
         self.assertLess(mean(hours), 3.5)
+
+
+class AtOnceRoomTest(unittest.TestCase):
+    """The same room: someone presses „Jetzt kalibrieren“ at any second hour of a day."""
+
+    def test_it_is_always_gone_over(self):
+        rough, exact, hours = [], [], []
+        for seed in (1, 2):
+            for hour in range(0, 24, 2):
+                press = 1440 + hour * 60
+                log = FollowingRoomTest().run_days(seed, press=press)[:4 * 1440]
+                changes = [(b[0], b[2]) for a, b in zip(log, log[1:]) if a[2] != b[2]]
+                self.assertEqual(changes[0][0], press)          # at once …
+                again = changes[1][0] if len(changes) > 1 else press + 30   # the same once more: nothing to be seen in the log
+                self.assertLessEqual(len(changes), 2)           # … and only once more
+                wanted = mean(x[6] - x[3] + x[2] for x in log if x[0] >= 2880 and 10 <= x[0] / 60 % 24 < 22)
+                rough.append(abs(changes[0][1] - wanted))
+                exact.append(abs(changes[-1][1] - wanted))
+                hours.append((again - press) / 60)
+        self.assertGreater(max(rough), 1.5)
+        self.assertLess(max(exact), 0.7)
+        self.assertLess(mean(exact), mean(rough) / 2)
+        self.assertLess(max(hours), 14)       # pressed late in the evening: the next morning
 
 
 class Aqara:
@@ -793,11 +828,12 @@ class CalibrateTest(Base):
         there = c["sensors"].pop()
         self.assertEqual(c["sensors"], [
             {"id": HERE, "name": "Regal", "here": True, "room": "Bad", "measured": 20.5, "shown": 21.5, "minutes": 29,
-             "now": True, "why": None, "measures": False, "until": None, "correction": -1.0, "possible": True, "step": 1.0}])
+             "now": True, "why": None, "measures": False, "until": None, "when": None, "correction": -1.0, "possible": True,
+             "step": 1.0}])
         self.assertRegex(there.pop("until"), r"\d\d:\d\d$")   # one that lies elsewhere is carried there only now
         self.assertEqual(there, {"id": THERE, "name": "Wandern", "here": False, "room": None, "measured": 22.5, "shown": 21.5,
-                                 "minutes": 29, "now": False, "why": "Die App misst.", "measures": True, "correction": None,
-                                 "possible": True, "step": 1.0})
+                                 "minutes": 0, "now": False, "why": "Die App misst.", "measures": True, "when": None,
+                                 "correction": 1.0, "possible": True, "step": 1.0})
         self.assertEqual({k: x for k, x in c.items() if k != "sensors"},
                          {"sensor": None, "follow": False, "may_follow": True, "limit": 10.0, "refused": None, "why": None})
         c = self.choices(W600)
@@ -810,14 +846,18 @@ class CalibrateTest(Base):
         c = self.choices()
         self.assertEqual(c["why"], "Die App muss erst eine Stunde lang zusehen.")   # for one's own thermometer
         self.assertEqual([(s["now"], s["measures"], s["why"], s["correction"], s["possible"]) for s in c["sensors"]],
-                         [(False, False, c["why"], None, True)] * 2)
+                         [(False, False, c["why"], -1.0, True), (False, False, c["why"], 1.0, True)])   # what it would be now
+        self.assertEqual([(bool(s["until"]), s["when"]) for s in c["sensors"]], [(True, None)] * 2)
         self.say(SONOFF, occupied_heating_setpoint=25)
         self.minute()
         s = self.choices()["sensors"][0]
-        self.assertEqual((s["measured"], s["shown"], s["why"], s["until"]), (20.5, 21.5, "Der Raum wird erst warm.", None))
+        self.assertEqual((s["measured"], s["shown"], s["why"], s["until"], s["when"]),
+                         (20.5, 21.5, "Der Raum wird erst warm.", None,
+                          "frühestens zweieinhalb Stunden, nachdem der Raum warm geworden ist"))
         self.say(SONOFF, open_window_detected=True)
         self.minute()
-        self.assertEqual(self.choices()["why"], "Ein Fenster ist offen.")
+        c = self.choices()
+        self.assertEqual((c["why"], c["sensors"][0]["until"], c["sensors"][0]["when"]), ("Ein Fenster ist offen.", None, None))
 
     def test_the_sonoff_is_asked_how_warm_it_is(self):
         """By itself it says so only after 0.5 °C – the page asks again and again while „Kalibrieren“ is open."""
@@ -915,8 +955,8 @@ class CalibrateTest(Base):
         self.assertEqual((answer["old"], answer["new"]), (-2.0, -1.0))
 
 
-class LaterTest(Base):
-    """„Kalibrieren“ at a moment that does not fit: the app waits for the right one. It begins at eight in the morning."""
+class Morning(Base):
+    """It begins at eight in the morning."""
 
     def setUp(self):
         super().setUp()
@@ -935,20 +975,24 @@ class LaterTest(Base):
     def words(self, ieee: str = SONOFF) -> list[str]:
         return [x for x in self.steps(ieee) if "alibrier" in x or "orrektur" in x]
 
+
+class LaterTest(Morning):
+    """„Kalibrieren“ at a moment that does not fit: the app waits for the right one."""
+
     def test_it_waits_for_the_right_moment(self):
         with self.assertLogs("heizapp.service", "INFO") as said:
             text = self.press()
         words = "wird nach „Regal“ kalibriert, sobald es passt, voraussichtlich bis 10:35 Uhr. " \
                 "Gerade: Die App muss erst eine Stunde lang zusehen."
-        self.assertEqual(text, "Thermostat 00CC " + words)
+        self.assertEqual(text, "Vorgemerkt: Thermostat 00CC " + words)
         self.assertIn(f"INFO:heizapp.service:Thermostat 00CC ({SONOFF}) {words}", said.output)
         kept = self.kept()["korrektur"]
         self.assertRegex(kept.pop("wartet"), r"^\d{4}-\d\d-\d\dT08:01:\d\d\+")
         self.assertEqual(kept, {"sensor": HERE, "laufend": False})
         h = self.heater()
         self.assertEqual((h["follow"], h["later"]), (None, {
-            "sensor": HERE, "name": "Regal", "follow": False, "why": "Die App muss erst eine Stunde lang zusehen.",
-            "measures": False, "until": "10:35"}))
+            "sensor": HERE, "name": "Regal", "follow": False, "rough": False, "measures": False, "until": "10:35", "when": None,
+            "why": "Die App muss erst eine Stunde lang zusehen."}))
         c = self.service.calibration_choices(SONOFF)
         self.assertEqual((c["sensor"], c["follow"]), (HERE, False))
         self.warm(hours=1.9)
@@ -958,7 +1002,7 @@ class LaterTest(Base):
         h = self.heater()
         self.assertEqual((h["temp_corr"], h["later"], h["follow"]), (-1.0, None, None))
         self.assertEqual(self.kept()["korrektur"], {"sensor": HERE, "laufend": False})
-        self.assertEqual(self.words(), ["Wird nach „Regal“ kalibriert, sobald es passt", "Kalibriert nach „Regal“",
+        self.assertEqual(self.words(), ["Vorgemerkt: wird nach „Regal“ kalibriert, sobald es passt", "Kalibriert nach „Regal“",
                                         "Korrektur +0,0 °C → -1,0 °C"])
         self.warm()
         self.assertEqual((self.corrections(), self.service._later), ([-1.0], {}))   # only once
@@ -970,11 +1014,12 @@ class LaterTest(Base):
         self.warm()
         h = self.heater()
         self.assertEqual((self.corrections(), h["later"], h["follow"]["name"]), ([-1.0], None, "Regal"))
-        self.assertEqual(self.words(), ["Wird nach „Regal“ kalibriert, sobald es passt",
+        self.assertEqual(self.words(), ["Vorgemerkt: wird nach „Regal“ kalibriert, sobald es passt",
                                         "Korrektur ab jetzt laufend nach „Regal“", "Korrektur +0,0 °C → -1,0 °C"])
         self.say(SONOFF, occupied_heating_setpoint=22)
         self.minute()
-        self.assertIn("Gerade: Der Raum wird erst warm.", self.press(laufend=True))   # once more: until it fits it rests
+        self.assertIn("sobald es passt – frühestens zweieinhalb Stunden, nachdem der Raum warm geworden ist. Gerade: Der Raum "
+                      "wird erst warm.", self.press(laufend=True))   # once more: until it fits it rests
         self.minute(40)
         self.assertEqual((len(self.corrections()), self.service._follow), (1, {}))
 
@@ -987,7 +1032,7 @@ class LaterTest(Base):
         self.assertEqual((self.corrections(), self.service._later), ([], {}))
         self.warm(hours=.2)
         c = self.service.calibration_choices(SONOFF)["sensors"][0]   # the dialog says so, too
-        self.assertEqual((c["name"], c["now"], c["correction"], c["until"]), ("Regal", False, None, "10:35"))
+        self.assertEqual((c["name"], c["now"], c["correction"], c["until"]), ("Regal", False, -1.0, "10:35"))
         self.assertEqual(self.corrections(), [])
         self.minute(6)
         self.assertEqual(self.corrections(), [-1.0])
@@ -1142,10 +1187,10 @@ class LaterTest(Base):
     def test_no_longer(self):
         self.press(laufend=True)
         self.assertEqual(self.service.calibrate(SONOFF, {"laufend": False})["message"],
-                         "Thermostat 00CC: Die Korrektur bleibt jetzt, wie sie ist.")
+                         "Thermostat 00CC: Nicht mehr zum Kalibrieren vorgemerkt. Es bleibt bei +0,0 °C.")
         self.assertEqual((self.waits(), self.kept()["korrektur"]), (None, {"sensor": HERE, "laufend": False}))
-        self.assertEqual(self.words()[-1], "Wartet nicht mehr auf das Kalibrieren")
-        self.refused(409, lambda: self.service.calibrate(SONOFF, {"laufend": False}))
+        self.assertEqual(self.words()[-1], "Nicht mehr zum Kalibrieren vorgemerkt")
+        self.assertIn("Es ist nichts vorgemerkt", self.refused(409, lambda: self.service.calibrate(SONOFF, {"laufend": False})))
         self.press()
         text = self.service.calibrate(SONOFF, {"correction": 0.4})["message"]   # by hand
         self.assertEqual(text, "Temperatur-Korrektur +0,0 °C → +0,4 °C. Auf den passenden Moment wartet die App nicht mehr.")
@@ -1273,7 +1318,7 @@ class LaterTest(Base):
         self.service.calibrate(SONOFF, {"laufend": False})
         self.assertEqual(self.service._calibrate(e, {}, HERE, False, pair, waited=kept), {})
         self.service._give_up(e, kept, "nie")
-        self.assertEqual((self.corrections(), self.steps()[-1]), ([], "Wartet nicht mehr auf das Kalibrieren"))
+        self.assertEqual((self.corrections(), self.steps()[-1]), ([], "Nicht mehr zum Kalibrieren vorgemerkt"))
 
     def test_after_a_restart_of_the_app(self):
         """The Verlauf says how it was before: only half an hour of measuring is missing."""
@@ -1325,6 +1370,199 @@ class LaterTest(Base):
             self.service._started -= 180
             self.minute()
         self.assertEqual({by: m.why for by, m in self.service._entry(SONOFF).moments.items()}, {None: "neu", HERE: "neu"})
+
+
+class AtOnceTest(Morning):
+    """„Jetzt kalibrieren“: at a moment that does not fit it goes by what both show now – and the app goes over it once more as
+    soon as one does."""
+
+    def press(self, sensor: str = HERE, ieee: str = SONOFF, **more) -> str:
+        return super().press(sensor, ieee, jetzt=True, **more)
+
+    def test_at_once_and_once_more(self):
+        why = "Die App muss erst eine Stunde lang zusehen."
+        with self.assertLogs("heizapp.service", "INFO") as said:
+            text = self.press()
+        basis = " (gerade: Thermostat 21,5 °C, Fühler Regal 20,5 °C)"
+        self.assertEqual(text, f"Temperatur-Korrektur +0,0 °C → -1,0 °C{basis}. Vorläufig: Die App rechnet von selbst noch "
+                               "einmal nach, sobald es passt.")
+        self.assertIn(f"INFO:heizapp.service:Temperatur-Korrektur Thermostat 00CC ({SONOFF}): +0 -> -10 (in 0,1 °C){basis}, "
+                      f"vorläufig: {why}", said.output)
+        self.assertEqual(self.corrections(), [-1.0])
+        kept = self.kept()["korrektur"]
+        self.assertRegex(kept.pop("wartet"), r"^\d{4}-\d\d-\d\dT08:01:\d\d\+")
+        self.assertEqual(kept, {"sensor": HERE, "laufend": False, "vorab": True})
+        h = self.heater()
+        self.assertEqual((h["temp_corr"], h["room_temp"], h["follow"], h["later"]), (-1.0, 20.5, None, {
+            "sensor": HERE, "name": "Regal", "follow": False, "rough": True, "why": why, "measures": False, "until": "10:35",
+            "when": None}))
+        self.say(HERE, temperature=20.1)   # with a warm radiator it is another one
+        self.warm()
+        self.assertEqual((self.corrections(), self.waits()), ([-1.0, -1.4], None))
+        self.assertEqual(self.kept()["korrektur"], {"sensor": HERE, "laufend": False})
+        self.assertEqual(self.words(), ["Vorläufig kalibriert nach „Regal“", "Korrektur +0,0 °C → -1,0 °C",
+                                        "Kalibriert nach „Regal“", "Korrektur -1,0 °C → -1,4 °C"])
+        self.say(HERE, temperature=19.5)
+        self.warm()
+        self.assertEqual((len(self.corrections()), self.service._later), (2, {}))   # only once more
+
+    def test_when_it_fits(self):
+        """Then there is nothing to go over."""
+        self.service.set_regulation(SONOFF, {"mode": "gleich"})
+        self.service._steady_tick()
+        self.warm()
+        self.assertTrue(self.press().endswith(" (im Mittel der letzten 29 min: Thermostat 21,5 °C, Fühler Regal 20,5 °C)."))
+        self.assertEqual((self.corrections(), self.waits(), self.kept()["korrektur"]),
+                         ([-1.0], None, {"sensor": HERE, "laufend": False}))
+        self.assertEqual(self.words()[-2], "Kalibriert nach „Regal“")
+
+    def test_a_sensor_from_elsewhere(self):
+        """Somebody has only just carried it there: what it measured in the other room does not count."""
+        self.say(THERE, temperature=10.0)
+        self.minute(20)
+        self.say(THERE, temperature=22.5)
+        self.minute()
+        row = self.service.calibration_choices(SONOFF)["sensors"][1]
+        self.assertEqual((row["name"], row["measured"], row["minutes"], row["correction"]), ("Wandern", 22.5, 0, 1.0))
+        super().press(THERE)   # it is to wait first …
+        self.minute(10)
+        self.say(THERE, temperature=23.9)
+        self.minute(10)
+        row = self.service.calibration_choices(SONOFF)["sensors"][1]
+        self.assertAlmostEqual(row["measured"], 23.2, delta=.05)   # … since then it lies there
+        self.assertIn((row["minutes"], row["correction"]), ((19, 1.8), (20, 1.6)))   # with or without the minute of the press
+        self.assertRegex(self.press(THERE), r" \(im Mittel der letzten (19|20) min: Thermostat 21,5 °C, "
+                                            r"Fühler Wandern 23,2 °C\)\.")
+        self.assertEqual(self.corrections(), [row["correction"]])
+        self.assertIn("T08:22:", self.kept()["korrektur"]["wartet"])   # it still counts from the first press
+
+    def test_a_thermostat_nobody_asks(self):
+        """A SONOFF „Ab Werk“ says how warm it is only after 0.5 °C: its last half hour may be an old value – the page has just
+        asked it for a new one. A W600 says so in halves of a degree at any time."""
+        self.minute(20)
+        self.say(SONOFF, local_temperature=21.1)
+        self.minute()
+        self.assertIn(" (gerade: Thermostat 21,1 °C, Fühler Regal 20,5 °C).", self.press())
+        self.assertEqual(self.corrections(), [-0.6])
+        self.service.update_sensor(THERE, {"room": self.diele})
+        self.assertIn(" (im Mittel der letzten 21 min: Thermostat 20,5 °C, Fühler Wandern 22,5 °C).", self.press(THERE, W600))
+        self.assertEqual(self.corrections(W600), [2.0])
+
+    def test_it_still_shows_the_old_temperature(self):
+        """After a new correction it may say its new temperature only later. Pressed again, it is not corrected twice."""
+        self.z2m.lingering.update((SONOFF, W600))
+        self.press()
+        self.minute()
+        self.assertEqual((self.heater()["room_temp"], self.heater()["temp_corr"]), (21.5, -1.0))
+        row = self.service.calibration_choices(SONOFF)["sensors"][0]
+        self.assertEqual((row["shown"], row["correction"]), (20.5, -1.0))
+        self.press()
+        self.service.calibrate(SONOFF, {"measured": 20.5})   # by one's own thermometer neither
+        self.minute(8)
+        self.press()
+        self.assertEqual(set(self.corrections()), {-1.0})
+        self.assertEqual(self.service.calibration_choices(SONOFF)["sensors"][0]["minutes"], 0)   # what it still shows
+        self.say(SONOFF, local_temperature=20.5)   # there it is
+        self.minute(8)
+        e = self.service._entry(SONOFF)
+        self.assertEqual([x for _, x, corr in e.temps if corr == -10], [205] * 8)
+        self.press()
+        self.assertEqual(set(self.corrections()), {-1.0})
+        self.service.update_sensor(THERE, {"room": self.diele})
+        self.press(THERE, W600)
+        self.minute(20)
+        self.press(THERE, W600)   # the same once more: that does not make it wait any longer
+        self.minute(11)
+        self.assertEqual(self.corrections(W600)[-1], 2.0)
+        row = self.service.calibration_choices(W600)["sensors"][0]   # half an hour later it is taken at its word
+        self.assertEqual((row["name"], row["shown"], row["correction"]), ("Wandern", 20.5, 4.0))
+
+    def test_back_to_nought_and_again(self):
+        """„Korrektur auf 0 setzen“ and pressed again, while it still shows the temperature from before all that."""
+        self.z2m.lingering.add(SONOFF)
+        self.press()
+        self.service.calibrate(SONOFF, {"correction": 0})
+        self.press()
+        self.assertEqual((self.corrections(), self.heater()["room_temp"]), ([-1.0, 0, -1.0], 21.5))
+        self.say(SONOFF, local_temperature=20.5)   # there it is
+        self.service.calibrate(SONOFF, {"correction": 0})
+        self.say(SONOFF, local_temperature=21.5)   # … and there again
+        self.minute()
+        self.press()
+        self.assertEqual(self.corrections()[3:], [0, -1.0])
+
+    def test_then_it_follows_the_sensor(self):
+        self.press(laufend=True)
+        h = self.heater()
+        self.assertEqual((self.corrections(), h["follow"], h["later"]["follow"], self.service._follow), ([-1.0], None, True, {}))
+        self.say(HERE, temperature=20.1)
+        self.warm()
+        self.assertEqual((self.corrections(), self.waits(), self.heater()["follow"]["name"]), ([-1.0, -1.4], None, "Regal"))
+        self.assertEqual(self.words()[2], "Korrektur ab jetzt laufend nach „Regal“")
+
+    def test_ticked_afterwards(self):
+        """„Laufend nachstellen“ without another correction: that this one is to be gone over stays as it is."""
+        self.press()
+        since = self.kept()["korrektur"]["wartet"]
+        self.minute(5)
+        super().press(laufend=True)
+        self.assertEqual(self.kept()["korrektur"], {"sensor": HERE, "laufend": True, "wartet": since, "vorab": True})
+        self.assertEqual((self.corrections(), self.heater()["later"]["rough"]), ([-1.0], True))
+        super().press(THERE)   # by another one it is only noted
+        self.assertEqual(self.heater()["later"]["rough"], False)
+
+    def test_ended(self):
+        self.press()
+        self.assertEqual(self.service.calibrate(SONOFF, {"laufend": False})["message"],
+                         "Thermostat 00CC: Korrektur wird nicht mehr nachgerechnet. Es bleibt bei -1,0 °C.")
+        self.assertEqual((self.waits(), self.kept()["korrektur"]), (None, {"sensor": HERE, "laufend": False}))
+        self.assertEqual(self.words()[-1], "Korrektur wird nicht mehr nachgerechnet")
+        self.say(HERE, temperature=20.1)
+        self.warm()
+        self.assertEqual(self.corrections(), [-1.0])
+
+    def test_it_never_fits(self):
+        self.press(THERE)
+        self.later(24 * 3600)
+        with self.assertLogs("heizapp.service", "WARNING") as said:
+            self.minute()
+        self.assertEqual(said.output, [f"WARNING:heizapp.service:Thermostat 00CC ({SONOFF}): nicht nachgerechnet. Einen Tag lang "
+                                       "hat es nicht gepasst."])
+        self.assertEqual((self.steps()[-1], self.waits(), self.corrections()),
+                         ("Nicht nachgerechnet: Einen Tag lang hat es nicht gepasst.", None, [1.0]))
+
+    def test_further_than_it_can(self):
+        self.service.update_sensor(HERE, {"room": self.diele})
+        self.say(HERE, temperature=9.0)
+        self.minute()
+        row = self.service.calibration_choices(W600)["sensors"][0]
+        self.assertEqual((row["name"], row["now"], row["correction"], row["possible"]), ("Regal", False, -11.5, False))
+        self.assertIn("außerhalb von ±5 °C", self.refused(400, lambda: self.press(ieee=W600)))
+        self.assertNotIn("korrektur", self.kept(W600))
+        self.assertEqual((self.corrections(W600), self.waits(W600)), ([], None))
+
+    def test_nothing_to_go_by(self):
+        self.ahead += 3 * 3600
+        self.say(SONOFF)
+        self.minute()
+        self.assertIn("keinen aktuellen Messwert", self.refused(409, self.press))
+        self.assertEqual((self.corrections(), self.waits()), ([], None))
+
+    def test_after_a_restart_of_the_app(self):
+        self.press()
+        self.service = self.make_service()
+        self.minute()
+        self.assertTrue(self.heater()["later"]["rough"])
+        self.say(HERE, temperature=20.1)
+        self.warm()
+        self.minute(5)
+        self.assertEqual((self.corrections(), self.waits()), ([-1.0, -1.4], None))
+
+    def test_the_overview_for_the_help(self):
+        self.press()
+        overview = Support(self.service)._overview(datetime.now().astimezone(), None)
+        self.assertIn(" · Korrektur -1,0 °C · vorläufig nach „Regal“ kalibriert, wird nachgerechnet, sobald es passt. "
+                      "Gerade: Die App muss erst eine Stunde lang zusehen. · ", overview)
 
 
 class TooLittleTest(Base):
@@ -1386,7 +1624,7 @@ class TooLittleTest(Base):
         self.assertEqual((self.corrections(W600), self.why()), ([], "Der Raum wird erst warm."))
         c = self.service.calibration_choices(W600)
         self.assertEqual({s["name"]: (s["now"], s["why"], s["correction"]) for s in c["sensors"]},
-                         {"Regal": (False, "Der Raum wird erst warm.", None), "Wandern": (True, None, 2.9)})
+                         {"Regal": (False, "Der Raum wird erst warm.", 0.5), "Wandern": (True, None, 2.9)})
         self.assertIsNone(c["why"])   # one's own thermometer: the warmest in the room says that it is warm
         self.press()
         self.assertEqual(self.corrections(W600), [2.9])   # by the other one it fits at once
@@ -1415,6 +1653,23 @@ class TooLittleTest(Base):
         self.assertEqual((self.corrections(W600), self.why()), ([], "Die App misst."))
         self.go(3)
         self.assertEqual((self.corrections(W600), self.why()), ([2.9], None))
+
+    def test_nobody_has_to_wait(self):
+        """It opens only bit by bit: „Jetzt kalibrieren“ goes by the cold radiator – and once more when that is warm."""
+        self.z2m.valves[W600] = 17
+        self.go(180)
+        text = self.press()
+        self.assertTrue(text.endswith(", sobald es passt – frühestens eine halbe Stunde, nachdem der Heizkörper wieder warm "
+                                      "geworden ist. Gerade: Der Heizkörper ist kalt."), text)
+        self.assertEqual(self.corrections(W600), [])
+        text = self.service.calibrate(W600, {"sensor": THERE, "jetzt": True})["message"]
+        self.assertTrue(text.startswith("Temperatur-Korrektur +0,0 °C → +2,9 °C (im Mittel der letzten "), text)
+        self.assertEqual((self.corrections(W600), self.why()), ([2.9], "Der Heizkörper ist kalt."))
+        self.z2m.valves[W600] = 24
+        self.say(W600, local_temperature=21.5)   # beside a warm radiator it shows too much now
+        self.say(THERE, temperature=20.9)
+        self.go(35)
+        self.assertEqual((self.corrections(W600), self.why()), ([2.9, 2.3], None))
 
     def test_a_valve_that_is_hardly_open(self):
         """When the real one heats it is open 20 % and more; up to 11 % it got colder there."""
@@ -1514,11 +1769,25 @@ class FollowingTest(Base):
                           "Korrektur nachgestellt nach „Regal“", "Korrektur -1,0 °C → -1,4 °C",
                           "Korrektur nachgestellt nach „Regal“", "Korrektur -1,4 °C → -1,8 °C"])
         answer = self.service.calibrate(SONOFF, {"laufend": False})
-        self.assertEqual(answer["message"], "Thermostat 00CC: Die Korrektur bleibt jetzt, wie sie ist.")
+        self.assertEqual(answer["message"], "Thermostat 00CC: Korrektur wird nicht mehr laufend nachgestellt. Es bleibt bei "
+                                            "-1,8 °C.")
         self.later(3700)
         self.minute(4)
         self.assertEqual((len(self.corrections()), self.heater()["follow"]), (3, None))
         self.assertEqual(self.service.calibration_choices(SONOFF)["sensor"], HERE)
+
+    def test_it_still_shows_the_old_temperature(self):
+        """Somebody opens „Kalibrieren“ right after the app has corrected it by itself."""
+        self.on()
+        self.minute(5)
+        self.z2m.lingering.add(SONOFF)
+        self.say(HERE, temperature=19.5)
+        self.minute(2)
+        self.later(3 * 3600)
+        self.minute(3)
+        self.assertEqual((self.corrections(), self.heater()["room_temp"]), ([-1.0, -1.4], 20.5))
+        row = self.service.calibration_choices(SONOFF)["sensors"][0]
+        self.assertEqual((row["shown"], row["correction"]), (20.1, -2.0))
 
     def test_by_hand_ends_it(self):
         self.on()
