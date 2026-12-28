@@ -1220,10 +1220,12 @@ class FakeZ2M:
             self._drive(ieee, before, body)
         self._values(ieee)
 
+    clock = staticmethod(datetime.now)   # the thermostats' clocks – a test may stop them
+
     @staticmethod
     def plan_now(days: dict) -> float:
         """The temperature a plan wants right now."""
-        now = datetime.now()
+        now = FakeZ2M.clock()
         minute, current = now.hour * 60 + now.minute, 5.0
         for part in sorted(days[DAYS[now.weekday()]].split()):
             at, temp = part.split("/")

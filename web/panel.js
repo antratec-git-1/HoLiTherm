@@ -135,8 +135,8 @@ function panelPlugs(g) {   // a Matter plug that is there over WLAN too: once �
 }
 
 function panelRooms() {   // every room with something in it, and every heater without a room
-  return groups().filter(g => g.heaters.length || panelPlugs(g).length || roomLights(g).length || roomDetectors(g).length ||
-    (g.room && g.room.sensors.length));
+  return groups().filter(g => g.heaters.length || g.idle.length || panelPlugs(g).length || roomLights(g).length ||
+    roomDetectors(g).length || (g.room && g.room.sensors.length));
 }
 
 function lampNow(l) {   // a lamp as the panel shows it: as it was tapped a moment ago, else as it reports
@@ -179,8 +179,8 @@ function plugWords(p) {   // „läuft seit 12:18 Uhr“, „ist an, jetzt 45 W�
 
 function plugTitle(p) { return p.appliance !== "sonstiges" ? applianceText(p.appliance) : p.name; }
 
-function deviceCount() {   // [how many devices answer, how many there are]
-  const s = state, all = [...s.heaters.map(h => h.online), ...(s.lights || []).map(l => !l.lost),
+function deviceCount() {   // [how many devices answer, how many there are – nobody waits for one that is „inaktiv“]
+  const s = state, all = [...s.heaters.filter(h => !h.inactive).map(h => h.online), ...(s.lights || []).map(l => !l.lost),
     ...(s.plugs || []).filter(p => !p.twin).map(p => p.found && !p.error), ...(s.sensors || []).map(x => !x.error),
     ...(s.detectors || []).map(x => !x.silent), ...(s.buttons || []).map(() => true), ...(s.cameras || []).map(c => !c.problem)];
   return [all.filter(Boolean).length, all.length];
@@ -232,7 +232,7 @@ function panelCalm(P) {   // what is well – and small things that need no „O
   const out = [], [there, all] = deviceCount(), names = list => joined(list.map(g => g.name));
   const say = (icon, head, text) => out.push({ tone: "note", sign: icon, head, text });
   const good = text => out.push({ tone: "ok", sign: "haken", head: there < all ? "Sonst alles gut" : "Alles gut", text });
-  const low = state.heaters.filter(h => h.battery_low), open = P.heat.filter(g => heatNow(g).window);
+  const low = state.heaters.filter(h => h.battery_low && !h.inactive), open = P.heat.filter(g => heatNow(g).window);
   if (low.length) say("batterie", "Batterie bald wechseln", low.some(h => /thermostat/i.test(h.name)) ? names(low)
     : `Thermostat ${names(low)}`);
   if (open.length) say("fenster", "Fenster offen", `${names(open)}: Die Heizung macht Pause`);
@@ -511,7 +511,7 @@ function roomLine(g, x) {   // the line on a room's card: what is wrong with it,
   if (x && x.silent) return "einen Moment …";
   const wet = homeSensors(g).map(s => s.humidity).filter(v => v != null), lamps = roomLights(g);
   if (felt != null) return degComma(felt) + (wet.length ? ` · ${Math.round(avg(wet))} %` : "");
-  if (!lamps.length) return "";
+  if (!lamps.length) return idleText(g);
   return lamps.every(l => l.lost) ? "kein Strom?" : lamps.some(l => lampNow(l).on) ? "Licht an" : "Licht aus";
 }
 
@@ -1014,7 +1014,7 @@ function panelTap(t) {   // a button of the start picture – true: that was one
       return true;
     }
     case "pn-room":
-      if (!g.heaters.length) { toast(`${g.name} hat keine Heizung.`); return true; }
+      if (!g.heaters.length) { toast(idleText(g) ? `${g.name}: ${idleText(g)}.` : `${g.name} hat keine Heizung.`); return true; }
       choosePanelRoom(g);
       if (panelSize(document.getElementById("start")).cols === 1)   // on a phone the ring is further down
         document.querySelector(".pn-heat").scrollIntoView({ behavior: still.matches ? "auto" : "smooth", block: "center" });

@@ -269,6 +269,13 @@ class HomeTest(unittest.TestCase):
             ("Tür", "camera", "Diele", None, None, None), ("Aus", "heater", None, "wifi", 0, "keine Verbindung"),
             ("Neu", "plug", None, "wifi", None, None), ("Weg", "plug", None, "wifi", 0, "keine Verbindung")])
 
+    def test_a_heater_that_is_not_in_use(self):
+        """Nobody expects a connection there: it says so instead of „keine Verbindung“."""
+        heater = {"id": "1", "name": "Radiator", "kind": "aeroflow", "room": None, "online": False,
+                  "offline_since": "2026-12-24T08:00:00+01:00", "inactive": "2026-12-28T10:00:00"}
+        gone = lambda **more: [n["gone"] for n in picture(state(heaters=[{**heater, **more}]))["home"]["devices"]]   # noqa: E731
+        self.assertEqual((gone(), gone(inactive=None), gone(online=True)), (["inaktiv"], ["keine Verbindung"], [None]))
+
     def test_a_pill_is_one_device(self):
         one = picture(state(sensors=[self.sensor("p", 100, "r-1", "Fenster")]), strengths={"p": -48})["home"]["devices"]
         self.assertEqual([(n["id"], n["name"], n["room"], n["score"], n["note"]) for n in one],

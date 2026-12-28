@@ -134,14 +134,15 @@ class Base(unittest.TestCase):
         self.net.start()
         until(lambda: self.net.problem() is None and all((self.net.thermostat(i) or {}).get("values")
                                                          for i in self.devices))
+        self.clock = MONDAY
         for patcher in (mock.patch.multiple(w600.Thermostat, answer=0.5),
-                        mock.patch.multiple(trv.Thermostat, answer=2.0, plan_answer=3.0)):
+                        mock.patch.multiple(trv.Thermostat, answer=2.0, plan_answer=3.0),
+                        mock.patch.object(FakeZ2M, "clock", staticmethod(lambda: self.clock))):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.conf = self.tmp / "heizungen.conf"
         self.conf.write_text("")
         self.service = Service(str(self.conf), str(self.tmp / "data.json"), poll_interval=3600)
-        self.clock = MONDAY
         self.service.now = lambda: self.clock
         self.service.attach_zigbee(self.net)
         self.service.poll_all(full=True)
@@ -1003,7 +1004,8 @@ class MixedTest(Base):
                                  "das Thermostat selbst"), (True, "übertragen (7 Tag(e) geändert), auf Automatik gestellt")])
         self.assertEqual(self.sets(), [{"occupied_heating_setpoint": 17}])   # until the W600 has it, the app runs it …
         self.assertEqual(self.sets(SONOFF)[0]["schedule_group_to_edit"], "1")   # … the SONOFF has it at once
-        self.assertEqual(self.sets(SONOFF)[1:], [{"system_mode": "auto", "schedule_active_group": "1"}])
+        self.assertEqual(self.sets(SONOFF)[1:], [{"system_mode": "auto", "schedule_active_group": "1"},
+                                                 {"occupied_heating_setpoint": 22}])   # 05:59: what comes in a minute
         self.assertEqual([self.heater(i)["mode"] for i in (IEEE, SONOFF)], ["auto", "auto"])
         self.assertEqual(self.service.set_regulation(SONOFF, {"mode": "sanft"})["message"],
                          "Thermostat 00BB regelt jetzt sanft.")

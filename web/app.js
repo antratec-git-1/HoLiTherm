@@ -191,8 +191,9 @@ async function refresh() {
     if (useLook(state.look)) recolour();   // someone chose other colours
     useStart(state.start);
     if (view === "start" && !startColor()) showView("home");   // … or switched the start picture off
-    const on = state.heaters.filter(h => h.online).length;
-    setStatus(`${on}/${state.heaters.length} Heizung(en) online · ${new Date().toLocaleTimeString("de-DE")}`);
+    const used = state.heaters.filter(h => !h.inactive), rest = state.heaters.length - used.length;
+    setStatus(`${used.filter(h => h.online).length}/${used.length} Heizung(en) online${rest ? `, ${rest} inaktiv` : ""} · ${
+      new Date().toLocaleTimeString("de-DE")}`);
     setBanner(updating() ? "Die Heizungs-App wird gerade aktualisiert und ist gleich kurz nicht erreichbar. " +
       "Die Heizungen heizen weiter." : restoring() ? RESTORE_BANNER : null, true);
     showAppInfo(state.app);
@@ -1256,7 +1257,7 @@ const CHEVRON = '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path 
 
 function deviceIcon(h, label = false) {
   // a radiator for heaters and thermostats – warm while it heats, red without connection – or a thermometer for sensors
-  const cls = !h ? "sensor" : !h.online ? "offline" : h.heating ? "on" : "";
+  const cls = !h ? "sensor" : h.inactive ? "idle" : !h.online ? "offline" : h.heating ? "on" : "";
   const name = !h ? "Fühler" : h.kind === "zigbee" ? "Thermostat" : "Heizung";
   return `<span class="dico ${cls}" ${label ? `role="img" aria-label="${name}"` : 'aria-hidden="true"'}>${
     ICONS[h ? "heater" : "sensor"]}</span>`;
@@ -1286,12 +1287,14 @@ function tileDevicesHTML(g, sensors) {
   const rows = g.heaters.map(h => ({ icon: deviceIcon(h, true), dev: deviationHTML(h, sensors),
       name: esc(h.name) + (valveText(h) ? `<small>${valveText(h)}</small>` : ""),
       ist: h.online ? degBig(h.room_temp) : null, soll: !h.online ? null : heaterOff(h) ? "aus" : degBig(h.setpoint) }))
+    .concat(g.idle.map(h => ({ icon: deviceIcon(h, true), dev: "", name: esc(h.name), none: "inaktiv" })))
     .concat(sensors.map(s => ({ icon: deviceIcon(null, true), name: sensorName(s, sensors) + (s.humidity == null ? ""
       : `<small>${Math.round(s.humidity)} % Luftfeuchte</small>`), dev: "", ist: degBig(s.temp), soll: "–" })));
   if (rows.length < 2) return "";
+  const values = r => r.ist == null ? `<span class="dnone">${r.none || "keine Verbindung"}</span>`
+    : `<span class="dval">${esc(r.ist)}</span><span class="dval">${esc(r.soll)}</span>`;
   return `<div class="tile-devices"><span></span><span></span><span class="th">Ist</span><span class="th">Soll</span>${
-    rows.map(r => `${r.icon}<span class="dname">${r.name}</span>${r.ist == null ? '<span class="dnone">keine Verbindung</span>'
-      : `<span class="dval">${esc(r.ist)}</span><span class="dval">${esc(r.soll)}</span>`}${r.dev}`).join("")}</div>`;
+    rows.map(r => `${r.icon}<span class="dname">${r.name}</span>${values(r)}${r.dev}`).join("")}</div>`;
 }
 
 function tileValveHTML(g) {   // the only device of its room is a thermostat: its valve on a line of its own
@@ -1301,7 +1304,8 @@ function tileValveHTML(g) {   // the only device of its room is a thermostat: it
 
 function roomPlugs(g) {   // the plugs of a tile: the room's own and its heaters' – a heater without room: its plug
   const plugs = state.plugs || [];
-  return g.kind === "room" ? plugs.filter(p => p.room === g.id) : plugs.filter(p => g.heaters.some(h => h.id === p.heater));
+  return g.kind === "room" ? plugs.filter(p => p.room === g.id)
+    : plugs.filter(p => [...g.heaters, ...g.idle].some(h => h.id === p.heater));
 }
 
 function tilePlugsHTML(g) {
@@ -1387,7 +1391,8 @@ let tilesOpen = (() => {
 })();
 
 function homeGroups() {   // the rooms with a tile: heaters, plugs, light or a motion sensor
-  return groups().filter(g => g.heaters.length || roomPlugs(g).length || roomLights(g).length || roomDetectors(g).length);
+  return groups().filter(g => g.heaters.length || g.idle.length || roomPlugs(g).length || roomLights(g).length ||
+    roomDetectors(g).length);
 }
 
 function tileOpen(g, count) {
@@ -1485,18 +1490,19 @@ function tileStyle(g, tint) {   // the warmth of the room – and the colour tha
   return parts.length ? ` style="${parts.join(";")}"` : "";
 }
 
-function plainTile(g, open = true) {   // a room without heaters: its name, a fresh sensor's temperature, its plugs, its
-  const felt = roomTemp(g);                // light and its motion
+function plainTile(g, open = true) {   // a room without heaters – or only with one that is „inaktiv“: its name, a fresh
+  const felt = roomTemp(g);                // sensor's temperature, its plugs, its light and its motion
   const start = `<article class="tile cool${open ? "" : " collapsed"}${busy.has("light:" + g.id) ? " busy" : ""}${
     roomColorOf(g) ? " colored" : ""}" data-kind="${g.kind}" data-id="${esc(g.id)}"${
     tileStyle(g, felt != null ? warmColor(felt) : "")}>`;
   if (!open) {
     return `${start}${tileHeadHTML(g, false, felt == null ? "" : `<span class="mini-temp">${degBig(felt)}</span>`)}
-      ${tileSumHTML([...plugSumParts(g), ...lightSumParts(g)])}</article>`;
+      ${tileSumHTML([[idleText(g)], ...plugSumParts(g), ...lightSumParts(g)])}</article>`;
   }
   return `${start}
     ${tileHeadHTML(g, true)}
     ${felt == null ? "" : `<div class="tile-now"><span class="now-temp">${degBig(felt)}</span><span class="now-label">im Raum</span></div>`}
+    ${idleText(g) && `<p class="say">${idleText(g)}</p>`}
     ${tilePlugsHTML(g)}
     ${tileLightsHTML(g)}
     ${tileMotionHTML(g)}
@@ -2181,7 +2187,7 @@ function kwhText(x) { return x.toFixed(x < 1 ? 2 : x < 10 ? 1 : 0).replace(".", 
 function ctText(x) { return String(x).replace(".", ","); }
 function costsShown(from) { return from === "setup" || !!(state && state.costs && state.costs.show); }   // the switch
 function recordingKnown() { return !!(state && state.history && (state.history.recording || state.history.first_day)); }
-function todayOf(g) { return g.kind === "room" ? g.room && g.room.today : g.heaters[0] && g.heaters[0].today; }
+function todayOf(g) { return g.kind === "room" ? g.room && g.room.today : ([...g.heaters, ...g.idle][0] || {}).today; }
 function addDays(day, n) {  // "2026-11-25", -1 -> "2026-11-24" (calendar days)
   const d = new Date(day + "T12:00:00Z");
   d.setUTCDate(d.getUTCDate() + n);
@@ -3226,12 +3232,17 @@ async function pinSettings() {
 }
 
 // ------------------------------------------------------------------ tab: rooms
-function groups() {
+function groups() {   // every room, and every heater without one – heaters: those in use, idle: those that are „inaktiv“
   const byId = Object.fromEntries(state.heaters.map(h => [h.id, h]));
+  const split = all => ({ heaters: all.filter(h => !h.inactive), idle: all.filter(h => h.inactive) });
   const rooms = state.rooms.map(r => ({ kind: "room", id: r.id, name: r.name, room: r,
-                                        heaters: r.heaters.map(id => byId[id]).filter(Boolean) }));
-  const loose = state.heaters.filter(h => !h.room).map(h => ({ kind: "heater", id: h.id, name: h.name, heaters: [h] }));
+                                        ...split(r.heaters.map(id => byId[id]).filter(Boolean)) }));
+  const loose = state.heaters.filter(h => !h.room).map(h => ({ kind: "heater", id: h.id, name: h.name, ...split([h]) }));
   return rooms.concat(loose);
+}
+function idleText(g) {   // „Heizung inaktiv“ – "" as long as one is in use
+  return g.heaters.length || !g.idle.length ? "" : g.idle.length > 1 ? "Heizungen inaktiv"
+    : g.idle[0].kind === "zigbee" ? "Thermostat inaktiv" : "Heizung inaktiv";
 }
 function keyOf(g) { return g.kind + ":" + g.id; }
 function groupFor(card) { return card && groups().find(g => g.kind === card.dataset.kind && g.id === card.dataset.id); }
@@ -3253,7 +3264,7 @@ function renderRooms(el) {   // the list of rooms – a tap opens a room with ev
   const loose = devicesIn("none");
   const items = state.rooms.map(r => roomItemHTML(r.id)).join("")
     + (Object.values(loose).some(list => list.length) ? roomItemHTML("none") : "");
-  setHTML(el, head + items + (state.rooms.length || adding ? "" :
+  setHTML(el, head + (adding ? "" : sendAllHTML(false)) + items + (state.rooms.length || adding ? "" :
     '<p class="empty">Tipp: Über „+ Raum“ einen Raum anlegen. Im Raum stehen dann seine Heizungen, Fühler, Steckdosen ' +
     'und das Licht beisammen – mehrere Heizungen lassen sich gemeinsam steuern und bekommen einen Heizplan.</p>'
     + restoreHintHTML("empty", "")));
@@ -3277,12 +3288,14 @@ function roomChipParts(d) {   // [text, tone] for a room in the list: what it ha
     d.buttons.length && [count(d.buttons.length, "1 Schalter", "Schalter")],
     d.detectors.length && [count(d.detectors.length, "Bewegungsmelder", "Bewegungsmelder")],
     d.cameras.length && [count(d.cameras.length, "Kamera", "Kameras")]].filter(Boolean);
-  const reached = [...d.heaters.map(h => !h.online), ...d.sensors.map(s => s.online === false),   // switches sleep, a
+  const used = d.heaters.filter(h => !h.inactive), rest = d.heaters.length - used.length;
+  if (rest) parts.push([d.heaters.length === 1 ? "inaktiv" : `${rest === d.heaters.length ? "alle" : rest} inaktiv`]);
+  const reached = [...used.map(h => !h.online), ...d.sensors.map(s => s.online === false),   // switches sleep, a
                                                                                     // camera is asked only when watched
     ...d.plugs.map(p => !p.found || !!p.error), ...d.lights.map(l => !!l.lost), ...d.detectors.map(x => !!x.silent)];
   const lost = reached.filter(Boolean).length;
   if (lost) parts.push([lost === reached.length ? "keine Verbindung" : `${lost} ${lost === 1 ? "Gerät" : "Geräte"} ohne Verbindung`, "bad"]);
-  if (d.heaters.some(h => h.battery_low)
+  if (used.some(h => h.battery_low)
       || [...d.buttons, ...d.detectors, ...d.sensors].some(x => x.battery != null && x.battery <= 15)) {
     parts.push(["Batterie bald wechseln", "warn"]);
   }
@@ -3357,7 +3370,7 @@ function renderRoomView(el) {   // one room with everything in it – or „Ohne
   if (addFlow && addFlow.home === roomView) return setHTML(el, addFlowHTML(roomOptionsHTML));
   const none = roomView === "none", r = none ? null : state.rooms.find(x => x.id === roomView);
   const g = none ? null : groups().find(x => x.kind === "room" && x.id === r.id);
-  const d = devicesIn(roomView), heaters = none ? d.heaters : g.heaters;
+  const d = devicesIn(roomView), heaters = d.heaters;
   const bar = `<div class="room-bar"><button class="link-btn" data-action="room-back">‹ Alle Räume</button>${none ? ""
     : `<button class="primary" data-action="add-open" data-home="${esc(r.id)}">+ Gerät hinzufügen</button>`}</div>`;
   const title = !none && roomForm && roomForm.mode === "edit" && roomForm.id === r.id
@@ -3371,7 +3384,7 @@ function renderRoomView(el) {   // one room with everything in it – or „Ohne
   const secs = [];
   if (heaters.length) {   // the heating: for a room one card – without a room one for each heater – then their cards
     secs.push(roomSectionHTML("heat", "Heizen", heaters.length, () => (none
-      ? heaters.map(h => roomCard({ kind: "heater", id: h.id, name: h.name, heaters: [h] })).join("") : roomCard(g))
+      ? groups().filter(x => x.kind === "heater").map(roomCard).join("") : roomCard(g))
       + card(heaters.map(h => heaterTileHTML(h, roomOptionsHTML)).join("")), none ? "" : heatStateHTML(g)));
   }
   if (d.sensors.length) {
@@ -3401,7 +3414,8 @@ function roomLightHTML(r, d) {   // the lamps, switches and motion sensors of a 
 
 function heatStateHTML(g) {   // „heizt“, „heizt nicht“ or „offline“
   const online = g.heaters.filter(h => h.online), heating = online.some(h => h.heating);
-  return `<span class="state ${heating ? "heating" : ""}">${online.length ? (heating ? "heizt" : "heizt nicht") : "offline"}</span>`;
+  return `<span class="state ${heating ? "heating" : ""}">${idleText(g) ? "inaktiv"
+    : online.length ? (heating ? "heizt" : "heizt nicht") : "offline"}</span>`;
 }
 
 function roomOptionsHTML(sel) {   // the rooms to choose at a heater or a sensor
@@ -3456,6 +3470,7 @@ function roomFormHTML(f) {
 
 function roomCard(g) {   // the heating of a room – or of a heater without room – in the room view: temperature, colder
   // and warmer, the mode, the Heizplan, the list of its devices and the Verlauf
+  if (idleText(g)) return idleCard(g);
   const key = keyOf(g);
   const online = g.heaters.filter(h => h.online);
   const writable = online.some(h => h.writable);
@@ -3486,6 +3501,16 @@ function roomCard(g) {   // the heating of a room – or of a heater without roo
   </article>`;
 }
 
+function idleCard(g) {   // nothing to set: every heater of the room is „inaktiv“ – its Heizplan may be chosen all the same
+  return `<article class="card" data-kind="${g.kind}" data-id="${esc(g.id)}">
+    ${g.kind === "heater" ? `<div class="card-head"><h2>${esc(g.name)}</h2>${heatStateHTML(g)}</div>` : ""}
+    <p class="hint">${idleText(g)}: bekommt keinen Heizplan, die App stellt nichts ein und meldet nichts. Ändern lässt sich
+      das unten bei „Status“.</p>
+    ${g.kind === "room" ? planRow(g, false) + roomDevicesHTML(g) : ""}
+    ${cardHistoryHTML(g)}
+  </article>`;
+}
+
 function roomDevicesHTML(g) {
   // at the bottom of a room in the setup: every device with „Ist“ and „Soll“ – heaters and thermostats with their mode,
   // what is wrong and how far they show from the room's sensor, then the room's sensors with the time of their last reading
@@ -3498,6 +3523,7 @@ function roomDevicesHTML(g) {
   const rows = g.heaters.map(h => row(deviceIcon(h), title(h),
       (h.kind === "zigbee" ? "Thermostat" : "Heizung") + heaterTags(h), h.online ? deg(h.room_temp) : "–",
       !h.online ? "offline" : heaterOff(h) ? "aus" : deg(h.setpoint), deviationHTML(h, fresh)))
+    .concat(g.idle.map(h => row(deviceIcon(h), title(h), h.kind === "zigbee" ? "Thermostat" : "Heizung", "–", "inaktiv")))
     .concat(sensors.map(s => row(deviceIcon(null), esc(s.name), "Fühler" + sensorWhen(s), deg(s.temp), "–")));
   return `<ul class="room-devices"><li class="head"><span></span><span>Gerät</span><span>Ist</span><span>Soll</span></li>${
     rows.join("")}</ul>`;
@@ -3509,7 +3535,8 @@ function planRow(g, writable) {
     `<option value="${esc(p.id)}" ${p.id === r.plan ? "selected" : ""}>${esc(p.name)}</option>`)).join("");
   let hint = "Kein Heizplan zugeordnet.";
   const byApp = r.plan ? g.heaters.filter(h => h.w600 && h.w600.plan_state !== "device") : [];   // not on these W600 (yet)
-  if (r.plan) hint = r.plan_outdated ? "⚠︎ Plan ist noch nicht (vollständig) auf den Heizungen – „Senden“ tippen."
+  if (r.plan) hint = idleText(g) ? "Gesendet wird er erst, wenn hier eine Heizung wieder aktiv ist."
+    : r.plan_outdated ? "⚠︎ Plan ist noch nicht (vollständig) auf den Heizungen – „Senden“ tippen."
     : byApp.length ? `Gesendet: ${fmtTime(r.plan_sent_at)}. ` + byApp.map(h => h.w600.plan_state === "sending"
         ? `„${h.name}“ bekommt ihn gerade, so lange schaltet die App.` : `Bei „${h.name}“ schaltet die App danach um.`).join(" ")
     : `Auf den Heizungen seit ${fmtTime(r.plan_sent_at)}.`;
@@ -3592,6 +3619,65 @@ function sendPlan(card) {
   act(keyOf(g), async () => report("Heizplan", await api("POST", apiBase(g) + "/send-plan")));
 }
 
+function sendAllHTML(always) {   // „Alle Heizpläne senden“: with the plans always, above the rooms only while one waits for it
+  const rooms = groups().filter(g => g.kind === "room" && g.room.plan && g.heaters.some(h => h.writable));
+  const waiting = rooms.filter(g => g.room.plan_outdated).map(g => g.name), sending = busy.has("all-plans");
+  const list = always ? sentListHTML() : "";
+  if (!(rooms.length && (always || waiting.length)) && !list) return "";
+  const button = `<button ${waiting.length ? 'class="primary"' : ""} data-action="send-all-plans" ${
+    sending ? "disabled" : ""}>${sending ? "sende …" : "Alle Heizpläne senden"}</button>`;
+  return `<article class="card">
+    <div class="card-head"><h2>${always ? "Senden" : "Heizpläne"}</h2>${rooms.length ? button : ""}</div>
+    ${!rooms.length ? "" : `<p class="hint${waiting.length ? " warn" : ""}">${waiting.length
+      ? `⚠︎ Noch nicht (vollständig) auf den Heizungen: ${esc(joined(waiting))}.` : "Alle Räume haben ihren Heizplan."}</p>
+    <p class="hint">Danach gilt überall gleich der Plan, auch wo jemand die Temperatur verstellt hat. Was aus ist, bleibt aus. Was
+      inaktiv ist, bekommt nichts.</p>`}
+    ${list}</article>`;
+}
+
+// where the plan of a W600 is once the app has sent it (the setup's card says more: w600HTML)
+const W600_HAS = { device: "auf dem Thermostat", sending: "kommt gerade auf das Thermostat",
+  waiting: "kommt auf das Thermostat, sobald „Automatik“ läuft", app: "die App schaltet ihn um",
+  failed: "kam nicht auf das Thermostat, die App schaltet ihn um" };
+
+function sentWords(h, room) {   // [sign, tone, words]: does a heater have its room's plan, since when – and if not, why
+  const s = h.plan_sent, at = s && s.at ? `${fmtTime(s.at)} Uhr` : "";
+  if (h.inactive) return ["–", "", `inaktiv seit ${fmtTime(h.inactive)} Uhr, bekommt keinen Heizplan`];
+  if (!room) return ["–", "", "in keinem Raum"];
+  if (!room.plan) return ["–", "", "Der Raum hat keinen Heizplan"];
+  if (!h.writable) return ["–", "", "nur Anzeige, der Token fehlt"];
+  if (s && !s.ok) return ["✗", "bad", `${at}: ${s.text}`];
+  const own = h.w600 ? h.w600.plan_state : null, words = [s && s.text, W600_HAS[own]].filter(Boolean).join(", ");
+  if (h.plan_current) return [...(own === "failed" ? ["⚠︎", "warn"] : ["✓", "ok"]), at + (words ? `: ${words}` : "")];
+  return ["⚠︎", "warn", s ? `zuletzt ${at}, der Plan ist seitdem geändert` : "noch nicht gesendet"];
+}
+
+function idleButton(h) {   // at a heater's card and in the list on „Heizpläne“ (setInactive)
+  return `<button class="small" data-action="heater-idle" data-on="${h.inactive ? 0 : 1}" ${
+    busy.has("dev:" + h.id) ? "disabled" : ""}>${h.inactive ? "Wieder aktiv" : "Inaktiv setzen"}</button>`;
+}
+
+function sentListHTML() {   // below it: every heater, room by room – one that does not answer can be set to „inaktiv“ right here
+  const rows = groups().flatMap(g => [...g.heaters, ...g.idle].map(h => {
+    const [sign, tone, words] = sentWords(h, g.room), away = !h.online && !h.inactive;
+    const where = g.kind === "room" ? [g.name === h.name ? "" : g.name, g.room.plan_name].filter(Boolean).join(" · ") : "";
+    const say = words + (away && !/keine Antwort/.test(words) ? " · antwortet nicht" : "");
+    return `<li data-heater="${esc(h.id)}"><span class="sent-sign ${tone}" aria-hidden="true">${sign}</span>
+      <span class="sent-who"><b>${esc(h.name)}</b>${where ? ` <span class="muted">${esc(where)}</span>` : ""}
+        <span class="sent-say ${tone}">${esc(say).replace(/ °C/g, "\u00a0°C")}</span></span>
+      ${away || h.inactive ? idleButton(h) : ""}</li>`;
+  }));
+  return rows.length ? `<h3 class="sent-title">Zuletzt gesendet</h3><ul class="sent-list">${rows.join("")}</ul>` : "";
+}
+
+function sendAllPlans() {
+  if (busy.has("all-plans")) return;
+  act("all-plans", async () => {
+    const data = await api("POST", "api/plans/send");
+    toast(data.message, !data.ok);
+  });
+}
+
 function assignPlan(card, planId) {
   const g = groupFor(card);
   if (!g) return;
@@ -3627,11 +3713,12 @@ function renderPlans(el) {
   const roomName = Object.fromEntries(state.rooms.map(r => [r.id, r.name]));
   setHTML(el, `<article class="card">
       <div class="card-head"><h2>Heizpläne</h2><button class="primary" data-action="plan-new">Neuer Heizplan</button></div>
-      <p class="hint">Pläne werden hier verwaltet, unter „Räume“ einem Raum zugeordnet und an dessen Heizungen gesendet.
-      „Senden“ stellt sie auch gleich auf „Automatik“ – so führen sie den Plan selbst aus, auch wenn diese App nicht läuft.${
+      <p class="hint">Pläne werden hier verwaltet und unter „Räume“ einem Raum zugeordnet. Nach dem Senden stehen die Heizungen
+      auf „Automatik“ und führen ihren Plan selbst aus, auch wenn diese App nicht läuft.${
         state.heaters.some(h => h.w600) ? ` Der Aqara W600 bekommt ihn erst ein paar Minuten später. Hat ein Plan mehr als 5
       verschiedene Temperaturen, passt er nicht auf ihn: dann schaltet die App für ihn um.` : ""}</p>
-    </article>` + state.plans.map(p => `<article class="card" data-plan="${esc(p.id)}">
+    </article>` + (state.plans.length ? sendAllHTML(true) : "") + state.plans.map(p => `<article class="card" data-plan="${
+      esc(p.id)}">
       <div class="card-head"><h2>${esc(p.name)}</h2></div>
       ${weekBars(p.days)}
       <p class="hint">${p.rooms.length ? "Verwendet in: " + esc(p.rooms.map(id => roomName[id]).join(", ")) : "Noch keinem Raum zugeordnet."}
@@ -3749,7 +3836,7 @@ async function savePlan() {
     else await api("POST", "api/plans", body);
     const inUse = editing.id && (state.plans.find(p => p.id === editing.id) || { rooms: [] }).rooms.length;
     editing = null;
-    toast(inUse ? "Gespeichert. Zum Übertragen unter „Räume“ beim Raum „Senden“ tippen." : "Gespeichert.");
+    toast(inUse ? "Gespeichert. Zum Übertragen „Alle Heizpläne senden“ tippen." : "Gespeichert.");
     await refresh();
   } catch (e) {
     toast(e.message, true);
@@ -5246,6 +5333,30 @@ function silentHelpHTML(h) {   // silent for hours: what the press on its button
       nachsehen. Beim neuen Anlernen bleiben Name, Raum und Einstellungen.</span>`;
 }
 
+function statusRowHTML(h) {   // „online“, „offline“ and why – or „inaktiv“ –, with the button to the other state
+  if (h.inactive) return `<dt>Status</dt><dd>inaktiv seit ${esc(fmtTime(h.inactive))} Uhr ${idleButton(h)}<br>
+    <span class="muted">Bekommt keinen Heizplan, die App stellt nichts ein und meldet nichts.${!h.online ? "" : heaterOff(h)
+      ? " Das Gerät antwortet noch und ist ausgeschaltet."
+      : " Das Gerät antwortet noch und läuft so weiter, wie es zuletzt eingestellt war."}</span></dd>`;
+  return `<dt>Status</dt><dd>${h.online ? "online" : "offline"}${h.error
+    ? ` <span class="error-text">${esc(h.error)}</span>` : ""}${silentHelpHTML(h)} ${idleButton(h)}</dd>`;
+}
+
+async function setInactive(id, on) {   // at the heater's card – or in the list on „Heizpläne“
+  const h = state.heaters.find(x => x.id === id), body = { on, off: false };
+  if (!h) return;
+  if (on && h.online && h.writable && !heaterOff(h)) {   // left alone it goes on as it is set
+    const answer = await ask({ title: "Vorher ausschalten?",
+      text: `„${h.name}“ ist gerade eingeschaltet. Inaktiv bekommt das Gerät von der App nichts mehr. Ohne Ausschalten läuft ` +
+        "es so weiter, wie es jetzt eingestellt ist.",
+      buttons: [{ label: "Abbrechen", value: null }, { label: "So lassen", value: "keep" },
+        { label: "Ausschalten", value: "off", cls: "primary" }] });
+    if (!answer) return;
+    body.off = answer === "off";
+  }
+  act("dev:" + h.id, async () => toast((await api("POST", `api/heaters/${encodeURIComponent(h.id)}/inactive`, body)).message));
+}
+
 function thermostatFactsHTML(h, roomOptions) {  // a thermostat over Zigbee: no address, token or clock
   const signal = zigbeeSignal(h.signal);
   const battery = h.battery == null ? "" : ` · Batterie ${h.battery} %${h.battery_low ? ' <span class="error-text">– bald wechseln</span>' : ""}`;
@@ -5253,19 +5364,18 @@ function thermostatFactsHTML(h, roomOptions) {  // a thermostat over Zigbee: no 
   return `<dl>
     <dt>Raum</dt><dd><select data-action="heater-room" aria-label="Raum">${roomOptions(h.room)}</select></dd>
     <dt>Verbindung</dt><dd>Zigbee${battery}${signal ? " · " + esc(signal) : ""}</dd>
-    <dt>Status</dt><dd>${h.online ? "online" : "offline"}${h.error ? ` <span class="error-text">${esc(h.error)}</span>` : ""}${
-      silentHelpHTML(h)}</dd>
+    ${statusRowHTML(h)}
     ${others.length ? `<dt>Störung</dt><dd class="error-text">${esc(others.join(", "))}</dd>` : ""}
     ${deviceHistoryRow(h)}
-    <dt>Kalibrierung</dt><dd>${h.temp_corr == null ? "–" : `Korrektur ${fmtDelta(h.temp_corr)}`}
+    ${h.inactive ? "" : `<dt>Kalibrierung</dt><dd>${h.temp_corr == null ? "–" : `Korrektur ${fmtDelta(h.temp_corr)}`}
       ${h.online ? '<button class="small" data-action="calib-open">Kalibrieren</button>' : ""}${followHTML(h)}${laterHTML(h)}</dd>
     ${h.w600 ? w600HTML(h) : `<dt>Heizpläne</dt><dd>${h.plan_slot ? `Plan ${h.plan_slot} ausgewählt${h.mode === "auto"
       ? ", Automatik läuft" : ""}` : "–"}
       <span class="muted">· den Heizplan bekommt es über seinen Raum („Räume“ › Senden)</span></dd>
-    ${regulationHTML(h)}`}
+    ${regulationHTML(h)}`}`}
     <dt>Gemeldet</dt><dd>${h.last_seen ? esc(fmtTime(h.last_seen)) + " Uhr" : "–"}</dd>
     <dt>Zigbee-Adresse</dt><dd>${esc(h.serial ?? "–")}</dd>
-    ${firmwareHTML(h)}
+    ${h.inactive ? `<dt>Firmware</dt><dd>${esc(h.firmware ?? "–")}</dd>` : firmwareHTML(h)}
   </dl>`;
 }
 
@@ -5486,24 +5596,26 @@ function heaterTileHTML(h, roomOptions) {
   const editingThis = deviceForm && deviceForm.mode === "edit" && deviceForm.id === h.id;
   const calibThis = !editingThis && calibForm && calibForm.id === h.id;
   return `<div class="device ${busy.has("dev:" + h.id) ? "busy" : ""}" data-heater="${esc(h.id)}">
-    <div class="device-head"><span class="dot ${h.online ? "ok" : "offline"}"></span>
-      <strong class="dname">${esc(h.name)}</strong>${radioTag(h.kind === "zigbee")}
+    <div class="device-head"><span class="dot ${h.inactive ? "" : h.online ? "ok" : "offline"}"></span>
+      <strong class="dname">${esc(h.name)}</strong>${radioTag(h.kind === "zigbee")}${h.inactive
+        ? '<span class="tag">inaktiv</span>' : ""}
       ${h.custom_name && h.hostname ? `<span class="muted">${esc(h.hostname)}</span>` : ""}
       ${editingThis || calibThis ? "" : '<button class="small" data-action="dev-edit">Bearbeiten</button>'}</div>
     ${editingThis ? deviceFormHTML(deviceForm) : calibThis ? calibFormHTML(h)
       : h.kind === "zigbee" ? thermostatFactsHTML(h, roomOptions) : `<dl>
       <dt>Raum</dt><dd><select data-action="heater-room" aria-label="Raum">${roomOptions(h.room)}</select></dd>
       <dt>Adresse</dt><dd>${esc(h.host)}${h.hostname ? " · " + esc(h.hostname) : ""}</dd>
-      <dt>Status</dt><dd>${h.online ? "online" : "offline"}${h.error ? ` <span class="error-text">${esc(h.error)}</span>` : ""}</dd>
+      ${statusRowHTML(h)}
       ${deviceHistoryRow(h)}
-      <dt>Steuerung</dt><dd>${h.writable ? "möglich (Token hinterlegt)" : "nur lesen – kein Token (unter „Bearbeiten“ eintragen)"}</dd>
+      ${h.inactive ? "" : `<dt>Steuerung</dt><dd>${h.writable ? "möglich (Token hinterlegt)"
+        : "nur lesen – kein Token (unter „Bearbeiten“ eintragen)"}</dd>
       <dt>Uhr</dt><dd>${esc(driftText(h))}${h.device_time && Math.abs(h.clock_drift ?? 0) > 5 ? ` <span class="muted">(Heizung: ${esc(h.device_time)})</span>` : ""}
         ${h.writable && h.online ? '<button class="small" data-action="clock-one">stellen</button>' : ""}</dd>
       <dt>Kalibrierung</dt><dd>${h.temp_corr == null ? "–" : `Korrektur ${fmtDelta(h.temp_corr)}`}
         ${h.writable && h.online ? '<button class="small" data-action="calib-open">Kalibrieren</button>' : ""}${laterHTML(h)}</dd>
       <dt>Heizpläne</dt><dd>${h.plan_slot ? `Plan ${h.plan_slot} ausgewählt${h.mode === "auto" ? ", Automatik läuft" : ""}` : "–"}
         <button class="small" data-action="import-plans" ${h.online ? "" : "disabled"}>${busy.has("dev:" + h.id)
-          ? "lese aus …" : "Heizplan aus Heizung auslesen"}</button></dd>
+          ? "lese aus …" : "Heizplan aus Heizung auslesen"}</button></dd>`}
       <dt>Seriennr.</dt><dd>${esc(h.serial ?? "–")}</dd>
       <dt>Firmware</dt><dd>${esc(h.firmware ?? "–")}</dd>
     </dl>`}</div>`;
@@ -7745,9 +7857,10 @@ function netItemHTML(n, depth = 1, over = "") {   // one device and what talks o
                                                  // in any further: there the words say over which station it goes
   const [word, icon, list] = NET_KINDS[n.kind] || ["", "device"], has = w => n.name.toLowerCase().includes(w.toLowerCase());
   const words = [word && !has(word) ? word : "", n.room && !has(n.room) ? n.room : "", n.note].filter(Boolean).join(" · ");
-  const body = `${netIcon(icon, n.gone)}<span class="netz-text"><b>${esc(n.name)}</b>${words ? `<span class="muted">${esc(words)}</span>`
-    : ""}${depth > 2 ? `<span class="muted netz-via">über „${esc(over)}“</span>` : ""}${n.gone
-    ? `<span class="netz-gone">${esc(n.gone)}</span>` : ""}</span>`;
+  const idle = n.gone === "inaktiv";   // nobody misses it
+  const body = `${netIcon(icon, n.gone && !idle)}<span class="netz-text"><b>${esc(n.name)}</b>${words
+    ? `<span class="muted">${esc(words)}</span>` : ""}${depth > 2 ? `<span class="muted netz-via">über „${esc(over)}“</span>`
+    : ""}${n.gone ? `<span class="${idle ? "muted" : "netz-gone"}">${esc(n.gone)}</span>` : ""}</span>`;
   return netRowHTML(n, list && n.id ? `<button class="netz-box" data-action="net-open" data-kind="${n.kind}" data-id="${esc(n.id)}">${
     body}</button>` : `<span class="netz-box">${body}</span>`, n.devices, depth);
 }
@@ -8374,6 +8487,7 @@ document.addEventListener("click", e => {
     case "sp": return changeSetpoint(card, parseFloat(t.dataset.delta));
     case "mode": return setMode(card, t.dataset.mode);
     case "send-plan": return sendPlan(card);
+    case "send-all-plans": return sendAllPlans();
     case "plan-new": return startEdit(null);
     case "plan-edit": return startEdit(planOf(t));
     case "plan-copy": { const p = planOf(t); return startEdit({ id: null, name: `${p.name} (Kopie)`, days: p.days }); }
@@ -8402,6 +8516,7 @@ document.addEventListener("click", e => {
       return render();
     case "room-save": return saveRoom();
     case "room-delete": return deleteRoom(roomForm && roomForm.id);
+    case "heater-idle": return setInactive(t.closest("[data-heater]").dataset.heater, t.dataset.on === "1");
     case "clock-one": return syncClock(t.closest(".device").dataset.heater);
     case "clock-all": return syncClock(null);
     case "import-plans": return importPlans(t.closest(".device").dataset.heater);

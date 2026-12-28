@@ -216,6 +216,35 @@ class PageTest(unittest.TestCase):
         ways = lambda name: re.findall(r'(?:way|mode)\("(\w+)", "([^"]+)"\)', function(name))   # noqa: E731
         self.assertEqual(ways("w600HTML"), [("werk", "Ab Werk"), ("gleich", "Gleichmäßig")])
 
+    def test_all_plans_at_once(self):
+        """The button is always with the plans, above the rooms only while one waits for it. The list below says of every heater
+        what became of the last „Senden“ – one that is not in use comes first: whatever was sent before no longer counts."""
+        card = function("sendAllHTML")
+        self.assertIn('data-action="send-all-plans"', card)
+        self.assertIn("const list = always ? sentListHTML()", card)
+        self.assertEqual((SCRIPT.count("sendAllHTML(true)"), SCRIPT.count("sendAllHTML(false)")), (1, 1))
+        self.assertIn('api("POST", "api/plans/send")', function("sendAllPlans"))
+        words = function("sentWords")
+        order = [words.index(x) for x in ("h.inactive)", "!room)", "!room.plan)", "!h.writable)", "!s.ok)", "h.plan_current)")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("[...g.heaters, ...g.idle]", function("sentListHTML"))   # all of them
+        has = re.search(r"const W600_HAS = \{(.*?)\};", SCRIPT, re.S)[1]   # the page has words for every state of a W600's plan
+        way = (ROOT / "heizapp" / "w600.py").read_text(encoding="utf-8").split("def _plan_state(")[1].split('"""')[1]
+        self.assertEqual(set(re.findall(r'(\w+): "', has)), set(re.findall(r"„(\w+)“ –", way)))
+        self.assertEqual(len(re.findall(r'(\w+): "', has)), 5)
+
+    def test_a_heater_that_is_not_in_use(self):
+        """„Inaktiv setzen“ at both kinds of heaters and in the list; a running one is asked about first, and „Abbrechen“ changes
+        nothing. In a room only those in use count."""
+        self.assertEqual(SCRIPT.count("${statusRowHTML(h)}"), 2)   # a thermostat and an AeroFlow
+        for name in ("statusRowHTML", "sentListHTML"):
+            self.assertIn("idleButton(h)", function(name), name)
+        press = function("setInactive")
+        self.assertLess(press.index("if (!answer) return;"), press.index('api("POST"'))
+        self.assertIn('body.off = answer === "off"', press)
+        self.assertIn("idle: all.filter(h => h.inactive)", function("groups"))
+        self.assertIn("filter(h => !h.inactive)", function("deviceCount", PANEL))
+
     def test_no_text_names_a_place_that_is_gone(self):
         gone = re.compile(r"Startseite|Heizungsansicht|einfachen? Ansicht|„Strom“ ›|Tab „Strom“|Einrichtung“ oben rechts|"
                           r"Protokoll und Update|Einrichtung › Über|Tab „Über“")

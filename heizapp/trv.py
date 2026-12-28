@@ -52,6 +52,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from datetime import datetime, timedelta
 
 from . import coap
 from .device import DeviceError
@@ -64,6 +65,7 @@ DAY_NAMES = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag
 MAX_POINTS = 12            # change points per day in a plan of the thermostat
 END_OF_DAY = 23 * 60 + 59  # a window of the app ending at 23:59 lasts until midnight
 DEFAULT_FROST = 50         # 0.1 °C: the frost protection in a plan's gaps while the thermostat has not said its own
+PLAN_AHEAD = 2             # minutes: so shortly before a change of the plan the temperature after it counts already
 QUERY_EVERY = 30 * 60      # seconds of silence after which the app asks the thermostat – and at most this often
 LOST_AFTER = 2 * 3600      # seconds without a sign of life after which it counts as not reachable
 ANSWER = 20.0              # seconds a command may take until Zigbee2MQTT reports the new value
@@ -145,6 +147,12 @@ def day_points(windows: list[str], frost: int | None) -> list[tuple[int, int]]:
 def schedule_text(points: list[tuple[int, int]]) -> str:
     """[(0, 170), (360, 220)] -> "00:00/17 06:00/22" – as Zigbee2MQTT wants weekly_schedule_<day>."""
     return " ".join(f"{m // 60:02d}:{m % 60:02d}/{t / 10:g}" for m, t in points)
+
+
+def plan_temp(days: dict[int, list[str]], local: datetime, frost: int | None) -> int:
+    """The temperature an app plan (see plans.to_device) has at a local time, in 0.1 °C."""
+    minute = local.hour * 60 + local.minute
+    return [temp for at, temp in day_points(days.get(local.isoweekday(), []), frost) if at <= minute][-1]
 
 
 def plan_problems(days: dict[int, list[str]], frost: int | None) -> list[str]:
@@ -526,6 +534,19 @@ class Thermostat:
                         **{f"weekly_schedule_{DAY_KEYS[d - 1]}": texts[d] for d in changed}},
                        timeout=self.plan_answer, force=True)
         return changed
+
+    def keep_to_plan(self, days: dict[int, list[str]], local: datetime) -> int | None:
+        """The plan it runs in Automatik is to hold from now on: what someone has set by hand it keeps until the next change
+        of the plan – even if another plan comes (seen on a real one with firmware 1.1.3 on 2026-12-28: the new plan said
+        20 °C, and it went on heating to 26 °C). So the app sets the temperature the plan has at this local time. Returns
+        it (0.1 °C) – None if it holds already. PLAN_AHEAD: its clock and the app's may differ a little, and what is set just
+        after its own change would hold until the next one."""
+        st = self._state()
+        temp = plan_temp(days, local + timedelta(minutes=PLAN_AHEAD), self._translate(st)["antifrost_sp"])
+        if _tenths(st["values"].get("occupied_heating_setpoint")) == temp:
+            return None
+        self._send({"occupied_heating_setpoint": temp / 10})
+        return temp
 
     def read_plan(self, plan: int) -> dict[int, list[str]]:
         raise DeviceError("Beim Thermostat kann die App den Heizplan noch nicht auslesen.")

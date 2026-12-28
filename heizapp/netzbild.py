@@ -32,6 +32,7 @@ ROOT = Path("/")           # where the kernel's files are – the demo and the t
 WLAN = (-85, -80, -76, -73, -70, -67, -61, -55, -50)   # dBm from which a connection is a 2, 3 … 10
 WORDS = {"plug": ("Steckdose", "Steckdosen"), "light": ("Lampe", "Lampen")}
 GONE = "keine Verbindung"
+INACTIVE = "inaktiv"   # … and nobody expects one: this heater is not in use (Service.set_inactive)
 
 
 def wlan_score(dbm: float | None) -> int | None:
@@ -139,12 +140,13 @@ def _things(state: dict) -> dict[str, dict]:
     """Every device of the app: id -> {id, name, kind, room (its name), gone}."""
     rooms, things = {r["id"]: r["name"] for r in state["rooms"]}, {}
 
-    def add(item: dict, kind: str, gone) -> None:
+    def add(item: dict, kind: str, gone, words: str = GONE) -> None:
         things[item["id"]] = {"id": item["id"], "name": item["name"], "kind": kind, "room": rooms.get(item.get("room")),
-                              "gone": GONE if gone else None}
+                              "gone": words if gone else None}
 
     for h in state["heaters"]:   # neither online nor offline since a moment: not asked yet since the start
-        add(h, "thermostat" if h["kind"] == "zigbee" else "heater", not h["online"] and h["offline_since"])
+        add(h, "thermostat" if h["kind"] == "zigbee" else "heater", not h["online"] and h["offline_since"],
+            INACTIVE if h.get("inactive") else GONE)
     for s in state["sensors"]:
         add(s, "climate", s["online"] is False)   # None: it has not said anything yet
     for p in state["plugs"]:

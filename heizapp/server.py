@@ -104,6 +104,7 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c
         ("POST", r"/api/heaters", lambda m, b, r: s.add_heater(b), SETUP),
         ("PATCH", rf"/api/heaters/{h}", lambda m, b, r: s.update_heater(m[1], b), SETUP),
         ("DELETE", rf"/api/heaters/{h}", lambda m, b, r: s.delete_heater(m[1]), SETUP),
+        ("POST", rf"/api/heaters/{h}/inactive", lambda m, b, r: s.set_inactive(m[1], b), SETUP),   # „Inaktiv setzen“
         ("POST", rf"/api/heaters/{h}/clock", lambda m, b, r: s.sync_clocks(heater_id=m[1]), SETUP),
         ("POST", rf"/api/heaters/{h}/import-plans", lambda m, b, r: s.import_plans(m[1]), SETUP),
         ("GET", rf"/api/heaters/{h}/calibrate", lambda m, b, r: s.calibration_choices(m[1]), SETUP),   # by which room sensor
@@ -149,6 +150,7 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c
         ("POST", rf"/api/sensors/{i}/calibration/apply", lambda m, b, r: s.apply_calibration(m[1], b), SETUP),
         ("DELETE", rf"/api/sensors/{i}/calibration", lambda m, b, r: s.discard_calibration(m[1]), SETUP),
         ("POST", r"/api/plans", lambda m, b, r: s.create_plan(b), SETUP),
+        ("POST", r"/api/plans/send", lambda m, b, r: s.send_all_plans(), SETUP),   # „Alle Heizpläne senden“
         ("PUT", rf"/api/plans/{i}", lambda m, b, r: s.update_plan(m[1], b), SETUP),
         ("DELETE", rf"/api/plans/{i}", lambda m, b, r: s.delete_plan(m[1]), SETUP),
         ("POST", r"/api/update/check", lambda m, b, r: u.check(), SETUP),

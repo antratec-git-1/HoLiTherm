@@ -28,8 +28,9 @@ farbigem Grund, gemacht für ein Tablet an der Wand, genauso gut auf dem Handy. 
   eingestellt“), rot, was nicht geht („Keine Antwort“, „Keine Verbindung“, ab 0.5.37 „Wird nicht wärmer“). Was jemand
   gesehen haben sollte, bleibt mit **OK** stehen, bis es jemand antippt; „(1 von 3)“ sagt, dass noch mehr wartet. Sonst
   wechseln sich die ruhigen Meldungen ab. „Keine Antwort“ steht da, wenn eine Heizung oder ein Thermostat seit fünf
-  Minuten nicht antwortet – nach **OK** für dieses Gerät erst wieder, wenn es sich inzwischen gemeldet hatte. Was die
-  beiden Meldungen zur Wärme heißen, steht unter [Wird es nicht warm?](#wird-es-nicht-warm).
+  Minuten nicht antwortet – nach **OK** für dieses Gerät erst wieder, wenn es sich inzwischen gemeldet hatte. Eine
+  Heizung, die [inaktiv](#funktionen-der-einrichtung) ist (ab 0.5.39), zählt hier nicht mit. Was die beiden Meldungen
+  zur Wärme heißen, steht unter [Wird es nicht warm?](#wird-es-nicht-warm).
 - **Alle Lampen:** Ein Tipp auf die Birnen schaltet alle Lampen an oder aus. Am Ring darum werden die Lampen, die an
   sind, zusammen heller und dunkler. Darunter steht jede Lampe mit Knopf und Schieber (bei vielen: Pfeile zum Blättern,
   auf dem Handy „6 weitere Lampen“), dazu vier Tasten: **Hell** (100 %, neutrales Licht), **Abend** (35 %, warm),
@@ -229,7 +230,23 @@ wartet die App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als 
   und an die Heizungen eines Raums **senden**. Die Heizung führt den Plan im Modus
   „Automatik“ selbst aus – auch wenn die App aus ist. Ab 0.5.12 stellt **Senden** jede Heizung, die den Plan
   bekommen hat, auch gleich auf „Automatik“ – aus Manuell, Aus oder Boost, ohne Rückfrage (ein neues Thermostat
-  stand auf Manuell und ließ den Plan liegen).
+  stand auf Manuell und ließ den Plan liegen). Ab 0.5.39 gilt der Plan danach sofort, auch wo jemand die Temperatur von
+  Hand verstellt hat: Ein SONOFF hielt sie vorher bis zum nächsten Wechsel, selbst mit einem neuen Plan (28.12.2026: auf
+  26 °C gedreht, dann kam ein Plan mit 20 °C, und es heizte weiter auf 26 °C).
+- **Alle Heizpläne senden** (ab 0.5.39, unter *Heizpläne* und, solange ein Raum auf seinen Plan wartet, auch unter
+  *Räume*): Jeder Raum bekommt seinen Plan, alle gleichzeitig. Klappt es in einem nicht, bekommen ihn die anderen
+  trotzdem. Was gerade aus ist, bekommt ihn auch, bleibt aber aus (**Senden** bei einem einzelnen Raum schaltet ein).
+  Darunter steht unter **Zuletzt gesendet** jede Heizung mit Zeit und Ergebnis: Sie hat ihren Plan, hat ihn noch nicht,
+  der Plan ist seitdem geändert, sie hat nicht geantwortet – oder sie ist inaktiv. Auch das Protokoll und der Verlauf
+  jeder Heizung sagen es.
+- **Inaktiv** (ab 0.5.39): für eine Heizung, die gerade niemand benutzt – ohne Strom, ein Thermostat in der Schublade.
+  **Inaktiv setzen** steht unter *Geräte* bei jeder Heizung neben „Status“ und in der Liste „Zuletzt gesendet“ bei
+  denen, die nicht antworten. Name, Raum und Einstellungen bleiben. Aber sie bekommt keinen Heizplan, keine Temperatur
+  und keine Uhrzeit, die App regelt dort nichts von selbst und meldet nichts („Keine Antwort“, „Wird nicht wärmer“,
+  Batterie). Ist sie noch an, fragt die App, ob sie sie vorher ausschalten soll; sonst läuft sie so weiter, wie sie
+  eingestellt ist. **Wieder aktiv** nimmt es zurück, den Heizplan bekommt sie dann beim nächsten Senden. Schnittstelle
+  (mit PIN): `POST /api/heaters/<id>/inactive` mit `{"on": true}` oder `false` (`"off": true`: vorher ausschalten) und
+  `POST /api/plans/send`.
 - **Kalibrieren** (Tab „Geräte“, je Heizung): Die App setzt die Temperatur-Korrektur der Heizung (±9,9 °C) so, dass sie
   danach die richtige Raumtemperatur anzeigt und danach regelt. Womit sie vergleicht, wählt man ab 0.5.36 unter
   „Vergleichen mit“: ein bestimmter **Raumfühler** – oben die im Raum der Heizung, darunter alle anderen, etwa einer,
@@ -896,7 +913,10 @@ SONOFF-Thermostate (beim W600 geht das).
   geantwortet hat.
 - **Heizpläne:** Die App schreibt den Plan des Raums in Plan 1 des Thermostats. Zwischen den Zeitfenstern hält das
   Thermostat seinen Frostschutz – wie die AeroFlow. Es kann höchstens 12 Wechsel am Tag; passt ein Plan nicht, sagt
-  die App das vorher und sendet nichts.
+  die App das vorher und sendet nichts. Ab 0.5.39 stellt sie beim Senden auch gleich die Temperatur ein, die der Plan
+  jetzt vorsieht (in den zwei Minuten vor einem Wechsel schon die danach): Eine von Hand eingestellte hielte das
+  Thermostat sonst bis zum nächsten Wechsel. Weiß der Pi nicht, wie spät es ist – nach einem Stromausfall ohne Internet
+  –, lässt die App das aus.
 - **Kalibrieren** geht in Schritten von 0,2 °C bis ±10 °C: nach dem eigenen Thermometer oder ab 0.5.36 nach einem
   bestimmten Raumfühler. Das Thermostat misst am Heizkörper, und solange der warm ist, ist es dort wärmer als in der
   Raummitte: Es ist zufrieden, und der Raum bleibt zu kühl. Nach dem Kalibrieren zeigt es, wie warm es im Raum ist. Für
@@ -1093,10 +1113,11 @@ Ab 0.5.37 sieht die App jede Minute nach, ob es in den Räumen mit Zigbee-Thermo
 - **Warum erst nach drei Stunden?** In den Aufzeichnungen dreier echter Thermostate vom 18. bis 27.12.2026 kam das warme
   Wasser an Wochenenden und Feiertagen später als der Heizplan. Bis zu 85 Minuten lang wurde es morgens nicht wärmer,
   ohne dass etwas fehlte.
-- **Was nicht zählt:** Fenster offen, aus, Urlaub, volle Kraft und ein Thermostat, das sich nicht meldet. Danach geht es
-  von vorn los, ebenso nach einem Neustart der App. „Kühler als eingestellt“ entfällt, solange die App „Laufend
-  nachstellt“ oder ein W600 nach dem Raumfühler regelt – ab 0.5.38 auch, solange sie mit dem Kalibrieren wartet, bis es
-  passt. AeroFlow-Heizungen haben kein Ventil; für sie gibt es beides nicht.
+- **Was nicht zählt:** Fenster offen, aus, [inaktiv](#funktionen-der-einrichtung) (ab 0.5.39), Urlaub, volle Kraft und
+  ein Thermostat, das sich nicht meldet. Danach geht es von vorn los, ebenso nach einem Neustart der App. „Kühler als
+  eingestellt“ entfällt, solange die App „Laufend nachstellt“ oder ein W600 nach dem Raumfühler regelt – ab 0.5.38 auch,
+  solange sie mit dem Kalibrieren wartet, bis es passt. AeroFlow-Heizungen haben kein Ventil; für sie gibt es beides
+  nicht.
 - **Aufs Handy kommt nichts:** Die App schickt keine Nachrichten. Wer nicht auf die Seite sieht, erfährt es nicht.
 - **Schnittstelle:** In `GET /api/state` hat jedes Thermostat `cold` (`"offen"`, `"kuehl"` oder `null`); unter `notices`
   stehen `kalt` (alle Räume zusammen) und `kuehl-<Raum>`, beide mit `brief` (Überschrift und kurzer Text für das
@@ -1130,6 +1151,7 @@ unter *Geräte*.
   oder HomePod gehen, weiß die App nicht.
 - **Rot mit „keine Verbindung“** ist, was die App gerade nicht erreicht. Bei Schaltern und Kameras merkt sie das nicht:
   Ein Schalter schläft zwischen zwei Drücken, und mit einer Kamera spricht sie nur, solange jemand das Bild ansieht.
+  Bei einer Heizung, die [inaktiv](#funktionen-der-einrichtung) ist (ab 0.5.39), steht nur „inaktiv“.
 - **Woher die Zahl im WLAN kommt:** Shelly-Steckdosen und Shelly Pills sagen bei jeder Abfrage, wie stark sie das WLAN
   hören (RSSI in dBm), beim Pi steht es im Linux-Kern. 10 ist ab −50 dBm, 7 ab −67, 4 ab −76, 2 ab −85. WLAN und Zigbee
   messen verschieden; gleich ist, was die Zahl bedeutet.
@@ -2243,6 +2265,12 @@ Heizung läuft, meldet sich nichts, bleibt das warme Wasser aus, kommt die Meldu
 nachgespielten Geräten: ein Raum und mehrere, zwei Thermostate in einem Raum, „OK“ mit und ohne Neustart, eine andere
 Korrektur, welcher Raumfühler gilt, ein stummes Thermostat, ein Firmware-Update und was nicht zählt. Einen echten
 Ausfall der Heizung prüfen die Tests nicht.
+Was beim Senden der Heizpläne geschieht (ab 0.5.39), prüft `tests/test_senden.py` mit nachgespielten Geräten – AeroFlow,
+SONOFF und W600 –: eine von Hand verstellte Temperatur, die Minuten vor einem Wechsel, die fehlende Uhrzeit und ein
+verlorener Befehl; „Alle Heizpläne senden“ mit Heizungen, die aus sind oder nicht antworten, und mit einem Plan, der auf
+eine nicht passt; und was die Liste danach sagt. „Inaktiv“ prüft `tests/test_inaktiv.py`: dass an so einer Heizung
+nichts mehr ankommt, auch nichts von dem, was die App von selbst tut, dass niemand etwas meldet, und wie es danach
+weitergeht. Dass ein echtes SONOFF nach dem Senden sofort umschaltet, prüfen die Tests nicht.
 Das Aussehen (ab 0.5.22) prüft `tests/test_looks.py`: Die Wahl gilt für alle, übersteht einen Neustart, braucht die PIN,
 und ein unbekanntes Schema wird nicht genommen. Dazu liest er `web/looks.css` und rechnet für jedes Schema, hell und
 dunkel, den Kontrast von Schrift, Symbolen und Rändern auf jedem Grund, auf dem sie stehen können – auch durch die

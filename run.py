@@ -155,10 +155,10 @@ def describe(service: Service, updater: Updater, wifi: Wifi, remote: Remote, zig
              "gesetzt" if password else "keins", getattr(service.tz, "key", None) or "Systemzeit")
     for e in entries:
         meta = data["heaters"].get(e.id, {})
-        log.info("%s %s: %s%s%s", "Thermostat" if e.zigbee else "Heizung", e.key if e.zigbee else e.label,
+        log.info("%s %s: %s%s%s%s", "Thermostat" if e.zigbee else "Heizung", e.key if e.zigbee else e.label,
                  meta.get("name") or "(ohne Namen)",
                  f", Raum {data['rooms'][meta['room']]['name']}" if meta.get("room") in data["rooms"] else "",
-                 "" if e.device.writable else ", ohne Token (nur Anzeige)")
+                 "" if e.device.writable else ", ohne Token (nur Anzeige)", ", inaktiv" if meta.get("inactive") else "")
     yes = {True: "ja", False: "nein"}
     log.info("Zusatzfunktionen: Update-Knopf %s · WLAN %s · Fernwartung %s · Zigbee %s · Systemprotokolle %s · Sicherung %s",
              yes[updater.supported], yes[wifi.supported], yes[remote.supported], yes[zigbee.supported],

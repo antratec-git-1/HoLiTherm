@@ -24,6 +24,9 @@ from .store import DataStore, HeaterConfig, load_config, new_id
 log = logging.getLogger(__name__)
 
 DEVICE_PLAN_SLOT = 1   # the app always writes its plan into plan 1 of a heater
+STAYS_OFF = "bleibt aus"   # „Alle Heizpläne senden“: what is switched off gets its plan, but is not switched on
+SILENT_AT = re.compile(r"^\S+: (?=keine Antwort)")   # „192.168.1.20: keine Antwort“: the address of an AeroFlow
+RESTING_LOOK = 60      # seconds between two looks at an AeroFlow that is „inaktiv“: without power each one takes a while
 AVG_WINDOW = 1800      # seconds of heater readings averaged for calibration
 MAX_CORRECTION = 99    # temp_corr limit on the device: ±9.9 K
 SLOW_EVERY = 6         # slow fields (incl. clock) every 6th poll, ~1 min at 10 s
@@ -261,6 +264,7 @@ class HeaterState:
         self.last_seen: float | None = None
         self.offline_since: float | None = None
         self.polls = 0
+        self.looked = float("-inf")          # when it was asked last (time.monotonic())
         self.clock_drift: float | None = None
         self.last_clock_sync: float | None = None
         self.refresh_lock = threading.Lock()
@@ -511,6 +515,9 @@ class Service:
         parts = []
         for e in self.entries:
             v = e.values
+            if self._resting(e):
+                parts.append(f"{self._name(e)} inaktiv")
+                continue
             if not e.online:
                 parts.append(f"{self._name(e)} nicht erreichbar seit {_since(e.offline_since)}{self._plug_words(e)}")
                 continue
@@ -530,7 +537,8 @@ class Service:
 
     def poll_all(self, full: bool = False) -> None:
         self._sync_thermostats()
-        list(self._pool.map(lambda e: self.refresh(e, full), self.entries))
+        due = [e for e in self.entries if e.zigbee or not self._resting(e) or time.monotonic() - e.looked >= RESTING_LOOK]
+        list(self._pool.map(lambda e: self.refresh(e, full), due))
         self._after_updates()
         self._measure_plugs(self._read_wifi_plugs())
 
@@ -612,12 +620,15 @@ class Service:
         return name(ieee, data) if name else None
 
     def _battery_devices(self) -> dict[str, str]:
-        """ieee -> thermostat | climate | detector: the paired devices that sleep and speak by themselves."""
+        """ieee -> thermostat | climate | detector: the paired devices that sleep and speak by themselves – without the
+        thermostats that are „inaktiv“."""
         if self.zigbee is None:
             return {}
+        heaters = self.store.data["heaters"]
         return {**{x["ieee"]: "detector" for x in self.zigbee.detectors()},
                 **{x["ieee"]: "climate" for x in self.zigbee.climates()},
-                **{ieee: "thermostat" for ieee in self.zigbee.paired(trv.MODEL, w600.MODEL)}}
+                **{ieee: "thermostat" for ieee in self.zigbee.paired(trv.MODEL, w600.MODEL)
+                   if not heaters.get(ieee, {}).get("inactive")}}
 
     def _aftercare_check(self) -> None:
         """After Zigbee2MQTT started anew (_zigbee_back): a battery device that has not spoken again within AFTERCARE
@@ -770,13 +781,13 @@ class Service:
         e = self._entry(heater_id)
         if not e.zigbee:
             raise ActionError("Das geht nur beim Thermostat.", 409)
-        return e
+        return self._in_use(e)
 
     def _w600(self, heater_id: str) -> HeaterState:
         e = self._entry(heater_id)
         if not e.w600:
             raise ActionError("Das geht nur beim Aqara W600.", 409)
-        return e
+        return self._in_use(e)
 
     def set_temp_source(self, heater_id: str, body) -> dict:
         """„Regelt nach“ of a W600: room True – by the room sensor of its room (the app sends its value every 15
@@ -834,7 +845,7 @@ class Service:
         be written goes to the pool; while a firmware update runs or its settings come back, nothing."""
         now = time.time() if now is None else now
         for e in [x for x in self.entries if x.zigbee and x.w600]:
-            if self._updating(e):
+            if self._updating(e) or self._resting(e):
                 continue
             room = self._room_sensor_temp(e.id) if e.device.memo.get().get("room") else None
             work = e.device.tick(now, room, e.online)
@@ -991,7 +1002,7 @@ class Service:
             g = heaters.get(e.id, {}).get("gleich")
             with self._steady_lock:
                 s = self._steady.get(e.id)
-                if not (isinstance(g, dict) and g.get("on")):
+                if not (isinstance(g, dict) and g.get("on")) or self._resting(e):
                     self._steady.pop(e.id, None)
                     continue
                 if s is None:   # after a restart: as it was (also heating up or closed – heizapp.valve.Steady.kept)
@@ -1039,7 +1050,7 @@ class Service:
         try:
             with e.valve_lock:
                 with self._steady_lock:
-                    active = self._steady.get(e.id) is s
+                    active = self._steady.get(e.id) is s and not self._resting(e)
                 if active:
                     e.device.set_valve(valve.FULL, opening, valve.SPIELRAUM)
             if active:
@@ -1271,7 +1282,7 @@ class Service:
                 e.online, e.error = False, str(exc)
                 if e.offline_since is None:
                     e.offline_since = time.time()
-                if e.reported is not False and not self._zigbee_starting(e):
+                if e.reported is not False and not self._zigbee_starting(e) and not self._resting(e):
                     e.reported = False
                     log.warning("Heizung %s antwortet nicht: %s", self._who(e), exc)
                     self._step(e, "fehler", f"Antwortet nicht: {exc}")
@@ -1296,6 +1307,7 @@ class Service:
                 self._log_reading(e, before, vals, offline_since, time.monotonic() - started)
             finally:
                 e.polls += 1
+                e.looked = time.monotonic()
 
     def _zigbee_starting(self, e: HeaterState) -> bool:
         """The app has just started (an update, a power cut) and this thermostat has not answered since: not yet „antwortet
@@ -1419,14 +1431,78 @@ class Service:
         return room
 
     def _targets(self, kind: str, ident: str) -> list[HeaterState]:
+        """Whom a command is for: one heater, or those of a room – what is „inaktiv“ in it is left out."""
         if kind == "heater":
-            return [self._entry(ident)]
-        self._room(ident)
-        heaters = self.store.data["heaters"]
+            return [self._in_use(self._entry(ident))]
+        name, heaters = self._room(ident)["name"], self.store.data["heaters"]
         members = [e for e in self.entries if heaters.get(e.id, {}).get("room") == ident]
         if not members:
             raise ActionError("Diesem Raum ist noch keine Heizung zugeordnet.")
-        return members
+        used = [e for e in members if not self._resting(e)]
+        if not used:
+            raise ActionError(f"{name}: Die {'Heizung ist' if len(members) == 1 else 'Heizungen sind'} inaktiv. Ändern lässt "
+                              "sich das unter Einrichtung › Geräte.", 409)
+        return used
+
+    # ------------------------------------------------------------------ „inaktiv“: a heater that is not in use
+    def _resting(self, e: HeaterState) -> bool:
+        """„Inaktiv“ (set_inactive): the app sends it nothing and does not say that it is silent."""
+        return bool(self.store.data["heaters"].get(e.id, {}).get("inactive"))
+
+    def _in_use(self, e: HeaterState) -> HeaterState:
+        """The heater – if it may get something."""
+        if self._resting(e):
+            raise ActionError(f"„{self._name(e)}“ ist inaktiv. Ändern lässt sich das unter Einrichtung › Geräte.", 409)
+        return e
+
+    def set_inactive(self, heater_id: str, body) -> dict:
+        """„Inaktiv setzen“ and „Wieder aktiv“ (Einrichtung › Geräte): for a heater that is not in use – an electric one without
+        power, a thermostat in the drawer. It keeps its name, room and settings in the app, but gets nothing from it any more –
+        no plan, no temperature, no clock, nothing the app does by itself – and nobody is told that it does not answer. off: it is
+        switched off first; else it goes on as it is set."""
+        e, body = self._entry(heater_id), body if isinstance(body, dict) else {}
+        on, name = body.get("on"), self._name(e)
+        if not isinstance(on, bool):
+            raise ActionError("Ungültige Anfrage.")
+        if on is self._resting(e):
+            return {"message": f"„{name}“ ist schon {'inaktiv' if on else 'aktiv'}."}
+        if on:
+            if e.zigbee and self._updating(e):
+                raise ActionError("Gerade wird die Firmware eingespielt – bitte warten, bis sie fertig ist.", 409)
+            if body.get("off") is True:
+                result = self.set_mode("heater", heater_id, "off")["results"][0]
+                if not result["ok"]:
+                    raise ActionError(f"„{name}“ ließ sich nicht ausschalten: {result['message']}", 502)
+            elif e.online and e.values.get("operating_mode") == 2:   # nobody would end it: with a W600 the app does
+                raise ActionError(f"„{name}“ heizt gerade mit voller Kraft. Bitte das zuerst beenden.", 409)
+        with e.valve_lock if e.zigbee else nullcontext():   # a write under way comes before this
+            with self.store.edit() as d:
+                meta = d["heaters"].setdefault(e.id, self._new_meta(e))
+                if on:
+                    meta["inactive"] = self.now().isoformat(timespec="seconds")
+                    if isinstance(meta.get("gleich"), dict):   # „Gleichmäßig“ begins afterwards as if the valve had been still
+                        meta["gleich"].pop("zustand", None)
+                else:
+                    meta.pop("inactive", None)
+                    meta.pop("silent_ok", None)
+            with self._steady_lock:
+                for kept in (self._steady, self._follow, self._later):
+                    kept.pop(e.id, None)
+            self._cold.pop(e.id, None)
+            with self._care_lock:
+                for awaited in (self._care_pending, self._care_lost):
+                    awaited.pop(e.id, None)
+        if e.zigbee:
+            e.device.warming = False
+        words = "Inaktiv gesetzt" if on else "Wieder aktiv"
+        log.info("%s %s: %s", "Thermostat" if e.zigbee else "Heizung", self._who(e), words)
+        self._step(e, "app", words)
+        if on:
+            return {"message": f"„{name}“ ist jetzt inaktiv."}
+        if not e.online:   # it may just have got its power back: only from now on it counts as silent
+            e.offline_since, e.reported = time.time(), None
+        self._pool.submit(self.refresh, e, True)
+        return {"message": f"„{name}“ ist wieder aktiv."}
 
     @staticmethod
     def _tenths(temp, lo: float = 5.0, hi: float = 30.0) -> int:
@@ -1483,15 +1559,20 @@ class Service:
                                               step)}
 
     def _mode_before_off(self, e: HeaterState) -> dict | None:
-        """What "on" should restore later; None if the heater is already off (manual at frost level). During a boost:
-        what was before it – a W600 says 30 °C then. A thermostat's boost the app knows nothing of (any more): None."""
+        """What "on" should restore later; None if the heater is already off (_is_off). During a boost: what was before
+        it – a W600 says 30 °C then. A thermostat's boost the app knows nothing of (any more): None."""
         mode, manual_sp, frost = (e.device.get(n) for n in ("operating_mode", "manual_sp", "antifrost_sp"))
         if mode == 2 and (e.zigbee or time.time() < e.before_boost[0]):
             return e.before_boost[1]
-        if mode == trv.OFF or (mode in (0, 4) and isinstance(manual_sp, int) and isinstance(frost, int)
-                               and manual_sp <= frost):
+        if self._is_off(mode, manual_sp, frost):
             return None
         return {"mode": "auto" if mode == 1 else "manual", "setpoint": manual_sp}
+
+    @staticmethod
+    def _is_off(mode, manual_sp, frost) -> bool:
+        """Switched off: a thermostat has a mode for it, the AeroFlow is in manual at frost level."""
+        return mode == trv.OFF or (mode in (0, 4) and isinstance(manual_sp, int) and isinstance(frost, int)
+                                   and manual_sp <= frost)
 
     def _switch_on(self, e: HeaterState) -> str:
         before = self.store.data["heaters"].get(e.id, {}).get("before_off") or {}
@@ -1537,10 +1618,11 @@ class Service:
             else:
                 meta[key] = value
 
-    def send_plan(self, room_id: str) -> dict:
+    def send_plan(self, room_id: str, every: bool = False) -> dict:
         """The room's plan into plan 1 of each of its heaters. Each one that does not run it yet goes to „Automatik“
         right away – from Manuell, Aus or Boost, without asking (since 0.5.12: a new thermostat came in Manuell and
-        kept its 15 °C, the plan sat on it unused)."""
+        kept its 15 °C, the plan sat on it unused) –, and what was set by hand ends: the plan holds at once (since
+        0.5.39). every: this is one room of all (send_all_plans) – what is switched off stays off, it only gets the plan."""
         room = self._room(room_id)
         plan = self.store.data["plans"].get(room.get("plan") or "")
         if not plan:
@@ -1551,33 +1633,98 @@ class Service:
             changed = e.device.write_plan(DEVICE_PLAN_SLOT, windows)
             text = f"{'übernommen' if e.w600 else 'übertragen'} ({len(changed)} Tag(e) geändert)" if changed \
                 else "war bereits aktuell"
+            if every and self._is_off(*(e.device.get(n) for n in ("operating_mode", "manual_sp", "antifrost_sp"))):
+                return f"{text}, {STAYS_OFF}"
             runs, more = self._runs_plan(e), e.device.plan_text() if e.w600 else ""
-            if runs and not e.w600:   # the W600 is told in any case: the plan's temperature holds at once
-                return text
-            try:
-                e.device.set_mode("auto", plan=DEVICE_PLAN_SLOT)
-            except (DeviceError, coap.CoapError, ValueError) as exc:
-                raise DeviceError(f"Heizplan {text}, aber Automatik hat nicht geklappt: {exc}") from None
-            self._heater_meta_set(e, "before_off", None)
+            if not runs or e.w600:   # the W600 is told in any case: the plan's temperature holds at once
+                try:
+                    e.device.set_mode("auto", plan=DEVICE_PLAN_SLOT)
+                except (DeviceError, coap.CoapError, ValueError) as exc:
+                    raise DeviceError(f"Heizplan {text}, aber Automatik hat nicht geklappt: {exc}") from None
+                self._heater_meta_set(e, "before_off", None)
             words = [*([] if more == w600.PLAN_COMES and not changed else [text]), *([] if runs else ["auf Automatik gestellt"])]
+            if e.zigbee and not e.w600 and self.clock_trusted():
+                try:
+                    temp = e.device.keep_to_plan(windows, self.now())
+                except (DeviceError, coap.CoapError) as exc:
+                    raise DeviceError(f"Heizplan {text}, aber seine Temperatur gilt noch nicht: {exc}") from None
+                words += [f"gilt sofort: {_num(temp / 10, 'g')} °C"] if temp is not None and runs else []
             return " – ".join(x for x in (", ".join(words), more) if x)
         targets = self._targets("room", room_id)
+
+        def keep(d: dict, results: list[dict]) -> None:   # for the list on „Heizpläne“: who got it – in short words
+            at = self.now().isoformat(timespec="seconds")
+            for r in results:
+                if r["heater"] in d["heaters"]:
+                    text = re.sub(r" \(\d+ Tag\(e\) geändert\)", "", SILENT_AT.sub("", r["message"]))
+                    if r["ok"]:   # what comes next at a W600 does not stay so: that says its own state (plan_state)
+                        text = "" if text == w600.PLAN_COMES else text.split(" – ")[0]
+                    d["heaters"][r["heater"]]["plan_sent"] = {"at": at, "ok": r["ok"], "text": text}
         for e in targets:
             problems = e.device.plan_problems(windows, e.values.get("antifrost_sp")) if e.zigbee else []
             if problems:
-                raise ActionError(f"Der Heizplan „{plan['name']}“ passt nicht auf „{self._name(e)}“: "
-                                  + "; ".join(problems) + ". Bitte Zeitfenster zusammenlegen – nichts wurde gesendet.")
+                why = (f"Der Heizplan „{plan['name']}“ passt nicht auf „{self._name(e)}“: " + "; ".join(problems)
+                       + ". Bitte Zeitfenster zusammenlegen – "
+                       + (f"in „{room['name']}“ bleibt alles, wie es ist." if every else "nichts wurde gesendet."))
+                with self.store.edit() as d:
+                    keep(d, [{"heater": x.id, "ok": False, "message": why} for x in targets])
+                raise ActionError(why)
         log.info("Heizplan „%s“ an %s senden: %s", plan["name"], room["name"], ", ".join(self._name(e) for e in targets))
         results = self._run_parallel(targets, write, f"Heizplan „{plan['name']}“ übertragen",
                                      lambda message: f"Heizplan „{plan['name']}“ {message}")
-        if any(r["ok"] for r in results):
-            with self.store.edit() as d:
+        got = [r["heater"] for r in results if r["ok"]]
+        with self.store.edit() as d:
+            keep(d, results)
+            for other in d["rooms"].values():   # one that was in another room before has this plan now, not that one's
+                if isinstance(other.get("sent"), dict) and "heaters" in other["sent"]:
+                    other["sent"]["heaters"] = [h for h in other["sent"]["heaters"] if h not in got]
+            if got:
                 d["rooms"][room_id]["sent"] = {
                     "plan": room["plan"], "fingerprint": plans.fingerprint(plan),
                     "at": self.now().isoformat(timespec="seconds"), "complete": all(r["ok"] for r in results),
-                    "heaters": [r["heater"] for r in results if r["ok"]],
+                    "heaters": got,
                 }
         return {"results": results}
+
+    def send_all_plans(self) -> dict:
+        """„Alle Heizpläne senden“: „Senden“ in every room that has a plan and a heater to write to, all at the same time.
+        Trouble in one room does not keep the others from their plan. What is „inaktiv“ gets nothing. ok: it went well everywhere,
+        message: for the page – what each heater got stands in its view (plan_sent)."""
+        data = self.store.snapshot()
+        planned = [r for r, room in data["rooms"].items() if room.get("plan") in data["plans"]]
+        resting = [e for e in self.entries if self._resting(e)]
+        there, asleep = ({data["heaters"].get(e.id, {}).get("room") for e in entries if e.device.writable} for entries in
+                         ([e for e in self.entries if e not in resting], resting))
+        rooms = [r for r in planned if r in there]
+        if not rooms:
+            raise ActionError("Alle Heizungen mit Heizplan sind inaktiv, es gibt nichts zu senden." if asleep & set(planned) else
+                              "Es gibt noch keinen Raum mit Heizung und Heizplan – unter „Räume“ einen zuordnen.", 409)
+        log.info("Alle Heizpläne senden: %s%s", ", ".join(data["rooms"][r]["name"] for r in rooms),
+                 f" · inaktiv, bekommt nichts: {', '.join(self._who(e) for e in resting)}" if resting else "")
+
+        def one(room_id: str) -> list[dict]:
+            try:
+                return self.send_plan(room_id, every=True)["results"]
+            except ActionError as exc:
+                return [{"heater": None, "name": None, "ok": False, "message": str(exc)}]
+        with ThreadPoolExecutor(max_workers=8, thread_name_prefix="heizplan") as pool:   # not _pool: its threads would
+            done = list(pool.map(one, rooms))                                            # wait for each other
+        results = [r for of_room in done for r in of_room]
+        sent = [data["rooms"][r]["name"] for r, of_room in zip(rooms, done) if all(x["ok"] for x in of_room)]
+        off = [f"„{r['name']}“" for r in results if r["ok"] and r["message"].endswith(STAYS_OFF)]
+        failed: dict[str, list[str]] = {}   # what went wrong -> where: the same words only once
+        for r in results:
+            if not r["ok"]:
+                failed.setdefault(SILENT_AT.sub("", r["message"]), []).append(r["name"])
+        words = [f"{'Heizplan' if len(sent) == 1 else 'Heizpläne'} gesendet an {_joined(sent)}."] if sent else []
+        if off:
+            words.append(f"{_joined(off)} " + (f"ist aus und {STAYS_OFF}." if len(off) == 1 else "sind aus und bleiben aus."))
+        for message, names in failed.items():   # without a name: it is about the whole room, in a sentence of its own
+            words.append(message if None in names else
+                         f"Nicht geklappt bei {_joined([f'„{n}“' for n in names])}: {message.rstrip('.')}.")
+        if resting:
+            words.append(f"Inaktiv: {_joined([f'„{self._name(e)}“' for e in resting])}.")
+        return {"ok": not failed, "results": results, "message": " ".join(words)}
 
     def import_plans(self, heater_id: str) -> dict:
         """Read all three plan slots of a heater; store every non-empty, not yet known plan in the app."""
@@ -1642,6 +1789,7 @@ class Service:
         body = body if isinstance(body, dict) else {}
         if body.keys() == {"laufend"} and body["laufend"] is False:
             return self._stop_following(e)
+        self._in_use(e)
         sensor = str(body["sensor"]) if body.get("sensor") else None
         follow = sensor is not None and body.get("laufend") is True
         if sensor is not None:
@@ -1663,7 +1811,7 @@ class Service:
         """calibrate, right now. pair: by what the heater and the room sensor measured (_compare), waited: the calibration
         that waited for that (_later_for) – {} if it has been called off or replaced meanwhile."""
         with e.valve_lock if e.zigbee else nullcontext():   # „Laufend nachstellen“ writes no other one meanwhile
-            if waited is not None and self._later_for(e.id) != waited:
+            if waited is not None and (self._later_for(e.id) != waited or self._resting(e)):
                 return {}
             old, new, basis_text = self._new_correction(e, body, sensor, pair)
             try:
@@ -1899,7 +2047,7 @@ class Service:
         now = time.time()
         for e in self.entries:
             kept = self._later_for(e.id)
-            if kept is None:
+            if kept is None or self._resting(e):
                 self._later.pop(e.id, None)
                 continue
             sensor, asked = kept["sensor"], self._asked(e.id, kept["sensor"])
@@ -2000,7 +2148,7 @@ class Service:
         for e in [x for x in self.entries if x.zigbee]:
             sensor = self._follows(e.id)
             with self._steady_lock:
-                if sensor is None:
+                if sensor is None or self._resting(e):
                     self._follow.pop(e.id, None)
                     continue
                 f = self._follow.setdefault(e.id, korrektur.Follow())
@@ -2021,7 +2169,7 @@ class Service:
         """The new correction to the thermostat – in the pool: it may take a minute. Not if the page has ended it meanwhile."""
         try:
             with e.valve_lock:
-                if self._follows(e.id) != sensor:
+                if self._follows(e.id) != sensor or self._resting(e):
                     return
                 e.device.set("temp_corr", new)
             f.failed = 0
@@ -2071,7 +2219,7 @@ class Service:
         if 0 <= now - self._cold_looked < COLD_EVERY:
             return
         self._cold_looked = now
-        for e in [x for x in self.entries if x.zigbee]:
+        for e in [x for x in self.entries if x.zigbee and not self._resting(x)]:
             c, v, by = self._cold.setdefault(e.id, kalt.Cold()), e.values, self._judged_by(e)
             since, was, there = c.since, c.wrong, e.online and not self._updating(e)
             opening = e.device.opening() if there else None
@@ -2151,7 +2299,7 @@ class Service:
                 raise ActionError("Die Uhrzeit dieses Geräts ist noch nicht übers Internet abgeglichen – "
                                   "bitte gleich noch einmal versuchen.", 409)
             return {"results": []}
-        entries = [self._entry(heater_id)] if heater_id else self._aeroflows()
+        entries = [self._in_use(self._entry(heater_id))] if heater_id else [e for e in self._aeroflows() if not self._resting(e)]
         if heater_id and entries[0].zigbee:
             raise ActionError("Das Thermostat bekommt die Uhrzeit über Zigbee.", 409)
         targets = [e for e in entries if e.online and e.device.writable and
@@ -2824,9 +2972,11 @@ class Service:
         room = meta.get("room") if meta.get("room") in data["rooms"] else None
         if not room:
             raise ActionError("Bitte den Fühler zuerst einem Raum zuordnen.", 409)
-        members = [e.id for e in self._aeroflows() if data["heaters"].get(e.id, {}).get("room") == room]
+        here = [e for e in self._aeroflows() if data["heaters"].get(e.id, {}).get("room") == room]
+        members = [e.id for e in here if not self._resting(e)]
         if not members:
-            raise ActionError("In diesem Raum ist keine AeroFlow-Heizung. Ein Thermostat kalibrierst du bei ihm selbst: "
+            raise ActionError("Die Heizung in diesem Raum ist inaktiv." if here else
+                              "In diesem Raum ist keine AeroFlow-Heizung. Ein Thermostat kalibrierst du bei ihm selbst: "
                               "„Kalibrieren“, dort den Raumfühler wählen.", 409)
         hours = body.get("hours", self.CALIB_DEFAULT_HOURS)
         if not isinstance(hours, int) or isinstance(hours, bool) or not 1 <= hours <= self.CALIB_MAX_HOURS:
@@ -2931,7 +3081,7 @@ class Service:
         """Called by the poller: look for heaters that have been unreachable for a while (at most every 15 min)."""
         now = time.time()
         lost = [e for e in self._aeroflows() if e.key and not e.online and e.offline_since
-                and now - e.offline_since >= LOST_AFTER]
+                and now - e.offline_since >= LOST_AFTER and not self._resting(e)]
         if not lost or now - self._last_heal < HEAL_EVERY:
             return
         self._last_heal = now
@@ -5883,11 +6033,13 @@ class Service:
             plan = data["plans"].get(room.get("plan") or "")
             sent = room.get("sent") or {}
             same_plan = bool(plan) and sent.get("plan") == room.get("plan")
-            members = [h["id"] for h in heaters if h["room"] == room_id]
-            if "heaters" in sent:   # every current member must have received it
-                received = not set(members) - set(sent["heaters"])
-            else:                   # older records only know whether all heaters succeeded
-                received = bool(sent.get("complete"))
+            fresh = same_plan and sent.get("fingerprint") == plans.fingerprint(plan)   # what went out is the plan as it is now
+            here = [h for h in heaters if h["room"] == room_id]
+            for h in here:   # older records only know whether all heaters got it
+                h["plan_current"] = fresh and (h["id"] in sent["heaters"] if "heaters" in sent else bool(sent.get("complete")))
+                if h["plan_current"] and h["plan_sent"] is None:   # sent before 0.5.39
+                    h["plan_sent"] = {"at": sent.get("at"), "ok": True, "text": None}
+            used, members = [h for h in here if not h["inactive"]], [h["id"] for h in here]
             rooms.append({
                 "id": room_id,
                 "name": room["name"],
@@ -5896,8 +6048,7 @@ class Service:
                 "plan": room.get("plan") if plan else None,
                 "plan_name": plan["name"] if plan else None,
                 "plan_sent_at": sent.get("at") if same_plan else None,
-                "plan_outdated": bool(plan) and not (same_plan and received
-                                                     and sent.get("fingerprint") == plans.fingerprint(plan)),
+                "plan_outdated": bool(plan) and bool(used or not here) and not (fresh and all(h["plan_current"] for h in used)),
                 "heaters": members,
                 "sensors": [sid for sid, meta in data["sensors"].items() if meta.get("room") == room_id],
                 "today": None if today is None else self._today(
@@ -5944,8 +6095,11 @@ class Service:
             "error": e.error,
             "last_seen": self._iso(e.last_seen),
             "offline_since": self._iso(e.offline_since),
-            "silent": bool(not e.online and e.offline_since and time.time() - e.offline_since >= SILENT_AFTER
-                           and not meta.get("silent_ok")),   # the start picture says „Keine Antwort“ – until „OK“
+            "silent": bool(not e.online and e.offline_since and time.time() - e.offline_since >= SILENT_AFTER   # the start
+                           and not meta.get("silent_ok") and not meta.get("inactive")),   # picture: „Keine Antwort“ – until „OK“
+            "inactive": meta.get("inactive"),    # since when it is „inaktiv“ (set_inactive) – None: in use
+            "plan_sent": meta.get("plan_sent"),  # the last „Senden“: {at, ok, text} – None: there was none
+            "plan_current": False,               # it has its room's plan as it is now (state)
             "room_temp": deg("room_temp"),
             "setpoint": deg("setpoint"),
             "antifrost": deg("antifrost_sp"),

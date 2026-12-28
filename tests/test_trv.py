@@ -1,8 +1,9 @@
 """Tests for heizapp.trv: the SONOFF thermostats (TRV-ZBT) as heaters of the app, over Zigbee2MQTT.
 
 Mosquitto and Zigbee2MQTT are played by tests/fake_mqtt.py, an AeroFlow by tests/fake_heater.py – nothing real is
-reached. The thermostat's answers follow the device definition in Zigbee2MQTT; how the real one behaves (does a
-setpoint in Automatik last until the next plan point, how long a boost really runs …) is to be checked on the device.
+reached. The thermostat's answers follow the device definition in Zigbee2MQTT; how the real one behaves (how long a boost
+really runs …) is to be checked on the device. Seen there: a setpoint in Automatik lasts until the plan's next change, also
+when another plan comes meanwhile (tests/test_senden.py).
 """
 from __future__ import annotations
 
@@ -155,6 +156,15 @@ class Base(unittest.TestCase):
 
     def conf_text(self) -> str:
         return ""
+
+    def stop_clock(self, hour: int = 10, minute: int = 0) -> datetime:
+        """The app's clock and the thermostats' stand at this time of today."""
+        when = datetime.now().replace(hour=hour, minute=minute, second=0, microsecond=0)
+        self.service.now = lambda: when
+        patcher = mock.patch.object(FakeZ2M, "clock", staticmethod(lambda: when))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return when
 
     def heater(self, ident=IEEE) -> dict:
         return next(h for h in self.service.state()["heaters"] if h["id"] == ident)
@@ -329,6 +339,7 @@ class ThermostatTest(Base):
         self.assertEqual(asked, [{"temporary_mode_mode": ""}])
 
     def test_the_plan_goes_to_the_thermostat(self):
+        today = self.stop_clock().isoweekday()
         plan = self.service.create_plan({"name": "Bewohnt", "days": week(BEWOHNT)})["id"]
         room = self.room()
         self.service.update_room(room, {"plan": plan})
@@ -348,13 +359,22 @@ class ThermostatTest(Base):
         self.assertFalse(next(r for r in state["rooms"] if r["id"] == room)["plan_outdated"])
         self.assertEqual(self.results(self.service.send_plan(room)), [("Thermostat 00AA", True, "war bereits aktuell")])
         self.assertEqual(len(self.sets()), 2)   # already on Automatik with plan 1: nothing more goes out
-        day = [{"start": "06:00", "end": "22:00", "temp": 21}]   # Monday only changes: only Monday goes out
-        self.service.update_plan(plan, {"name": "Bewohnt", "days": {**week(BEWOHNT), "1": day}})
+        days, day, tomorrow = week(BEWOHNT), [{"start": "06:00", "end": "22:00", "temp": 21}], today % 7 + 1
+        goes_out = lambda d: {"schedule_group_to_edit": "1",   # noqa: E731
+                              f"weekly_schedule_{DAYS[d - 1]}": "00:00/7 06:00/21 22:00/7"}
+        days[str(tomorrow)] = day   # only one day changes: only that one goes out
+        self.service.update_plan(plan, {"name": "Bewohnt", "days": days})
         self.assertEqual(self.results(self.service.send_plan(room)),
                          [("Thermostat 00AA", True, "übertragen (1 Tag(e) geändert)")])
-        self.assertEqual(self.sets()[-1], {"schedule_group_to_edit": "1", "weekly_schedule_monday": "00:00/7 06:00/21 22:00/7"})
+        self.assertEqual(self.sets()[2:], [goes_out(tomorrow)])
+        days[str(today)] = day      # today: what it says for now holds at once
+        self.service.update_plan(plan, {"name": "Bewohnt", "days": days})
+        self.assertEqual(self.results(self.service.send_plan(room)),
+                         [("Thermostat 00AA", True, "übertragen (1 Tag(e) geändert), gilt sofort: 21 °C")])
+        self.assertEqual(self.sets()[3:], [goes_out(today), {"occupied_heating_setpoint": 21}])
 
     def test_sending_the_plan_switches_from_aus_boost_or_another_plan(self):
+        self.stop_clock()
         plan = self.service.create_plan({"name": "Bewohnt", "days": week(BEWOHNT)})["id"]
         room = self.room()
         self.service.update_room(room, {"plan": plan})
@@ -381,6 +401,7 @@ class ThermostatTest(Base):
         self.assertEqual((self.sets()[-1], self.heater()["plan_slot"]), (auto, 1))
 
     def test_when_automatik_does_not_go_through_the_plan_counts_as_not_sent(self):
+        self.stop_clock()
         plan = self.service.create_plan({"name": "Bewohnt", "days": week(BEWOHNT)})["id"]
         room = self.room()
         self.service.update_room(room, {"plan": plan})
@@ -650,6 +671,7 @@ class ThermostatTest(Base):
         return self.heater()
 
     def test_settings_come_back_after_a_firmware_update(self):
+        self.stop_clock()
         room = self.room()
         plan = self.service.create_plan({"name": "Bewohnt", "days": week(BEWOHNT)})["id"]
         self.service.update_room(room, {"plan": plan})
@@ -766,6 +788,7 @@ class MixedRoomTest(Base):
         return f"127.0.0.1:{self.aeroflow.port} {self.aeroflow.token}\n"
 
     def test_one_room_two_kinds(self):
+        self.stop_clock()
         state = self.service.state()
         self.assertEqual([(h["kind"], h["id"]) for h in state["heaters"]],
                          [("aeroflow", "91110001"), ("zigbee", IEEE), ("zigbee", OTHER)])

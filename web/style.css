@@ -124,6 +124,18 @@ input[type="number"] { width: 72px; }
 .plan-row { display: flex; gap: 8px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
 .plan-row select { flex: 1; min-width: 140px; }
 
+/* Einrichtung › Heizpläne: wer seinen Plan bekommen hat und wer nicht, je Heizung eine Zeile */
+.sent-title { margin: 16px 0 0; font-size: 15px; }
+.sent-list { list-style: none; padding: 0; margin: 6px 0 0; font-size: 14px; }
+.sent-list li { display: flex; align-items: flex-start; gap: 0 8px; padding: 8px 0; border-top: 1px solid var(--line); }
+.sent-sign { flex: none; width: 18px; font-weight: 700; text-align: center; color: var(--muted); }
+.sent-who { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.sent-say { display: block; font-size: 13px; color: var(--muted); }
+.sent-sign.ok { color: var(--ok); }
+.sent-sign.warn { color: var(--accent); }
+.sent-sign.bad, .sent-say.bad { color: var(--danger); }
+.sent-list button { flex: none; }
+
 .state { font-size: 13px; padding: 2px 9px; border-radius: 99px; background: var(--bg); color: var(--muted); }
 .state.heating { background: var(--badge); color: var(--on-badge); font-weight: 600; }
 .tag { font-size: 12px; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
