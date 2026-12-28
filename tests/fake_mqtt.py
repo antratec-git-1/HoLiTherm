@@ -641,6 +641,7 @@ class FakeZ2M:
         self.motor: dict[str, float] = {}   # TRV-ZBT -> how far its motor has the valve open – it does not say so (_drive)
         self.calibrating: dict[str, float] = {}   # W600 -> until when (monotonic) it measures its valve
         self.calibrate_time = 0.3           # seconds „Ventil einmessen“ takes (real: a few minutes)
+        self.creeping: set[str] = set()     # W600s that open only bit by bit since then, see _w600_valve
         self.held: dict[str, dict] = {}     # W600 -> the weekly plan it has got: {day: "06:00/home, 22:00/sleep"}
         self.uploads: dict[str, list[str]] = {}   # W600 -> how its next transfers of a plan end: "success" (if not set),
                                             # "failed", "idle" (Zigbee2MQTT started anew), "" (it never says a word more)
@@ -880,7 +881,9 @@ class FakeZ2M:
 
     # the Aqara W600
     def _w600_valve(self, ieee: str, state: dict) -> float:
-        """How far a W600's valve is open now: as set in valves – else made up from its values."""
+        """How far a W600's valve is open now: as set in valves – else made up from its values. After „Einmessen“ it begins at 0
+        and opens by half a per cent in five minutes (the real one, 28.12.2026) – until it was warm enough for it once: with the
+        next temperature it opens as usual."""
         if ieee in self.valves:
             return self.valves[ieee]
         if state["system_mode"] == "off":
@@ -888,7 +891,10 @@ class FakeZ2M:
         if state["occupied_heating_setpoint"] >= 30:
             return 100.0
         gap = state["occupied_heating_setpoint"] - state["local_temperature"]
-        return 0.0 if gap <= 0 else min(100.0, round(20 + 20 * gap, 1))
+        if gap <= 0:
+            self.creeping.discard(ieee)
+            return 0.0
+        return 0.5 if ieee in self.creeping else min(100.0, round(20 + 20 * gap, 1))
 
     def _get_w600(self, ieee: str, body: dict) -> None:
         """A question to a W600: position and calibrated are read from it; Zigbee2MQTT derives running_state from the
@@ -1038,6 +1044,7 @@ class FakeZ2M:
                 elif key == "calibrate":
                     if value == "start":
                         self.calibrating[ieee] = time.monotonic() + self.calibrate_time
+                        self.creeping.add(ieee)
                         continue   # Zigbee2MQTT reports nothing for it
                     error = f"Invalid value {value} for calibrate"
                 else:
@@ -1049,6 +1056,7 @@ class FakeZ2M:
                 return
             state.clear()
             state.update(new)
+            self._w600_valve(ieee, state)   # is it warm enough for it now?
         self._values(ieee)
         if fetch is not None:
             self._w600_fetches(ieee, fetch)

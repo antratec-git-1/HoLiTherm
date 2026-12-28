@@ -867,9 +867,10 @@ class ApiTest(unittest.TestCase):
 
             def right_moment() -> None:   # it has been warm for hours, and both have measured for half an hour
                 e, now = self.service._entry("91110001"), time.time()
-                e.moment = korrektur.Moment()
+                e.moments = {None: korrektur.Moment(), sid: korrektur.Moment()}
                 for i in range(160):
-                    e.moment.look(now - 9600 + i * 60, 215, 215, True)
+                    for m in e.moments.values():
+                        m.look(now - 9600 + i * 60, 215, 215, True)
                 e.temps.clear()
                 e.temps.extend((now - 1700 + i * 60, 215, 0) for i in range(28))
                 self.service._sensor_past[sid] = deque((now - 1700 + i * 60, 20.3) for i in range(28))

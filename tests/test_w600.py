@@ -930,6 +930,260 @@ class TransferTest(OwnDeviceBase):
         self.assertEqual(self.own()["plan_runs"], True)
 
 
+class PushTest(OwnDeviceBase):
+    """After „Einmessen“ the real one began at 0 % and opened by half a per cent in five minutes (28.12.2026) – with a new
+    temperature it opens to a third at once. So the app sets it anew: ten minutes later for three minutes so low that it is warm
+    enough for it, then as before. It shows 20.5 °C and is set to 21 °C."""
+
+    LOW, BACK = {"occupied_heating_setpoint": 19}, {"occupied_heating_setpoint": 21}
+
+    def measure(self) -> None:
+        """„Einmessen“ – and all commands so far are forgotten."""
+        self.start = time.time()
+        self.service.calibrate_valve(IEEE)
+        until(lambda: self.z2m.calibrating.get(IEEE))
+        del self.z2m.commands[:]
+
+    def after(self, minutes: float) -> list[dict]:
+        """The app's look so many minutes after „Einmessen“ – what it has sent since then."""
+        self.look(self.start + minutes * 60 + 1)
+        return self.sets()
+
+    def lower_from(self, setpoint: float) -> None:
+        """Ten minutes after „Einmessen“ – it is set lower now."""
+        self.measure()
+        self.assertEqual(self.after(10), [{"occupied_heating_setpoint": setpoint - 2}])
+        del self.z2m.commands[:]
+
+    def steps(self) -> list[str]:
+        return [s["text"] for s in self.service.history.steps(datetime.now().date(), IEEE)]
+
+    def by_hand(self, **values) -> None:
+        """Set at the W600 itself, or on Zigbee2MQTT's page."""
+        self.z2m.report(IEEE, **values)
+        until(lambda: values.items() <= self.values().items())
+
+    @mock.patch.object(Service, "clock_trusted", return_value=True)   # the Verlauf writes its steps
+    def test_its_temperature_once_more(self, _):
+        self.assertIn("Danach stellt die App die Temperatur neu ein", self.service.calibrate_valve(IEEE)["message"])
+        self.measure()   # pressed once more: from then on it counts
+        self.assertEqual((self.after(9.9), self.values()["position"]), ([], 0.5))
+        self.assertEqual(self.after(10), [self.LOW])
+        self.assertEqual(self.values()["occupied_heating_setpoint"], 19)
+        h = self.heater()
+        self.assertEqual((h["setpoint"], h["mode"]), (21.0, "manual"))   # on the page it stays as it was
+        self.assertEqual(self.after(12.9), [self.LOW])
+        said = self.said(lambda: self.after(13))
+        self.assertEqual(self.sets(), [self.LOW, self.BACK])
+        self.assertIn(f"Thermostat A600 ({IEEE}): nach dem Einmessen neu eingestellt: 21 °C", said)
+        self.assertEqual((self.heater()["setpoint"], self.memo().get("push")), (21.0, None))
+        self.after(18)
+        self.assertEqual((self.values()["position"], len(self.sets())), (30, 2))   # it has opened, and that was it
+        self.assertEqual(self.steps(), ["Ventil einmessen gestartet"] * 2 + ["Nach dem Einmessen neu eingestellt: 21 °C"])
+
+    def test_how_much_lower(self):
+        """Warm enough for it: 0.5 °C below what it measures – and at least 2 °C lower, down to 5 °C."""
+        for temp, setpoint, low in ((21.5, 24, 21), (21.9, 24, 21), (17.5, 24, 17), (25, 24, 22), (18, 7, 5), (4, 20, 5)):
+            self.by_hand(local_temperature=temp, occupied_heating_setpoint=setpoint)
+            self.measure()
+            self.after(10)
+            self.assertEqual(self.after(13), [{"occupied_heating_setpoint": low}, {"occupied_heating_setpoint": setpoint}], temp)
+        self.by_hand(occupied_heating_setpoint=5)   # frost protection: it is not to heat
+        self.measure()
+        self.assertEqual((self.after(10), self.memo().get("push")), ([], None))
+
+    def test_it_runs_its_own_plan(self):
+        """The plan's temperature is not one set by hand afterwards – and one set by hand stays one."""
+        self.on_device()   # 05:59: it holds 17 °C
+        self.turns(6)
+        self.look()
+        self.measure()
+        self.after(10)
+        self.assertEqual((self.values()["override_active"], self.heater()["setpoint"]), (True, 22.0))
+        self.after(13)
+        self.assertEqual(self.sets(), [{"occupied_heating_setpoint": 20}, {"occupied_heating_setpoint": 22},
+                                       {"system_mode": "auto"}])
+        self.assertEqual((self.values()["override_active"], self.own()["plan_runs"]), (False, True))
+        self.service.set_setpoint("heater", IEEE, 24)
+        self.measure()
+        self.after(10)
+        self.after(13)
+        self.assertEqual(self.sets(), [{"occupied_heating_setpoint": 20}, {"occupied_heating_setpoint": 24}])
+        self.assertIs(self.values()["override_active"], True)
+        self.turns(22)
+        self.look()
+        self.assertEqual((self.heater()["setpoint"], self.values()["override_active"]), (17.0, False))
+
+    def test_its_plan_does_not_say_that_it_goes_on(self):
+        self.on_device()
+        self.turns(6)
+        self.look()
+        self.measure()
+        self.after(10)
+        send = w600.Thermostat._send
+
+        def silent(device, payload, **how) -> None:
+            if payload == {"system_mode": "auto"}:
+                raise w600.NoAnswer("-")
+            send(device, payload, **how)
+        with mock.patch.object(w600.Thermostat, "_send", silent):
+            self.after(13)
+        self.assertEqual((self.values()["occupied_heating_setpoint"], self.memo().get("push")), (22, None))
+        self.assertFalse(self.service._entry(IEEE).device.failed)   # with the next change of the plan it is over in any case
+
+    def test_the_plan_changes_meanwhile(self):
+        """Its own plan at the W600, or the app's change of it: that is the new temperature it needs."""
+        self.on_device()
+        self.measure()
+        self.turns(6)
+        self.look()
+        self.assertEqual((self.after(10), self.memo().get("push")), ([], None))
+        self.measure()
+        self.after(10)
+        del self.z2m.commands[:]
+        self.turns(22)   # just while it is set lower
+        self.assertEqual((self.after(10.5), self.after(13), self.heater()["setpoint"]), ([], [], 17.0))
+        self.assertIsNone(self.memo().get("push"))
+
+    def test_the_app_runs_the_plan(self):
+        """A change of the plan waits until it is as before again."""
+        self.service.send_plan(self.planned(BUNT))
+        self.look()
+        self.measure()
+        self.after(10)   # 17 °C, set 0.5 °C below …
+        self.at(6)
+        self.assertEqual(self.after(12), [{"occupied_heating_setpoint": 15}])
+        self.after(13)
+        self.after(13.5)
+        self.assertEqual(self.sets(), [{"occupied_heating_setpoint": x} for x in (15, 17, 22)])
+
+    def test_someone_sets_another_temperature(self):
+        self.measure()
+        self.by_hand(occupied_heating_setpoint=22)
+        self.assertEqual((self.after(10), self.memo().get("push")), ([], None))
+        self.lower_from(22)
+        self.by_hand(occupied_heating_setpoint=23.5)   # at the wheel, while it is set lower
+        self.assertEqual((self.after(13), self.heater()["setpoint"], self.memo().get("push")), ([], 23.5, None))
+
+    def test_the_page_while_it_is_lower(self):
+        """What someone does on the page then goes by the temperature it shows."""
+        back = [self.BACK]
+        for do, sent in ((lambda: self.service.set_setpoint("heater", IEEE, 23), back + [{"occupied_heating_setpoint": 23}]),
+                         (lambda: self.service.set_setpoint("heater", IEEE, 21), back),
+                         (lambda: self.service.set_setpoint("heater", IEEE, 19), back + [self.LOW]),
+                         (lambda: self.service.set_mode("heater", IEEE, "manual"), back),
+                         (lambda: self.service.set_mode("heater", IEEE, "off"), back + [{"system_mode": "off"}])):
+            self.by_hand(occupied_heating_setpoint=21, system_mode="heat")
+            self.lower_from(21)
+            do()
+            self.assertEqual((self.sets(), self.memo().get("push")), (sent, None))
+            self.assertEqual(self.after(13), sent)
+        self.by_hand(occupied_heating_setpoint=21, system_mode="heat")
+        self.lower_from(21)
+        self.service.set_mode("heater", IEEE, "boost", 10)
+        self.assertEqual((self.sets(), self.memo()["boost"]["back"]), (back + [{"occupied_heating_setpoint": 30}], 210))
+        self.service.set_mode("heater", IEEE, "boost_off")
+        self.assertEqual(self.heater()["setpoint"], 21.0)
+
+    def test_pressed_again_while_it_is_lower(self):
+        self.lower_from(21)
+        self.service.calibrate_valve(IEEE)
+        self.assertEqual(self.sets(), [self.BACK, {"calibrate": "start"}])
+        self.start = time.time()
+        del self.z2m.commands[:]
+        self.assertEqual((self.after(9), self.after(10)), ([], [self.LOW]))
+
+    def test_a_lost_command(self):
+        self.measure()
+        self.z2m.lost[IEEE] = 3
+        said = self.said(lambda: self.after(10))
+        self.assertIn("nach dem Einmessen kurz heruntergestellt – nicht übernommen", said)
+        self.assertEqual((self.heater()["setpoint"], self.values()["occupied_heating_setpoint"]), (21.0, 21))
+        self.service._entry(IEEE).device._retry = 0.0
+        self.assertEqual(self.after(12), [self.LOW] * 4)   # once more – also when it should be over already
+        self.z2m.lost[IEEE] = 3
+        self.after(15)
+        self.assertEqual((self.heater()["setpoint"], self.values()["occupied_heating_setpoint"]), (21.0, 19))
+        self.service._entry(IEEE).device._retry = 0.0
+        self.after(17)
+        self.assertEqual((self.sets()[4:], self.values()["occupied_heating_setpoint"]), ([self.BACK] * 4, 21))
+        self.assertIsNone(self.memo().get("push"))
+
+    def test_its_answer_comes_too_late(self):
+        """It has taken the lower one after all when the app has given up: the other one comes back nonetheless."""
+        self.measure()
+        with mock.patch.object(w600.Thermostat, "_send", side_effect=w600.NoAnswer("-")):
+            self.after(10)
+        self.service._entry(IEEE).device._retry = 0.0
+        self.by_hand(occupied_heating_setpoint=19)
+        self.assertEqual((self.heater()["setpoint"], self.after(12), self.after(13)), (21.0, [], [self.BACK]))
+
+    def test_the_app_starts_anew(self):
+        """What has to come back stands in data.json."""
+        self.lower_from(21)
+        self.service = Service(str(self.conf), str(self.tmp / "data.json"), poll_interval=3600)
+        self.service.now = lambda: self.clock
+        self.service.attach_zigbee(self.net)
+        self.service.poll_all(full=True)
+        self.assertEqual(self.heater()["setpoint"], 21.0)
+        self.assertEqual((self.after(12.9), self.after(13)), ([], [self.BACK]))
+
+    def test_a_window(self):
+        self.measure()
+        self.by_hand(window_open=True)
+        self.assertEqual((self.after(10), self.after(60)), ([], []))
+        self.by_hand(window_open=False)
+        self.assertEqual(self.after(61), [self.LOW])
+        self.after(64)
+        self.measure()
+        self.by_hand(window_open=True)
+        self.after(10)
+        self.by_hand(window_open=False)
+        self.assertEqual((self.after(121), self.memo().get("push")), ([], None))   # after two hours not any more
+
+    def test_the_plan_changes_to_just_that_temperature(self):
+        """It looks as if it were still set lower for a while – but now that is what the plan says."""
+        self.on_device()
+        self.by_hand(local_temperature=17.9)
+        for hand in (None, 24):
+            self.turns(6)
+            self.look()
+            if hand:
+                self.service.set_setpoint("heater", IEEE, hand)
+            self.measure()
+            self.assertEqual(self.after(10), [{"occupied_heating_setpoint": 17}], hand)
+            self.turns(22)
+            for minute in (1, 3, 4, 5, 6):
+                self.at(22, minute)
+                self.after(10 + minute)
+            self.assertEqual((self.heater()["setpoint"], self.own()["plan_runs"]), (17.0, True), hand)
+
+    def test_the_apps_plan_changes_to_just_that_temperature(self):
+        self.by_hand(local_temperature=17.9)
+        self.service.send_plan(self.planned(BUNT))
+        self.at(18)
+        self.look()
+        self.assertEqual(self.heater()["setpoint"], 23.0)
+        self.measure()
+        self.after(10)
+        self.at(22)
+        for minutes in (11, 13, 13.2, 14):
+            self.after(minutes)
+        self.assertEqual((self.sets(), self.heater()["setpoint"]),
+                         ([{"occupied_heating_setpoint": x} for x in (17, 23, 17)], 17.0))
+
+    def test_switched_off(self):
+        self.measure()
+        self.by_hand(system_mode="off")
+        self.assertEqual((self.after(10), self.memo().get("push")), ([], None))
+        self.by_hand(system_mode="heat")
+        self.lower_from(21)
+        self.by_hand(system_mode="off")   # at the device, while it is set lower: it comes back when it is on again
+        self.assertEqual((self.after(13), self.after(600), self.heater()["setpoint"]), ([], [], 21.0))
+        self.by_hand(system_mode="heat")
+        self.assertEqual(self.after(601), [self.BACK])
+
+
 class NewerFirmwareTest(OwnDeviceBase):
     """Zigbee2MQTT looks for a newer firmware only when a device asks: the app has it look once a day."""
 

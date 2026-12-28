@@ -41,6 +41,12 @@ Er regelt sein Ventil selbst; stellen lässt es sich nicht, position kann man nu
 zu warm bleibt (heizapp.korrektur.Even). Was sie darauf gelegt hat, zieht sie von seiner Temperatur und seiner Korrektur
 wieder ab – room_temp und temp_corr sind immer die Werte ohne diese Kleinigkeit.
 
+Nach dem Einmessen fängt er bei 0 % neu an und öffnet dann nur um etwa ein halbes Prozent in fünf Minuten: Am 28.12.2026 waren
+es nach 45 Minuten 5 %, obwohl es ihm 2,5 °C zu kühl war. Wird es ihm dagegen mit einer neuen Temperatur auf einmal zu kühl,
+geht er in weniger als anderthalb Minuten auf etwa 34 % (so jeden Morgen um 6 Uhr). Deshalb stellt die App sie nach „Einmessen“
+noch einmal ein (ab 0.5.40, bisher nur nachgespielt): Zehn Minuten später kommt für drei Minuten eine, bei der es ihm warm
+genug ist, und dann wieder die von vorher – die steht so lange auch auf der Seite und im Verlauf.
+
 Der Heizplan kommt auf den W600 selbst (ab 0.5.24), dann heizt er auch ohne den Pi nach Plan. „Senden“ gilt in der App
 sofort; danach überträgt sie ihn im Hintergrund, solange „Automatik“ läuft: erst die Temperaturen, dann alle sieben Tage.
 Zigbee2MQTT baut daraus ein kleines Paket, das der W600 sich wie eine Firmware abholt. Erst wenn er es hat, schaltet die
@@ -68,8 +74,9 @@ Tag, wie send_plan sie schickt), applied (der letzte Wechsel des Plans, der eing
 das Gerät: tries, next – oder seit wann er unterwegs ist und was: at, days, temps – oder failed), own (was das Gerät davon
 selbst hat: days, temps, frost, at), boost (bis wann, und die Temperatur danach), room (nach dem Raumfühler regeln),
 gleich („Gleichmäßig“: on, corr – seine Korrektur ohne das, was die App darauf legt, in 0,1 °C – und auf: wie viel je Sollwert
-passt), own_off (wann sie den Wochenplan ab Werk zuletzt ausgeschaltet hat), fw_asked und fw_next (wann sie zuletzt nach
-neuer Firmware gefragt hat und wann sie wieder fragt).
+passt), push (nach „Einmessen“ soll die Temperatur noch einmal eingestellt werden: seit wann – at – und welche – setpoint –, und
+solange die niedrigere gilt: low, since und by_hand), own_off (wann sie den Wochenplan ab Werk zuletzt ausgeschaltet hat),
+fw_asked und fw_next (wann sie zuletzt nach neuer Firmware gefragt hat und wann sie wieder fragt).
 """
 from __future__ import annotations
 
@@ -93,7 +100,11 @@ ATTEMPTS = 3                # … and so many attempts: it sleeps, and some comm
 POSITION_EVERY = 5 * 60     # seconds between two questions for the valve's position
 POSITION_ANSWER = 60        # seconds within which its next word is taken as the answer (it wakes every 5 seconds)
 POSITION_FRESH = 15 * 60    # seconds an answered position counts
-CALIBRATION_WATCH = 10 * 60  # seconds after „Ventil einmessen“ the app asks along how far it is
+CALIBRATION_WATCH = 10 * 60  # seconds after „Ventil einmessen“ the app asks along how far it is – then it sets the temperature
+#                             anew (_push_due): first lower …
+PUSH_LOWER, PUSH_WARM = 20, 5   # … by so much at least, and so much below what it measures (0.1 °C): warm enough for it …
+PUSH_HOLD = 3 * 60          # … for so many seconds: the real one took 13 to 75 to move its valve after a new one
+PUSH_UNTIL = 2 * 3600       # seconds after which the app no longer tries that
 BOOST_TEMP = 30.0           # °C: a boost opens the valve fully – the highest setpoint
 BOOST_MAX = 180             # minutes
 ROOM_EVERY = 15 * 60        # seconds: the room sensor's value goes out at least this often (it waits 75 minutes) …
@@ -351,6 +362,10 @@ class Thermostat:
         n = round(corr - plain) if corr is not None and plain is not None else 0
         return n if abs(n) <= korrektur.NUDGE_MOST else 0
 
+    def _setpoint(self, memo: dict, values: dict) -> int | None:
+        """Its setpoint (0.1 °C) – while the app has set it lower for a few minutes, the one that comes back."""
+        return memo["push"]["setpoint"] if self._lowered(memo, values) else _tenths(values.get("occupied_heating_setpoint"))
+
     def _translate(self, st: dict) -> dict:
         v, device, memo = st["values"], st["device"] or {}, self.memo.get()
         mode, left = v.get("system_mode"), self._boost_left(memo)
@@ -359,8 +374,8 @@ class Thermostat:
                               _tenths(v.get("local_temperature_calibration")))
         return {
             "room_temp": None if shown is None else shown - nudge,
-            "setpoint": _tenths(v.get("occupied_heating_setpoint")),
-            "manual_sp": _tenths(v.get("occupied_heating_setpoint")),
+            "setpoint": self._setpoint(memo, v),
+            "manual_sp": self._setpoint(memo, v),
             "heater_state": 1 if v.get("running_state") == "heat" else 0,
             "operating_mode": (OFF if mode == "off" else 2 if left else 1 if plan_runs else 0)
             if mode in ("off", "heat", "auto") else None,
@@ -524,6 +539,9 @@ class Thermostat:
         tenths = int(round(int(value) / step)) * step
         if not low <= tenths <= high:
             raise DeviceError(f"{name}: {value} liegt außerhalb von {low / 10:g} … {high / 10:g} °C")
+        if key == "occupied_heating_setpoint":
+            with self._mode:
+                self._push_over()
         memo = self.memo.get()
         if name == "temp_corr" and isinstance(memo.get("gleich"), dict) and _number(memo["gleich"].get("corr")) is not None:
             self._correct(tenths, low, high)
@@ -575,6 +593,7 @@ class Thermostat:
         """manual, auto (by its plan: its own one if it has it, else the app runs it), boost, boost_off, off – as
         heizapp.trv.Thermostat.set_mode."""
         with self._mode:
+            self._push_over()
             memo, values = self.memo.get(), self._values()
             on = {} if values.get("system_mode") == "heat" else {"system_mode": "heat"}
             if mode == "manual":
@@ -664,10 +683,78 @@ class Thermostat:
 
     def calibrate(self) -> None:
         """„Ventil einmessen“: the W600 moves its valve once fully open and closed to learn its way (it says how far
-        it is in calibrated – the app asks along for a while). Zigbee2MQTT reports no value for it: nothing to wait for."""
-        if self.net.send(self.ieee, {"calibrate": "start"}) is None:
-            raise NoAnswer(self.net.problem() or "Keine Verbindung zu Zigbee2MQTT.")
-        self._calibrating_until = time.time() + CALIBRATION_WATCH
+        it is in calibrated – the app asks along for a while). Zigbee2MQTT reports no value for it: nothing to wait for.
+        Afterwards the app sets its temperature anew (_push_due)."""
+        with self._mode:
+            self._push_over()
+            if self.net.send(self.ieee, {"calibrate": "start"}) is None:
+                raise NoAnswer(self.net.problem() or "Keine Verbindung zu Zigbee2MQTT.")
+            now, setpoint = time.time(), _tenths(self._values().get("occupied_heating_setpoint"))
+            self._calibrating_until = now + CALIBRATION_WATCH
+            self.memo.put(push={"at": now, "setpoint": setpoint} if setpoint is not None else None)
+
+    def measuring(self) -> bool:
+        """Is „Ventil einmessen“ under way, or is it still to get its temperature anew? What it shows meanwhile does not count."""
+        return isinstance(self.memo.get().get("push"), dict)
+
+    # after that: its temperature once more, so that it opens its valve as far as with a new one
+    def _push_due(self, memo: dict, now: float, values: dict) -> Job | None:
+        """Is it time to set it lower? Not if it has had another temperature since – by a hand, the plan, a boost –, that does the
+        same, nor if it is off: then it gets one with the next change."""
+        push = memo.get("push")
+        if not isinstance(push, dict) or self._lowered(memo, values):   # switched off meanwhile: back when it is on again
+            return None
+        since = now - push["at"]
+        if values.get("system_mode") == "off" or _tenths(values.get("occupied_heating_setpoint")) != push["setpoint"] \
+                or not 0 <= since < PUSH_UNTIL:
+            self.memo.put(push=None)
+            return None
+        if since < CALIBRATION_WATCH or values.get("window_open") is True:
+            return None
+        return Job("nach dem Einmessen kurz heruntergestellt", lambda: self._push_lower(now), quiet=True)
+
+    def _push_lower(self, now: float) -> str | None:
+        with self._mode:
+            push, values = self.memo.get().get("push"), self._values()
+            if not isinstance(push, dict):
+                return ""
+            back, own = push["setpoint"], _tenths(values.get("local_temperature"))
+            low = max(WRITABLE["setpoint"][1], min(back - PUSH_LOWER, back if own is None else own // 5 * 5 - PUSH_WARM))
+            if low >= back:   # frost protection: it is not to heat
+                self.memo.put(push=None)
+                return ""
+            # noted before it goes out: should the app stop now, it knows afterwards what has to come back
+            self.memo.put(push={**push, "low": low, "since": now, "by_hand": values.get("override_active") is True})
+            self._send({"occupied_heating_setpoint": low / 10}, only={"occupied_heating_setpoint": back / 10})
+
+    @staticmethod
+    def _lowered(memo: dict, values: dict) -> bool:
+        """The app has set it lower for a few minutes (_push_lower), and nobody has set it otherwise since."""
+        push = memo.get("push")
+        return isinstance(push, dict) and push.get("low") is not None \
+            and _tenths(values.get("occupied_heating_setpoint")) == push["low"]
+
+    def _push_back(self) -> str | None:
+        with self._mode:
+            return None if self._push_over() else ""
+
+    def _push_over(self) -> bool:
+        """Is it set lower just now, the temperature from before comes back – also before anything else is set. (With self._mode
+        held.)"""
+        memo, values = self.memo.get(), self._values()
+        if not self._lowered(memo, values):
+            return False
+        push = memo["push"]
+        # what someone has set by hand holds until the plan's next change – has there been one in these minutes?
+        by_hand = push["by_hand"] and not (memo.get("plan") and self._point(memo, values)[0] != memo.get("applied"))
+        self._send({"occupied_heating_setpoint": push["setpoint"] / 10}, only={"occupied_heating_setpoint": push["low"] / 10})
+        self.memo.put(push=None)
+        if values.get("system_mode") == "auto" and not by_hand:
+            try:   # its plan goes on. Should it not say so: with the plan's next change it does in any case
+                self._send({"system_mode": "auto"}, expect={"system_mode": "auto", "override_active": False})
+            except NoAnswer:
+                pass
+        return True
 
     def use_room(self, temp: float | None) -> None:
         """Regulate by the room sensor (temp: its value now, °C) – or, with None, by the W600's own sensor again."""
@@ -721,6 +808,10 @@ class Thermostat:
     def _due(self, memo: dict, now: float, room_temp: float | None, st: dict) -> Job | None:
         """What tick() has to write now – the most urgent first."""
         values, boost = st["values"], memo.get("boost")
+        if self._lowered(memo, values) and values.get("system_mode") != "off":   # nothing else until it is back again
+            push = memo["push"]
+            return None if 0 <= now - push["since"] < PUSH_HOLD else \
+                Job(f"nach dem Einmessen neu eingestellt: {_deg(push['setpoint'] / 10)}", self._push_back)
         if isinstance(boost, dict) and now >= (_number(boost.get("until")) or 0):
             return Job("Boost vorbei", self._end_boost)
         if self._own_plan_due(memo, values):
@@ -729,8 +820,8 @@ class Thermostat:
             return Job("eigener Wochenplan ausgeschaltet", self._own_plan_off)
         plan = memo.get("plan") and not boost
         return (self._plan_due(memo, now, values) if plan else None) or (self._transfer_due(memo, now, st) if plan else None) \
-            or self._room_due(memo, now, room_temp, values) or self._even_due(memo, now, room_temp, st) \
-            or self._firmware_due(memo, now, values)
+            or self._push_due(memo, now, values) or self._room_due(memo, now, room_temp, values) \
+            or self._even_due(memo, now, room_temp, st) or self._firmware_due(memo, now, values)
 
     # the plan: the app sets each change – or the W600 does it itself, and the app looks whether it did
     def _plan_due(self, memo: dict, now: float, values: dict) -> Job | None:

@@ -260,10 +260,12 @@ wartet die App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als 
 - **Kalibrieren, sobald es passt** (ab 0.5.38): Nachts und beim Aufheizen misst eine Heizung ganz anders als am Tag –
   wer dann kalibriert, verstellt sie womöglich. Nach einem Raumfühler kalibriert die App deshalb erst, wenn drei Dinge
   zusammenkommen: Der Raum ist seit zweieinhalb Stunden warm, in der letzten Stunde wurde nichts umgestellt (auch kein
-  Fenster offen, kein Boost, keine Absenkung), und der Heizkörper hat in dieser Stunde geheizt. Passt es schon, wenn man
-  drückt, gilt die neue Korrektur sofort. Sonst merkt die App es sich und stellt sie von selbst ein, auch nach einem
-  Neustart. Bei der Heizung steht so lange, worauf sie wartet und bis wann es wohl soweit ist; **Nicht mehr warten**
-  (unter „Kalibrieren“) beendet es.
+  Fenster offen, kein Boost, keine Absenkung, kein Ventil eingemessen), und der Heizkörper hat in dieser Stunde geheizt.
+  Passt es schon, wenn man drückt, gilt die neue Korrektur sofort. Sonst merkt die App es sich und stellt sie von selbst
+  ein, auch nach einem Neustart. Bei der Heizung steht so lange, worauf sie wartet und bis wann es wohl soweit ist;
+  **Nicht mehr warten** (unter „Kalibrieren“) beendet es.
+  Ob der Raum warm ist, sagt ab 0.5.40 auch der Raumfühler, nach dem kalibriert wird: Zeigt ein Thermostat viel zu
+  wenig, kommt es selbst nie auf seine Temperatur, und die App hätte vergeblich gewartet.
   Wird es vorher abgesenkt oder ausgeschaltet, nimmt sie die letzte halbe Stunde, in der bis auf die zweieinhalb Stunden
   alles passte, ebenso nach einem Tag. Einen Fühler aus einem anderen Raum legt man zuerst dorthin und drückt dann: Es
   zählt nur, was er danach misst. Hat es mit ihm einen Tag lang nicht gepasst, gibt die App auf und sagt es im Verlauf.
@@ -1065,11 +1067,17 @@ mit diesen Unterschieden:
   0.0.0_3452 das kann, ist nicht bekannt. Auf eine Korrektur reagiert sein Ventil laut denselben Nutzern: Dann hilft es,
   ihn nach dem Raumfühler zu kalibrieren.
 - **Ventil einmessen:** Nach dem Anbau oder wenn er nicht richtig regelt: Der W600 fährt sein Ventil einmal ganz auf
-  und zu. Das dauert ein paar Minuten, und er brummt dabei; danach steht dort „eingemessen“.
+  und zu. Das dauert ein paar Minuten, und er brummt dabei; danach steht dort „eingemessen“. Der echte fing danach am
+  28.12.2026 bei 0 % an und öffnete in 45 Minuten nur auf 5 %, obwohl es ihm 2,5 °C zu kühl war. Auf eine neue
+  Temperatur dagegen geht er in ein, zwei Minuten auf ein Drittel. Ab 0.5.40 stellt die App sie deshalb neu ein: zehn
+  Minuten nach dem Drücken für drei Minuten so niedrig, dass es ihm warm genug ist, dann wieder wie vorher. Das sieht
+  man nur an seiner Anzeige; auf der Seite und im Verlauf bleibt die richtige stehen. Stellt in den zehn Minuten jemand
+  oder der Plan eine andere ein, ist es nicht nötig; bei offenem Fenster wartet die App.
 - **Kalibrieren** geht in Schritten von 0,1 °C bis ±5 °C, ab 0.5.36 auch nach einem bestimmten Raumfühler und mit
   „Laufend nachstellen“ wie bei den SONOFF-Thermostaten – solange er nach seinem eigenen Fühler regelt. Er meldet seine
   Temperatur nur in halben Grad; genauer wird der Vergleich damit nicht. Auch bei ihm wartet die App ab 0.5.38, bis es
-  passt.
+  passt. Als geheizt zählt bei ihm ab 0.5.40 erst, wenn das Ventil mindestens 20 % offen ist: So weit war der echte
+  in fünf Tagen immer, wenn er heizte; mit 5 bis 11 % nach dem Einmessen wurde es an ihm noch kälter.
 - **Befehle:** Er schläft und fragt nur etwa alle 5 Sekunden nach Neuem; manche Befehle gehen dabei verloren. Die App
   schickt einen Befehl deshalb bis zu dreimal, bis Zigbee2MQTT den neuen Wert meldet; sonst sagt sie, dass er nicht
   geantwortet hat. Einen Wechsel des Plans, der nicht ankam, versucht sie nach 2 Minuten noch einmal.
@@ -1093,7 +1101,8 @@ mit diesen Unterschieden:
   20 °C. Auf die Frage nach neuer Firmware kam „keine da“.
 - **Nur simuliert geprüft** (`tests/test_w600.py`): das Nachsehen und der Boost ohne den Pi, das Einspielen einer
   Firmware, dass die App den Wochenplan ab Werk von selbst ausschaltet, Regeln nach dem Raumfühler, „Ventil einmessen“
-  und Kalibrieren; ebenso „Gleichmäßig“ und „Laufend nachstellen“ (`tests/test_korrektur.py`).
+  mit dem Neu-Einstellen danach und Kalibrieren; ebenso „Gleichmäßig“ und „Laufend nachstellen“
+  (`tests/test_korrektur.py`).
 
 ### Wird es nicht warm?
 
@@ -2244,7 +2253,11 @@ was in welcher Nachricht hinausgeht, Fehlschläge und das Aufgeben, ein Plan ode
 ein verlorener Auftrag neben der alten Erfolgsmeldung; dann sein eigenes Umschalten, ein ausgebliebener Wechsel, eine
 Änderung von Hand kurz danach, die App war weg, Aus und Ein am Gerät, Boost ohne den Pi, ein Firmware-Update – und die
 tägliche Frage nach neuer Firmware. Ob der echte W600 einen Plan so annimmt und danach umschaltet, wie schnell er
-antwortet und wie oft er Befehle verliert, prüfen die Tests nicht.
+antwortet und wie oft er Befehle verliert, prüfen die Tests nicht. Ab 0.5.40 auch das Neu-Einstellen nach dem Einmessen,
+mit einem W600, der danach so langsam öffnet wie der echte: wie weit und wie lange die App ihn niedriger stellt, dass
+sein Heizplan weiterläuft und eine Änderung von Hand bleibt, was geschieht, wenn in der Zeit jemand etwas anderes
+einstellt, der Plan wechselt, ein Fenster aufgeht, ein Befehl verloren geht oder die App neu startet. Ob der echte
+danach wirklich gleich weit öffnet, prüfen die Tests nicht.
 Das Kalibrieren nach einem bestimmten Raumfühler, „Laufend nachstellen“ und „Gleichmäßig“ beim Aqara W600 (ab 0.5.36)
 prüft `tests/test_korrektur.py`: die Regeln mit erfundenen Temperaturen; dazu gerechnete Räume, in denen das Thermostat
 umso mehr zu viel zeigt, je wärmer sein Heizkörper ist, und ein W600, der so träge nachregelt wie der echte – mild und
@@ -2257,8 +2270,9 @@ Ab 0.5.38 prüft er auch „Kalibrieren, sobald es passt“: wann es passt und w
 Korrektur damit besser sitzt als ohne zu warten, wann immer man drückt; in der App mit nachgespielten Geräten das
 Drücken zur falschen und zur richtigen Zeit, noch einmal und mit einem anderen Fühler, einen Fühler aus einem anderen
 Raum, die Absenkung vorher, einen Tag ohne passenden Moment, das Beenden, einen Befehl, der verloren geht, eine
-Korrektur, die das Gerät nicht kann, ein Firmware-Update und den Neustart, auch nachts. Dass die App an einem echten
-Thermostat wartet und danach die richtige Korrektur einstellt, prüfen die Tests nicht.
+Korrektur, die das Gerät nicht kann, ein Firmware-Update und den Neustart, auch nachts. Ab 0.5.40 auch ein W600, der
+3 °C zu wenig zeigt: Der ausgesuchte Raumfühler sagt, ob es warm ist, nicht ein anderer im selben Raum. Dass die App an
+einem echten Thermostat wartet und danach die richtige Korrektur einstellt, prüfen die Tests nicht.
 „Wird nicht wärmer“ und „Kühler als eingestellt“ (ab 0.5.37) prüft `tests/test_kalt.py`: die Regeln mit erfundenen
 Temperaturen; dazu ein gerechneter Raum mit Heizkörper, mild und kalt, mit „Gleichmäßig“ und ab Werk – solange die
 Heizung läuft, meldet sich nichts, bleibt das warme Wasser aus, kommt die Meldung am selben Tag. In der App mit

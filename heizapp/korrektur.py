@@ -18,6 +18,12 @@ im Schnitt 0,16 °C neben dem, was am Tag gepasst hätte, und nie mehr als 0,4 �
 Wird vorher abgesenkt (ein Bad, das nur zwei Stunden warm ist), nimmt sie die letzte halbe Stunde, in der bis auf die zwei
 Stunden alles passte; ebenso, wenn es einen Tag lang nicht passt.
 
+Ob es im Raum erst warm wird, sagt nicht das Thermostat allein (ab 0.5.40): Am 28.12.2026 zeigte ein Aqara W600 3 °C weniger,
+als es im Raum war. Er kam nicht an seinen Sollwert, und die App hätte vergeblich darauf gewartet – gerade bei ihm fehlte die
+Korrektur. Zu kühl ist es deshalb nur, wenn auch der Raumfühler das sagt, nach dem kalibriert wird. Zu warm sagt das Thermostat
+allein: Dann heizt es nicht. Und beim W600 zählt erst als geheizt, wenn er 20 % offen ist: So weit war er in fünf Tagen immer,
+wenn er heizte. Als er nach dem Einmessen nur langsam öffnete (heizapp.w600), wurde es an ihm bis 11 % noch kälter.
+
 „Laufend nachstellen“ (Follow) – für ein SONOFF und den Aqara W600, nach einem Raumfühler, den man beim Kalibrieren aussucht:
 Jede Minute vergleicht die App, was beide messen. Es zählen nur ruhige Minuten: der Sollwert blieb seit einer Stunde, kein
 Fenster offen, kein Boost, nicht aus, und das Thermostat ist höchstens 1 °C vom Sollwert weg. Die Absenkung in der Nacht
@@ -57,6 +63,7 @@ HALF_HOUR = 1800     # seconds in which everything has to fit: over so long both
 WARM_FOR = 2 * 3600  # … after so many in which it was already warm: right after heating up the radiator is much hotter
 HOLDS = 3600         # seconds mode, setpoint and window have to have stayed as they are
 NEAR = 10            # 0.1 °C: a heater this much cooler than set still heats up, one this much warmer does not heat
+W600_OPENS = 20      # per cent: a W600 that heats is open at least that far – with a few per cent it gets colder there
 RADIATOR = 3600      # seconds after which a radiator that no longer heats counts as cold
 LOOK_GAP = 900       # seconds between two looks after which nothing is known about the time before
 PATIENCE = 24 * 3600   # seconds after which the best half hour so far has to do
@@ -92,6 +99,7 @@ KEEP = 12            # setpoints the app keeps a value for at most
 
 # why it does not fit just now (Moment.why) – for the page
 WHY = {"offen": "Ein Fenster ist offen.",
+       "einmessen": "Das Ventil wird eingemessen.",
        "boost": "Der Boost läuft.",
        "aus": "Es ist ausgeschaltet.",
        "urlaub": "Der Urlaub läuft.",
@@ -111,12 +119,12 @@ def _tenths(value) -> int | None:
 
 class Moment:
     """Is this the moment to compare a heater with a room sensor? One look() a minute. rows: its entries of today in the Verlauf
-    (heizapp.history), so that the app knows it right after a restart as well."""
+    (heizapp.history), so that the app knows it right after a restart as well – with what the room sensors said then (raum)."""
 
     def __init__(self, rows=(), now: float = 0.0):
         self.why: str | None = "neu"       # why it does not fit (a key of WHY) – None: it does
         self.since: float | None = None    # since when it has fitted
-        self._warm: float | None = None    # since when it is not NEAR too cold
+        self._warm: float | None = None    # since when it is not NEAR too cold there
         self._state, self._held = None, 0.0   # what it is set to and what stops it, and since when
         self._heated: float | None = None  # when it last heated
         self._first = self._last = None    # the first and the last look without a gap between them
@@ -124,12 +132,17 @@ class Moment:
         for r in sorted(rows, key=lambda r: r["t"]):
             if _tenths(r["ist"]) is not None and _tenths(r["soll"]) is not None and r["da"]:
                 self.look(min(now, r["t"] + 300), r["ist"], r["soll"], bool(r["heizt"] or r["ventil"]),
-                          "offen" if r["fenster"] else None)
+                          "offen" if r["fenster"] else None, r.get("raum", ()))
 
-    def look(self, now: float, temp: int, setpoint: int, heating: bool, stop: str | None = None) -> None:
-        """temp, setpoint in 0.1 °C, heating: water flows (the heater is on), stop: window, boost, off or holiday (as in WHY)."""
+    def look(self, now: float, temp: int, setpoint: int, heating: bool, stop: str | None = None, rooms=()) -> None:
+        """temp, setpoint in 0.1 °C, heating: water flows (the heater is on), stop: window, boost, off … (as in WHY), rooms:
+        what the room sensors say that tell whether it is warm (0.1 °C, None: nothing just now) – the warmest counts."""
+        said = [x for x in rooms if x is not None]
+        cold = setpoint - max(temp, *said) >= NEAR if said else setpoint - temp >= NEAR
         if self._last is None or not 0 <= now - self._last <= LOOK_GAP:
             self._first, self._state, self._warm, self._heated, self.since = now, None, None, None, None
+        elif cold and rooms and not said:   # the heater alone may show much too little: for LOOK_GAP nobody knows it, as
+            return                          # right after the app's start – after that it goes by the heater alone
         self._last = now
         if (setpoint, stop) != self._state:
             self._state, self._held = (setpoint, stop), now
@@ -139,13 +152,12 @@ class Moment:
         if holds and stop is None:
             self._tops = {h: t for h, t in self._tops.items() if 0 <= hour - h <= 24}
             self._tops[hour] = setpoint   # another one holds an hour later at the earliest
-        cooler = setpoint - temp
-        if cooler >= NEAR:
+        if cold:
             self._warm = None
         elif self._warm is None:
             self._warm = now
         self.why = stop if stop else "abgesenkt" if self._tops and setpoint < max(self._tops.values()) - LOWERED else \
-            "kühl" if cooler >= NEAR else "warm" if -cooler >= NEAR else \
+            "kühl" if cold else "warm" if temp - setpoint >= NEAR else \
             ("neu" if self._held == self._first else "geändert") if not holds else \
             "kalt" if self._heated is None or now - self._heated > RADIATOR else None
         self.since = None if self.why else now if self.since is None else self.since

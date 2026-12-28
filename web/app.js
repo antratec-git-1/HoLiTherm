@@ -5445,7 +5445,8 @@ function w600HTML(h) {
     <dt>Regelt nach</dt><dd><div class="segmented fit" role="group" aria-label="Regelt nach">${button(!w.room, false,
       "eigenem Fühler")}${button(w.room, true, "Raumfühler")}</div><div class="segmented-text muted">${esc(source)}</div></dd>
     <dt>Ventil einmessen</dt><dd>${calibrated}<button class="small" data-action="w600-calibrate" ${off}>Einmessen</button>
-      <span class="muted">· nach dem Anbau oder wenn er nicht richtig regelt – er fährt das Ventil einmal ganz auf und zu</span></dd>`;
+      <span class="muted">· nach dem Anbau oder wenn er nicht richtig regelt – er fährt das Ventil einmal ganz auf und zu. Zehn
+      Minuten später stellt ihn die App für drei Minuten niedriger, damit er danach richtig öffnet</span></dd>`;
 }
 
 async function w600Action(heaterId, path, body) {   // „Regelt nach“ and „Einmessen“ of a W600

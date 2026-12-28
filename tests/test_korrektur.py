@@ -81,10 +81,11 @@ class Looks:
     def now(self) -> float:
         return 1e9 + self.minute * 60
 
-    def go(self, minutes: int, temp: int = 210, setpoint: int = 210, heating: bool = True, stop: str | None = None) -> bool:
+    def go(self, minutes: int, temp: int = 210, setpoint: int = 210, heating: bool = True, stop: str | None = None,
+           rooms=()) -> bool:
         for _ in range(minutes):
             self.minute += 1
-            self.m.look(self.now(), temp, setpoint, heating, stop)
+            self.m.look(self.now(), temp, setpoint, heating, stop, rooms)
         return self.m.fits(self.now())
 
     def words(self) -> str:
@@ -173,6 +174,49 @@ class MomentTest(unittest.TestCase):
         self.assertFalse(t.go(30))
         self.assertTrue(t.go(1))
 
+    def test_the_room_sensor_has_a_say(self):
+        """As on 28.12.2026: an Aqara shows 21.5 °C, set to 24 °C, but in the room it is 24.6 °C: it is not only getting warm."""
+        t = Looks()
+        self.assertFalse(t.go(150, 215, 240))
+        self.assertEqual(t.words(), "Der Raum wird erst warm.")   # there is no room sensor
+        t.go(1, 215, 240, rooms=[246])
+        self.assertEqual((t.words(), t.wait()), ("Der Raum ist gerade erst warm geworden.", 150))
+        self.assertFalse(t.go(149, 215, 240, rooms=[246]))
+        self.assertTrue(t.go(1, 215, 240, rooms=[246]))
+        self.assertTrue(t.go(1, 215, 240, rooms=[200, 231, None]))   # less than 1 °C counts as warm, and the warmest counts
+        self.assertFalse(t.go(1, 215, 240, rooms=[200, 230]))
+        self.assertEqual((t.words(), t.wait()), ("Der Raum wird erst warm.", None))
+        self.assertFalse(t.go(150, 215, 240, rooms=[231]))
+        self.assertTrue(t.go(1, 215, 240, rooms=[231]))
+
+    def test_a_silent_room_sensor(self):
+        """Right after the app's start, say: nobody knows whether it is warm, if the thermostat alone says that it is not. For a
+        quarter of an hour that changes nothing."""
+        t = Looks()
+        t.go(200, 215, 240, rooms=[246])
+        self.assertTrue(t.go(14, 215, 240, rooms=[None]))
+        self.assertTrue(t.go(1, 215, 240, rooms=[246]))
+        t.go(15, 215, 240, rooms=[None, None])
+        self.assertFalse(t.go(1, 215, 240, rooms=[None, 246]))
+        self.assertEqual((t.m.why, t.wait()), ("neu", 150))
+        t = Looks()
+        t.go(200, rooms=[205])
+        self.assertTrue(t.go(300, rooms=[None]))   # the thermostat itself says that it is warm
+        t = Looks()
+        t.go(200, 215, 240, rooms=[246])
+        for _ in range(3):   # its battery is empty: from then on it goes by the thermostat alone
+            t.go(20, 215, 240, rooms=[None])
+            self.assertEqual((t.words(), t.wait()), ("Der Raum wird erst warm.", None))
+
+    def test_the_room_sensor_alone_stops_nothing(self):
+        """A thermostat that shows 1 °C too much is warm enough when it says so: that is why it is to be calibrated. And when it
+        is too warm for it, it does not heat."""
+        t = Looks()
+        self.assertTrue(t.go(151, rooms=[190]))
+        self.assertTrue(t.go(1, rooms=[235]))
+        self.assertFalse(t.go(1, 220, rooms=[205]))
+        self.assertEqual(t.words(), "Es ist wärmer als eingestellt.")
+
     def test_what_counts_as_lowered(self):
         """More than 2 °C below the highest setpoint of the last day that held for an hour."""
         for before, fits in ((230, True), (231, False)):
@@ -215,6 +259,9 @@ class MomentTest(unittest.TestCase):
         for n, change in ((3, {"fenster": 40}), (20, {"soll": 230}), (25, {"ist": 199})):
             changed = [r if i != n else {**r, **change} for i, r in enumerate(rows)]
             self.assertFalse(korrektur.Moment(changed, now).fits(now), change)
+        low = [{**r, "ist": 185} for r in rows]   # it shows too little: then the room sensor says it (raum)
+        for rooms, fits in (([205], True), ([200], False), ([None], False), ([], False), ([None, 205], True)):
+            self.assertEqual(korrektur.Moment([{**r, "raum": rooms} for r in low], now).fits(now), fits, rooms)
         self.assertFalse(korrektur.Moment([{**r, "ventil": 0} for r in rows], now).fits(now))
         self.assertTrue(korrektur.Moment([{**r, "ventil": None, "heizt": 60} for r in rows], now).fits(now))   # an AeroFlow
         for silent, fits in (((3, 4), True), ((3, 4, 5), False)):   # a quarter of an hour without an answer – or longer
@@ -949,6 +996,7 @@ class LaterTest(Base):
         """The rule itself has its own tests (MomentTest); here is what the app tells it."""
         self.press()
         self.warm(hours=.6)
+        self.say(HERE, temperature=20.0)   # it says so, too, when the thermostat says that it is getting warm
         for change, back, why in (
                 ({"system_mode": "off"}, {"system_mode": "heat"}, "Es ist ausgeschaltet."),
                 ({"temporary_mode_mode": "boost"}, {"temporary_mode_mode": "disabled"}, "Der Boost läuft."),
@@ -963,6 +1011,7 @@ class LaterTest(Base):
             self.minute()
             self.assertNotEqual(self.waits(), why)
         self.assertEqual(self.waits(), "In der letzten Stunde wurde etwas umgestellt, oder ein Fenster war offen.")
+        self.say(HERE, temperature=20.5)
         for sees in ({"running_state": "idle"},   # what the valve does is known – or not
                      {"running_state": "idle", "smart_temperature_control": "ON"}):
             self.warm()
@@ -1056,6 +1105,7 @@ class LaterTest(Base):
         self.press()
         self.warm(hours=1.2)
         self.say(SONOFF, local_temperature=19.5)
+        self.say(HERE, temperature=18.5)
         self.minute(5)
         self.assertEqual((self.corrections(), self.waits()), ([], "Der Raum wird erst warm."))
         self.later(20 * 3600)
@@ -1070,6 +1120,7 @@ class LaterTest(Base):
         self.minute(2)
         self.assertEqual((self.corrections(), bool(self.waits())), ([-1.0, 0], True))   # there was none: it goes on waiting
         self.say(SONOFF, local_temperature=21.5)
+        self.say(HERE, temperature=20.5)
         self.warm(hours=1.1)
         self.assertEqual(self.corrections(), [-1.0, 0, -1.0])
 
@@ -1270,10 +1321,153 @@ class LaterTest(Base):
         self.service = self.make_service()
         with mock.patch.object(Service, "_record"):
             self.minute(5)
-            self.assertIsNone(self.service._entry(SONOFF).moment)
+            self.assertEqual(self.service._entry(SONOFF).moments, {})
             self.service._started -= 180
             self.minute()
-        self.assertEqual(self.service._entry(SONOFF).moment.why, "neu")
+        self.assertEqual({by: m.why for by, m in self.service._entry(SONOFF).moments.items()}, {None: "neu", HERE: "neu"})
+
+
+class TooLittleTest(Base):
+    """An Aqara that shows 3 °C less than the room sensor beside it, as the real one on 28.12.2026: it never gets as warm as set –
+    and needs the calibration all the more. It begins at eight in the morning."""
+
+    def setUp(self):
+        super().setUp()
+        morning = datetime.combine(datetime.now().date() + timedelta(days=1), clock(8))
+        self.later(morning.timestamp() - time.time())
+        self.service.update_sensor(THERE, {"room": self.diele})
+        self.say(THERE, temperature=21.4)
+        self.say(W600, local_temperature=18.5)   # set to 21 °C
+        self.z2m.valves[W600] = 24
+        self.go(2)
+
+    def go(self, minutes: int) -> None:
+        """So many minutes later – the app looks whether it fits, and every ten it asks how far the valve is open."""
+        e = self.service._entry(W600)
+        for i in range(minutes):
+            if i % 10 == 0:
+                self.later(0)
+                e.device._position_asked = 0
+                self.service._w600_tick()
+                until(lambda: not e.device._busy)
+                time.sleep(0.02)
+                self.assertEqual(e.device.opening(), self.z2m.valves[W600])
+            self.minute()
+
+    def press(self, sensor: str = THERE) -> str:
+        return self.service.calibrate(W600, {"sensor": sensor})["message"]
+
+    def why(self) -> str | None:
+        later = self.heater(W600)["later"]
+        return later and later["why"]
+
+    def test_the_room_sensor_says_that_it_is_warm(self):
+        self.assertIn("voraussichtlich bis 10:35 Uhr. Gerade: Die App muss erst eine Stunde lang zusehen.", self.press())
+        self.go(148)
+        self.assertEqual((self.corrections(W600), self.why()), ([], "Die App misst."))
+        self.go(3)
+        self.assertEqual((self.corrections(W600), self.why(), self.heater(W600)["temp_corr"]), ([2.9], None, 2.9))
+
+    def test_the_room_really_gets_warm_only_now(self):
+        self.say(THERE, temperature=20.0)
+        self.press()
+        self.go(160)
+        self.assertEqual((self.corrections(W600), self.why()), ([], "Der Raum wird erst warm."))
+        self.say(THERE, temperature=20.1)
+        self.go(2)
+        self.assertEqual(self.why(), "Der Raum ist gerade erst warm geworden.")
+
+    def test_only_the_chosen_one_counts(self):
+        """Another room sensor in the room lies in a cool corner – or in the sun."""
+        self.service.update_sensor(HERE, {"room": self.diele})
+        self.say(HERE, temperature=19.0)
+        self.press(HERE)
+        self.go(151)
+        self.assertEqual((self.corrections(W600), self.why()), ([], "Der Raum wird erst warm."))
+        c = self.service.calibration_choices(W600)
+        self.assertEqual({s["name"]: (s["now"], s["why"], s["correction"]) for s in c["sensors"]},
+                         {"Regal": (False, "Der Raum wird erst warm.", None), "Wandern": (True, None, 2.9)})
+        self.assertIsNone(c["why"])   # one's own thermometer: the warmest in the room says that it is warm
+        self.press()
+        self.assertEqual(self.corrections(W600), [2.9])   # by the other one it fits at once
+
+    def test_the_valve_is_measured_meanwhile(self):
+        """„Einmessen“ shuts the valve for a while, and afterwards the app sets it lower for some minutes: what it shows then does
+        not count, nor for an hour after that."""
+        e = self.service._entry(W600)
+        self.go(151)
+        self.service.calibrate_valve(W600)
+        self.go(1)
+        self.assertIn("Gerade: Das Ventil wird eingemessen.", self.press())
+        self.service.poll_all()
+        self.assertTrue(e.steady[3])   # for „Laufend nachstellen“ these minutes do not count either
+        before = e.steady_since
+        self.go(10)
+        self.go(1)                     # now it is set lower
+        self.assertEqual(self.net.thermostat(W600)["values"]["occupied_heating_setpoint"], 18)
+        self.assertEqual((self.why(), self.heater(W600)["setpoint"]), ("Das Ventil wird eingemessen.", 21.0))
+        self.go(10)
+        self.go(1)                     # … and back again
+        self.assertEqual(self.why(), "In der letzten Stunde wurde etwas umgestellt, oder ein Fenster war offen.")
+        self.service.poll_all()
+        self.assertGreater(e.steady_since, before)
+        self.go(89)
+        self.assertEqual((self.corrections(W600), self.why()), ([], "Die App misst."))
+        self.go(3)
+        self.assertEqual((self.corrections(W600), self.why()), ([2.9], None))
+
+    def test_a_valve_that_is_hardly_open(self):
+        """When the real one heats it is open 20 % and more; up to 11 % it got colder there."""
+        self.go(151)
+        self.z2m.valves[W600] = 19
+        self.go(58)
+        self.press()
+        self.assertEqual(self.corrections(W600), [2.9])   # for an hour the radiator is warm enough
+        self.service.calibrate(W600, {"correction": 0})
+        self.say(W600, local_temperature=18.5)
+        self.go(5)
+        self.press()
+        self.assertEqual((len(self.corrections(W600)), self.why()), (2, "Der Heizkörper ist kalt."))
+        self.z2m.valves[W600] = 20
+        self.go(1)
+        self.assertEqual(self.why(), "Die App misst.")
+
+    def restart(self) -> None:
+        self.service.history.flush()
+        self.service = self.make_service()
+        self.service.poll_all()
+        self.service._record()
+        self.service._w600_tick()   # how far it is open the app has to ask again
+        time.sleep(0.05)
+        self.minute()
+
+    def test_after_a_restart_of_the_app(self):
+        """The Verlauf knows the room sensor, too – and that a few per cent are not heating."""
+        for opening, why in ((24, "Die App misst."), (19, "Der Heizkörper ist kalt.")):
+            self.z2m.valves[W600] = opening
+            self.go(151)
+            self.restart()
+            self.press()
+            self.assertEqual(self.why(), why)
+
+    def test_a_sonoff_heats_with_a_few_per_cent(self):
+        """In „Gleichmäßig“ it is open 5 % for hours. Only an Aqara opens so far that it has to be more."""
+        self.say(SONOFF, smart_temperature_control="OFF", heating_valve_position=5, idle_valve_position=0, running_state="heat")
+        self.go(165)
+        self.assertEqual(self.service._entry(SONOFF).device.opening(), 5)
+        for _ in range(2):   # by the app's looks, then by the Verlauf
+            self.assertIsNone(self.service.calibration_choices(SONOFF)["why"])
+            self.restart()
+
+    def test_one_from_elsewhere_after_a_restart(self):
+        """How warm it was where the room sensor lay before does not count – in the Verlauf neither."""
+        self.service.update_sensor(THERE, {"room": None})
+        self.go(151)
+        self.press()
+        for _ in range(2):
+            self.go(1)
+            self.assertEqual(self.why(), "Der Raum ist gerade erst warm geworden.")
+            self.restart()
 
 
 class FollowingTest(Base):
