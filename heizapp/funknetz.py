@@ -36,7 +36,8 @@ GOOD, FAIR = 100, 40       # lqi from which the radio is „gut“, „mittel“
 # the lowest lqi for each number from 1 to 10: 1 … 3 schwach, 4 … 6 mittel, 7 … 10 gut
 SCALE = (1, 14, 27, FAIR, 60, 80, GOOD, 133, 167, 200)
 KINDS = {"thermostat": "Thermostat", "plug": "Steckdose", "light": "Lampe", "button": "Schalter", "detector": "Melder",
-         "climate": "Fühler"}   # what the app calls a device without a name: this and the end of its address
+         "climate": "Fühler", "contact": "Briefkasten"}   # what the app calls a device without a name: this and the end of
+                                                          # its address
 
 
 def default_name(ieee: str, kind: str | None) -> str:

@@ -141,6 +141,7 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c
         ("PUT", rf"/api/detectors/{x}/name", lambda m, b, r: s.rename_detector(m[1], b), SETUP),   # … › Bewegungsmelder
         ("PUT", rf"/api/detectors/{x}/room", lambda m, b, r: s.set_detector_room(m[1], b), SETUP),
         ("PUT", rf"/api/detectors/{x}/settings", lambda m, b, r: s.set_detector(m[1], b), SETUP),   # Empfindlichkeit, Licht
+        ("PUT", rf"/api/contacts/{x}/name", lambda m, b, r: s.rename_contact(m[1], b), SETUP),   # … › Briefkasten
         ("PUT", rf"/api/rooms/{i}/motion", lambda m, b, r: s.set_motion(m[1], b), SETUP),   # „Licht bei Bewegung“
         ("POST", r"/api/cameras", lambda m, b, r: c.add(b), SETUP),   # „+ Gerät hinzufügen“ › Kamera
         ("PATCH", rf"/api/cameras/{i}", lambda m, b, r: c.change(m[1], b), SETUP),   # name, room

@@ -5,7 +5,8 @@
 Kleine Web-App, die Licht und Heizung direkt im Heimnetz steuert und zeigt, wie viel Strom die Geräte verbrauchen:
 Thermotec-Elektroheizungen mit **FlexiSmart-Pro-Regler**, Heizkörper-Thermostate, Raumfühler, Lampen, Schalter,
 Bewegungsmelder und Steckdosen mit Strommessung – ohne Cloud, ohne Konto, ohne Zusatzpakete (nur
-Python-Standardbibliothek). Ab 0.5.25 zeigt sie auch das Livebild von [Kameras](#kameras). Nur die
+Python-Standardbibliothek). Ab 0.5.25 zeigt sie auch das Livebild von [Kameras](#kameras), ab 0.5.43 sagt sie, wenn
+Post im [Briefkasten](#briefkasten) ist. Nur die
 freiwillige [Fernwartung](#fernwartung-tailscale) nutzt Tailscale, und die
 [Zigbee-Thermostate](#zigbee-thermostate-in-arbeit) (in Arbeit), [Matter-Geräte](#matter-geräte) (in Arbeit) und Kameras
 brauchen Zusatzprogramme, die die App auf Knopfdruck installiert.
@@ -24,13 +25,14 @@ Ab 0.5.32 geht HoLiTherm mit dem **Startbild** auf, noch vor den vier großen Ta
 farbigem Grund, gemacht für ein Tablet an der Wand, genauso gut auf dem Handy. Alles darauf geht ohne PIN:
 
 - **Uhr, Wärme im Haus und immer eine Meldung:** grün, was gut läuft („Alle 14 Geräte antworten“, „Die Waschmaschine ist
-  fertig“), gelb, was bald jemand tun sollte („Batterie fast leer“, „Fenster offen“, ab 0.5.37 „Kühler als
-  eingestellt“), rot, was nicht geht („Keine Antwort“, „Keine Verbindung“, ab 0.5.37 „Wird nicht wärmer“). Was jemand
-  gesehen haben sollte, bleibt mit **OK** stehen, bis es jemand antippt; „(1 von 3)“ sagt, dass noch mehr wartet. Sonst
-  wechseln sich die ruhigen Meldungen ab. „Keine Antwort“ steht da, wenn eine Heizung oder ein Thermostat seit fünf
-  Minuten nicht antwortet – nach **OK** für dieses Gerät erst wieder, wenn es sich inzwischen gemeldet hatte. Eine
-  Heizung, die [inaktiv](#funktionen-der-einrichtung) ist (ab 0.5.39), zählt hier nicht mit. Was die beiden Meldungen
-  zur Wärme heißen, steht unter [Wird es nicht warm?](#wird-es-nicht-warm).
+  fertig“, ab 0.5.43 [„Post ist da“](#briefkasten)), gelb, was bald jemand tun sollte („Batterie fast leer“, „Fenster
+  offen“, ab 0.5.37 „Kühler als eingestellt“), rot, was nicht geht („Keine Antwort“, „Keine Verbindung“, ab 0.5.37 „Wird
+  nicht wärmer“). Was jemand gesehen haben sollte, bleibt mit **OK** stehen, bis es jemand antippt; „(1 von 3)“ sagt,
+  dass noch mehr wartet. Sind Wäsche und Post zugleich da, steht ab 0.5.43 das Neueste vorne. Sonst wechseln sich die
+  ruhigen Meldungen ab. „Keine Antwort“ steht da, wenn eine Heizung oder ein Thermostat seit fünf Minuten nicht
+  antwortet – nach **OK** für dieses Gerät erst wieder, wenn es sich inzwischen gemeldet hatte. Eine Heizung, die
+  [inaktiv](#funktionen-der-einrichtung) ist (ab 0.5.39), zählt hier nicht mit. Was die beiden Meldungen zur Wärme
+  heißen, steht unter [Wird es nicht warm?](#wird-es-nicht-warm).
 - **Alle Lampen:** Ein Tipp auf die Birnen schaltet alle Lampen an oder aus. Am Ring darum werden die Lampen, die an
   sind, zusammen heller und dunkler. Darunter steht jede Lampe mit Knopf und Schieber (bei vielen: Pfeile zum Blättern,
   auf dem Handy „6 weitere Lampen“), dazu vier Tasten: **Hell** (100 %, neutrales Licht), **Abend** (35 %, warm),
@@ -151,6 +153,8 @@ Gedacht für Menschen, die einfach nur heizen möchten: eine große Kachel pro R
   „Bewegung gerade“ oder „Bewegung vor 5 Min.“ und beim Licht „An durch Bewegung · aus um 21:45 Uhr“ oder „Geht bei
   Bewegung an“. Ist die Batterie eines Melders fast leer, steht oben „Die Batterie im Bewegungsmelder „Flur“ ist fast
   leer (12 %) – bitte bald wechseln.“ mit **OK**.
+- **Post ist da** (ab 0.5.43): Geht die Klappe des [Briefkastens](#briefkasten) auf, steht oben „Post ist da – seit
+  10:42.“ mit **Geleert** – für alle, ohne PIN.
 - **Steckdose aus** (ab 0.4.14): Hängt eine AeroFlow an einer Steckdose mit Strommessung
   ([Zigbee](#zigbee-steckdosen-mit-strommessung) oder [WLAN](#wlan-steckdosen-mit-strommessung)) und hat jemand die
   Steckdose an ihrer Taste ausgeschaltet, sagt die Kachel „Die Steckdose ist aus – die Heizung hat
@@ -210,7 +214,8 @@ wartet die App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als 
 
   Wählt man an einem Gerät einen anderen Raum, verschwindet es aus der Ansicht, und eine Meldung sagt, wo es jetzt
   ist. Ein Raum ohne Heizung bekommt keine Heizknöpfe. Der Tab *Geräte* bleibt: alle Geräte nach Art – ab 0.5.0 in
-  den Reitern **Heizungen**, **Sensoren** (Raumfühler und Bewegungsmelder), **Steckdosen**, **Licht** (nur die Lampen)
+  den Reitern **Heizungen**, **Sensoren** (Raumfühler, Bewegungsmelder und ab 0.5.43 der
+  [Briefkasten](#briefkasten)), **Steckdosen**, **Licht** (nur die Lampen)
   und **Schalter**, ab 0.5.25 auch **Kameras**. Bis 0.4.30 standen Schalter und Bewegungsmelder unter „Licht“. Nur in
   der Raum-Ansicht steht alles Licht zusammen.
 - **Farbe je Raum** (ab 0.4.25): unter **Bearbeiten** eine von 24 Farben oder mit **Eigene Farbe …** jede andere. Sie
@@ -711,7 +716,9 @@ empfohlen 1 Tag) und **Kalibrierlauf starten**.
 Ab 0.5.0. Statt einer Pill geht auch ein **Zigbee-Fühler für Temperatur und Luftfeuchte** mit Batterie, zum Beispiel
 ein SONOFF SNZB-02P. Dafür braucht der Pi Zigbee (wie für die [Zigbee-Thermostate](#zigbee-thermostate-in-arbeit)).
 Die App erkennt den Fühler an dem, was er meldet: Ein Zigbee-Gerät mit Temperatur (meist auch mit Luftfeuchte), das
-kein Thermostat, keine Lampe, keine Steckdose, kein Bewegungsmelder und kein Schalter ist, ist ein Raumfühler.
+kein Thermostat, keine Lampe, keine Steckdose, kein Bewegungsmelder und kein Schalter ist, ist ein Raumfühler. Ab 0.5.43
+gehört auch ein Klappensensor, der nebenbei die Temperatur misst, nicht mehr dazu – er zählt als
+[Briefkasten](#briefkasten).
 
 - **Anlernen:** *Einrichtung › Geräte* (oder im Raum) › **+ Gerät hinzufügen** › „Raumfühler“. Die App sucht dann
   zugleich nach einer Pill im WLAN und lässt neue Zigbee-Geräte herein. Am Fühler meist die Taste etwa 5 Sekunden
@@ -1237,10 +1244,10 @@ Thermostat an einer Lampe, die jemand an der Wand ausschaltet, hat es so lange k
 - **Tipps:** Ist der Funk schwach oder hängt ein Gerät mit Batterie an einer Lampe, sagt die Seite, was hilft – eine
   Steckdose näher an die Geräte oder an den Pi stecken oder ein Gerät über eine andere Station anlernen – mit dem Knopf
   **„…“ neu anlernen …** gleich dabei.
-- **Anlernen über** (bei **+ Gerät hinzufügen** für Thermostat, Raumfühler, Schalter und Bewegungsmelder): ab Werk
-  „automatisch“. Mit **Ändern** wählt man den Pi selbst, eine Steckdose oder eine Lampe; dann lässt nur diese Station
-  neue Geräte herein. Antwortet sie nicht, sagt es die Seite. Am besten ist eine Zigbee-Steckdose in der Nähe des Geräts.
-  Lampen und Steckdosen haben diese Wahl nicht: Sie wechseln ihren Weg ohnehin.
+- **Anlernen über** (bei **+ Gerät hinzufügen** für Thermostat, Raumfühler, Schalter, Bewegungsmelder und Briefkasten):
+  ab Werk „automatisch“. Mit **Ändern** wählt man den Pi selbst, eine Steckdose oder eine Lampe; dann lässt nur diese
+  Station neue Geräte herein. Antwortet sie nicht, sagt es die Seite. Am besten ist eine Zigbee-Steckdose in der Nähe
+  des Geräts. Lampen und Steckdosen haben diese Wahl nicht: Sie wechseln ihren Weg ohnehin.
 - **Neu anlernen …** (an einem Tipp und bei einem Thermostat, das sich nicht mehr meldet): Name, Raum und Einstellungen
   bleiben. Ein SONOFF dreht man zum Anlernen auf „aus“. Darum merkt sich die App bei jeder Suche, wie die Thermostate
   eingestellt sind (Regelung, Modus und Temperatur, Heizplan, Korrektur, Frostschutz), und stellt es an einem neu
@@ -1832,6 +1839,47 @@ wieder aus, wenn eine Weile nichts mehr los ist – auch mehrere Melder im selbe
   `led`, `led_settable`, `silent` und `heard`; je Raum mit Melder `motion`: die Einstellungen und `auto`, `night_now`,
   `off_at`, `pause_until`, `moving`, `moved` und `detectors`.
 
+## Briefkasten
+
+Ab 0.5.43. Ein Klappensensor mit Zigbee – ein kleiner Sender und ein Magnet, verkauft für Türen und Fenster – merkt,
+wenn die Klappe des Briefkastens aufgeht. Dann steht „Post ist da – seit 10:42.“ auf dem
+[Startbild](#startbild-das-wichtigste-auf-einen-blick) und unter *Haustechnik*, bis jemand auf **Geleert** tippt.
+
+- **Welcher:** jeder, den Zigbee2MQTT mit offen/zu (`contact`) kennt und der nicht selbst etwas schaltet. Gedacht ist an
+  den Shelly BLU Door/Window Outdoor ZB (SBDW-302C), weil er für draußen gemacht ist. **ZB** steht für Zigbee: Den
+  gleichen Sensor ohne „ZB“ hört der Pi nicht, er funkt nur über Bluetooth.
+- **Anlernen:** *Einrichtung › Geräte* › **+ Gerät hinzufügen** › „Briefkasten“. Shelly: den Schutzstreifen der Batterie
+  herausziehen, den Deckel öffnen und die Taste 5-mal kurz drücken; das Licht blinkt dann eine Minute lang alle 2
+  Sekunden zweimal. Blinkt es nur einmal, sucht er Bluetooth – noch einmal 5-mal drücken. Klappt es gar nicht: die
+  Batterie herausnehmen und wieder einlegen, gleich danach die Taste 30 Sekunden halten, dann wieder 5-mal drücken.
+- **Anbringen:** den Magneten an die Klappe, den Sensor daneben an den Kasten. Ist die Klappe zu, müssen beide weniger
+  als 1 cm auseinander sein, und die Markierung am Sensor zeigt zum Magneten. Der letzte Schritt („Anbringen und
+  ausprobieren“) zeigt, ob das Auf und Zu ankommt. Was man bis **Fertig** ausprobiert, zählt nicht als Post.
+- **Kasten aus Metall:** Er lässt den Funk schlecht durch. Kommt nichts an, den Sensor außen oder näher am Schlitz
+  anbringen oder in der Nähe eine Zigbee-Steckdose einstecken; sie gibt das Signal weiter.
+- **„Post ist da“** gilt ab dem ersten Öffnen. Kommt mindestens zehn Minuten später noch etwas, steht „zuletzt 14:05“
+  dabei. Erst leeren, dann **Geleert** tippen: Bewegt sich beim Leeren die Klappe, stünde die Meldung sonst gleich
+  wieder da. Bei mehreren Briefkästen steht der Name dabei.
+- **Was zählt:** nur der Wechsel von „zu“ zu „offen“. Der Sensor wiederholt sein letztes Wort auch, wenn er nur die
+  Batterie meldet oder Zigbee neu startet – das ist keine Post. Geht sein „zu“ im Metallkasten verloren, zählt das
+  nächste „offen“ trotzdem, wenn er vorher drei Stunden geschwiegen hat. Selten kann dadurch auch eine Batterie-Meldung
+  als Post gelten.
+- **Einrichtung:** *Geräte › Sensoren* › „Briefkasten“ – Name, Post, Klappe (offen oder zu, seit wann), Batterie und
+  **Entfernen …** (vorher kurz die Klappe öffnen, dann ist er wach). Bei 15 % Batterie kommt eine Meldung mit **OK**.
+  Meldet er sich mehr als einen Tag nicht, steht das rot dabei. Er gehört zu keinem Raum.
+- **Grenzen:** Ob es ein Brief ist oder Werbung, weiß der Sensor nicht. Geht die Klappe auf, während die App neu startet
+  (etwa bei einem Update), merkt sie es nicht. Aufs Handy melden kann die App nicht. Für Türen und Fenster ist er noch
+  nicht gedacht: Jeder Klappensensor zählt als Briefkasten.
+- **Protokoll und Daten:** Im Protokoll stehen „Klappe auf“, „Klappe zu“, „Post ist da“ und „geleert“. Name und Post
+  merkt sich nur die App (`data.json`: `contact_names`, `contact_battery_ok`, `mail`).
+- **Geprüft:** nur simuliert, mit nachgebauten Sensoren in `tests/fake_mqtt.py` (`tests/test_briefkasten.py`; der Shelly
+  nach seiner Beschreibung in Zigbee2MQTT) und in der Demo (`uebergabe/demo_server.py … briefkasten`). Wie sich ein
+  echter verhält und ob er aus einem Metallkasten heraus durchkommt, ist offen.
+- **Schnittstelle:** mit PIN `PUT /api/contacts/<IEEE-Adresse>/name` (`{"name": "…"}`, leer für keinen); ohne PIN
+  `POST /api/notices/post-<IEEE-Adresse>/ok` (geleert) und `…/batterie-<IEEE-Adresse>/ok`. In `GET /api/state` steht
+  `contacts`: je Briefkasten `id`, `name`, `model`, `open`, `moved`, `mail` (`{"at": …, "last": …}` oder `null`),
+  `battery`, `battery_low`, `silent` und `heard`.
+
 ## Verlauf und Kosten
 
 Die Heizungen melden keinen Verbrauch und führen keinen Verlauf – weder im Gerät noch in der Cloud (Thermotecs
@@ -2203,6 +2251,11 @@ dunkel ist (auch mit einem Melder, der erst nach der Bewegung „hell“ oder �
 ein altes „dunkel“ am Morgen, ein Wort, das verloren geht oder erst nach der Bewegung kommt), eine Lampe ohne Strom, die
 keinen anderen Raum aufhält (ebenso bei den Schaltern), von Hand ein- und ausgeschaltet, Pause, ein Neustart, ein
 verstummter Melder, Entfernen und die Batterie-Meldung; wie ein echter Melder sich verhält, prüfen die Tests nicht.
+Den Briefkasten (ab 0.5.43) prüft `tests/test_briefkasten.py` mit Klappensensoren, die `tests/fake_mqtt.py` wie einen
+Shelly BLU Door/Window Outdoor ZB, einen SONOFF SNZB-04P und einen Develco WISZB-120 nachbaut – „Post ist da“ und
+„Geleert“, ein zweiter Brief, wiederholte und alte Nachrichten (Batterie, Neustart von Zigbee2MQTT und der App), ein
+„zu“, das verloren geht, Name, Batterie, ein verstummter Sensor und Entfernen; wie sich ein echter verhält, prüfen die
+Tests nicht.
 Dass die App bei mehreren Geräten aus einer Suche jedes nach Name und Raum fragt, macht die Seite im Browser –
 angesehen in der Demo, ohne eigenen Test. Die Zigbee-Raumfühler prüft
 `tests/test_climate.py` mit Fühlern, die `tests/fake_mqtt.py` wie einen SONOFF SNZB-02P und einen Aqara-Fühler

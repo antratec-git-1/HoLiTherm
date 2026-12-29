@@ -1229,6 +1229,9 @@ const ICONS = {   // drawn for this app: a radiator (heaters and thermostats), a
   motion: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">' +
     '<circle cx="12" cy="12" r="2.4" fill="currentColor" stroke="none"/><path d="M8.2 8.2a5.4 5.4 0 0 0 0 7.6' +
     'M15.8 8.2a5.4 5.4 0 0 1 0 7.6"/><path d="M5.2 5.2a9.6 9.6 0 0 0 0 13.6M18.8 5.2a9.6 9.6 0 0 1 0 13.6"/></svg>',
+  mail: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" ' +
+    'stroke-linejoin="round"><rect x="2.8" y="5.4" width="18.4" height="13.2" rx="2.2"/>' +
+    '<path d="M3.6 7.2l8.4 6.2 8.4-6.2"/></svg>',
   camera: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" ' +
     'stroke-linejoin="round"><rect x="2.4" y="6.4" width="13.4" height="11.2" rx="2.6"/><path d="M15.8 10.7l5.8-3v8.6l-5.8-3"/></svg>',
   play: '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round">' +
@@ -1604,7 +1607,8 @@ function renderHome() {   // „Haustechnik“: the notices, then a tile per roo
   const notices = state.notices || [], box = document.getElementById("notices");   // „… ist fertig“ until OK
   box.hidden = !notices.length;
   setHTML(box, notices.map(n => `<div class="notice" role="status"><p>${esc(n.text)}</p><button class="big-btn primary"
-    data-action="notice-ok" data-notice="${esc(n.id)}" ${busy.has("notice:" + n.id) ? "disabled" : ""}>OK</button></div>`).join(""));
+    data-action="notice-ok" data-notice="${esc(n.id)}" ${busy.has("notice:" + n.id) ? "disabled" : ""}>${
+    esc(n.ok || "OK")}</button></div>`).join(""));
   const gs = homeGroups(), opens = gs.map(g => tileOpen(g, gs.length));   // only plugs, light or motion: a tile too
   const tiles = document.getElementById("tiles");
   const html = gs.length ? gs.map((g, i) => g.heaters.length ? homeTile(g, opens[i]) : plainTile(g, opens[i])).join("")
@@ -1636,7 +1640,7 @@ function homeMode(g, mode, okText) {
   act(keyOf(g), async () => homeReport(g, okText, await api("POST", apiBase(g) + "/mode", { mode })));
 }
 
-function noticeOk(id) {   // „OK“ on „Die Waschmaschine ist fertig“ – anyone may tap it, without PIN
+function noticeOk(id) {   // „OK“ on „Die Waschmaschine ist fertig“, „Geleert“ on „Post ist da“ – anyone may tap it, without PIN
   act("notice:" + id, async () => {
     try { await api("POST", `api/notices/${encodeURIComponent(id)}/ok`); }
     catch (e) { if (!/nicht mehr/.test(e.message)) throw e; }   // gone already (someone else tapped it)
@@ -4681,6 +4685,84 @@ function setDetector(id, body) {   // its sensitivity or its light – it sleeps
   act("detector:" + id, async () => toast((await api("PUT", `api/detectors/${encodeURIComponent(id)}/settings`, body)).message));
 }
 
+// ------------------------------------------------------------------ the mailbox (Geräte › Sensoren, from 0.5.43)
+const FLAP_LONG = 10 * 60000;   // a flap that has been open for so long: its „zu“ probably did not arrive
+
+function contactsCardHTML() {   // only with a contact at the mailbox
+  const boxes = state.contacts || [];
+  if (!boxes.length) return "";
+  return `<article class="card"><div class="card-head"><h2>${boxes.length > 1 ? "Briefkästen" : "Briefkasten"}</h2></div>
+    <p class="hint">Der Sensor merkt, wenn die Klappe aufgeht. Dann steht „Post ist da“ auf dem Startbild und unter
+      „Haustechnik“, bis jemand auf „Geleert“ tippt. Ob es ein Brief war oder Werbung, weiß er nicht.</p>
+    ${boxes.map(contactTileHTML).join("")}
+  </article>`;
+}
+
+function flapWords(x) {   // „offen, vor 5 Min. aufgegangen“: what its contact said last
+  if (x.open == null) return "hat sich noch nicht gemeldet";
+  return (x.open ? "offen" : "zu") + (x.moved ? `, ${agoText(x.moved)} ${x.open ? "aufgegangen" : "zugefallen"}` : "");
+}
+
+function mailWords(x) {   // „seit 10:42, zuletzt 14:05“ – as its notice says it
+  const n = (state.notices || []).find(v => v.id === "post-" + x.id);
+  return n ? n.text.replace(/\.$/, "").split(" – ")[1] || "" : "";
+}
+
+function contactTileHTML(x) {
+  const removing = zigbeeNetPending === x.id, z = zigbeeDevice(x.id), notice = "post-" + x.id;
+  const low = x.battery != null ? x.battery <= 15 : x.battery_low;
+  const level = x.battery != null ? `${Math.round(x.battery)} %` : low ? "fast leer" : x.battery_low == null ? "–" : "in Ordnung";
+  const stuck = x.open && x.moved && serverNow() - localTime(x.moved) > FLAP_LONG;
+  return `<div class="device ${removing ? "busy" : ""}" data-contact="${esc(x.id)}">
+    <div class="device-head"><span class="dot ${x.silent ? "offline" : x.mail ? "on" : "ok"}"></span><strong class="dname">${
+      esc(x.name)}</strong>${radioTag(true)}<span class="muted">${x.mail ? "Post ist da" : "keine neue Post"}</span>
+      <button class="small" data-action="contact-remove" ${removing ? "disabled" : ""}>${
+        removing ? "entferne …" : "Entfernen …"}</button></div>
+    <dl>
+      <dt>Name</dt><dd>${esc(x.name)} <button class="small" data-action="contact-rename">Ändern …</button></dd>
+      ${x.mail ? `<dt>Post</dt><dd>${esc(mailWords(x))} <button class="small" data-action="notice-ok"
+        data-notice="${esc(notice)}" ${busy.has("notice:" + notice) ? "disabled" : ""}>Geleert</button></dd>` : ""}
+      <dt>Klappe</dt><dd>${esc(flapWords(x))}${stuck ? `<br><span class="muted">Ist sie längst wieder zu, kam das nicht an:
+        Der Funk ist dort zu schwach.</span>` : ""}${x.silent ? `<br><span class="error-text">Meldet sich seit mehr als einem Tag
+        nicht. Ist die Batterie leer, oder kommt der Funk nicht aus dem Briefkasten heraus?</span>` : ""}</dd>
+      <dt>Batterie</dt><dd>${low ? `<span class="error-text">${level} – bitte bald wechseln</span>` : level}</dd>
+      <dt>Gerät</dt><dd>${esc([x.model, z && zigbeeSignal(z.signal)].filter(Boolean).join(" · ") || "–")}</dd>
+      <dt>Zigbee-Adresse</dt><dd>${esc(x.id)}</dd>
+    </dl></div>`;
+}
+
+async function renameContact(id, name = null) {   // „Ändern …“ at the name – it stays in the app; name: from „+ Gerät hinzufügen“
+  const x = (state.contacts || []).find(v => v.id === id);
+  if (!x) return false;
+  const fallback = `Briefkasten ${id.slice(-4).toUpperCase()}`;   // as the server names it
+  const url = `api/contacts/${encodeURIComponent(id)}/name`;
+  if (name !== null) {
+    try { await api("PUT", url, { name }); return true; }
+    catch (e) { toast(e.message, true); return false; }
+  }
+  const done = await ask({ title: "Briefkasten umbenennen", text: `Leer lassen: „${fallback}“.`,
+    fields: [{ id: "name", label: "Name", type: "text", value: x.name === fallback ? "" : x.name, placeholder: fallback }],
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Speichern", value: "submit", cls: "primary" }],
+    onSubmit: async v => {
+      try { toast((await api("PUT", url, { name: v.name })).message); return null; }
+      catch (e) { return e.message; }
+    } });
+  if (done) { invalidate(); await refresh(); }
+  return !!done;
+}
+
+async function removeContact(id) {   // „Entfernen …“: the Pi unpairs it – it sleeps: its flap right before wakes it
+  const x = (state.contacts || []).find(v => v.id === id);
+  if (!x) return;
+  const yes = await ask({ title: "Briefkasten entfernen?",
+    text: `Der Pi meldet „${x.name}“ im Zigbee-Netz ab. Öffne kurz vorher die Klappe – dann ist der Sensor wach und hört es. ` +
+      "Später kannst du ihn mit „+ Gerät hinzufügen“ wieder anlernen.",
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Entfernen", value: "yes", cls: "danger-solid" }] });
+  if (!yes) return;
+  await zigbeeUnpair(id, "den Sensor", "er", "ihn");
+  return refresh();
+}
+
 // „Licht bei Bewegung“: in the room view of a room with a motion sensor
 const MOTION_MINUTES = [1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120];
 const MOTION_LEVELS = [5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
@@ -5689,7 +5771,7 @@ function heatersCardHTML(roomOptions) {   // AeroFlow heaters (WLAN) and SONOFF 
   </article>`;
 }
 
-function sensorsCardHTML(roomOptions) {   // Geräte › Sensoren: the room sensors, then the motion sensors
+function sensorsCardHTML(roomOptions) {   // Geräte › Sensoren: the room sensors, the motion sensors, the mailbox
   const sensors = state.sensors || [], zig = !!(state.app && state.app.zigbee);
   return `<article class="card"><div class="card-head"><h2>Raumfühler</h2></div>
     <p class="hint">Als Raumfühler dient die <b>Shelly Pill</b> am USB-Netzteil, mit eingestecktem Temperaturfühler
@@ -5698,7 +5780,7 @@ function sensorsCardHTML(roomOptions) {   // Geräte › Sensoren: the room sens
       selbst, wenn sich etwas ändert.` : ""}</p>
     ${sensors.map(s => sensorTileHTML(s, roomOptions)).join("")}
     ${sensors.length ? "" : '<p class="empty">Noch kein Raumfühler in der App. Einen neuen bringst du mit „+ Gerät hinzufügen“ dazu.</p>'}
-  </article>${detectorsCardHTML()}${motionHintHTML()}`;
+  </article>${detectorsCardHTML()}${motionHintHTML()}${contactsCardHTML()}`;
 }
 
 function zigbeeOthersHTML() {   // in the Zigbee network, but no thermostat, plug or lamp of the app: being paired, failed, unknown
@@ -5707,12 +5789,13 @@ function zigbeeOthersHTML() {   // in the Zigbee network, but no thermostat, plu
                                                             (state.lights || []).map(l => l.id),
                                                             (state.buttons || []).map(b => b.id),
                                                             (state.detectors || []).map(x => x.id),
+                                                            (state.contacts || []).map(x => x.id),
                                                             (state.sensors || []).map(s => s.id)));
   const others = ((zigbee && zigbee.net && zigbee.net.devices) || []).filter(d => !shown.has(d.ieee));
   if (!others.length) return "";
   return `<article class="card"><div class="card-head"><h2>Weitere Zigbee-Geräte</h2></div>
     <p class="hint">Diese Geräte sind im Zigbee-Netz, aber (noch) kein Thermostat, keine Steckdose, keine Lampe, kein
-      Schalter, kein Bewegungsmelder und kein Raumfühler der App.</p>
+      Schalter, kein Bewegungsmelder, kein Raumfühler und kein Briefkasten der App.</p>
     <ul class="net-list zigbee-list">${others.map(zigbeeDeviceHTML).join("")}</ul>
   </article>`;
 }
@@ -5733,7 +5816,8 @@ function renderDevices(el) {   // every device by its kind – new ones come wit
   if ((deviceTab === "lights" && !lamps) || (deviceTab === "buttons" && !switches) || (deviceTab === "cameras" && !cameras))
     deviceTab = "heaters";
   const bar = `<div class="devices-bar"><div class="subtabs" role="tablist" aria-label="Geräteart">${subtab("heaters", "Heizungen",
-      state.heaters.length)}${subtab("sensors", "Sensoren", (state.sensors || []).length + (state.detectors || []).length)}${
+      state.heaters.length)}${subtab("sensors", "Sensoren", (state.sensors || []).length + (state.detectors || []).length
+      + (state.contacts || []).length)}${
       subtab("plugs", "Steckdosen", (state.plugs || []).length)}${lamps ? subtab("lights", "Licht", (state.lights || []).length)
       : ""}${switches ? subtab("buttons", "Schalter", (state.buttons || []).length) : ""}${cameras
       ? subtab("cameras", "Kameras", (state.cameras || []).length) : ""}</div>
@@ -5794,6 +5878,15 @@ const ZIGBEE_GUIDES = {
         "hat die Batterie noch keinen Kontakt: den Deckel mit einer Münze aufdrehen und den Schutzstreifen herausziehen.",
         "<b>SONOFF SNZB-03P:</b> die Taste 5 Sekunden halten, bis das rote Licht langsam blinkt."]],
     wait: "Warten: Nach etwa einer Minute erscheint er hier. Ein Hue-Melder blinkt dann grün." },
+  contact: { first: "Den Schutzstreifen der Batterie herausziehen und den Sensor zum Anlernen {wo} bringen. Angeklebt wird er " +
+      "erst danach.",
+    start: "Den Sensor in den Anlern-Modus bringen:",
+    modes: [["Shelly", "<b>Shelly BLU Door/Window Outdoor ZB:</b> den Deckel öffnen und die Taste 5-mal kurz drücken. Das " +
+        "Licht blinkt dann eine Minute lang alle 2 Sekunden zweimal. Blinkt es nur einmal, sucht er Bluetooth: Das hört der " +
+        "Pi nicht, also noch einmal 5-mal drücken.<br>Klappt es gar nicht: die Batterie herausnehmen und wieder einlegen, " +
+        "gleich danach die Taste 30 Sekunden halten. Dann wieder 5-mal drücken."],
+      ["", "<b>Andere Tür- und Fensterkontakte mit Zigbee:</b> so, wie es in der Anleitung steht."]],
+    wait: "Warten: Nach etwa einer Minute erscheint er hier." },
   sensor: { first: "Die Batterie in den Fühler legen (oder den Schutzstreifen herausziehen) und ihn zum Anlernen {wo} " +
       "bringen.",
     start: "Den Fühler in den Anlern-Modus bringen: meist die Taste am Fühler etwa 5 Sekunden halten, bis sein Licht " +
@@ -5838,7 +5931,7 @@ function addAgainZigbee() {   // … and those the app knew already that were pa
 
 // „Anlernen über“: a battery device talks over the station it joined at – the Pi, a plug or a lamp. A plug and a lamp find
 // their own way, so there is no choice for them.
-const VIA_KINDS = ["thermostat", "sensor", "button", "detector"];
+const VIA_KINDS = ["thermostat", "sensor", "button", "detector", "contact"];
 function addVia() { return addFlow && VIA_KINDS.includes(addFlow.kind) ? addFlow.via || "" : ""; }
 function stationName(ieee) { const thing = addThing(ieee); return thing ? thing.name : "Gerät " + ieee.slice(-4).toUpperCase(); }
 function zigbeeStations() {   // plugs first, lamps last (one light switch, and they are gone) – not a lamp without power
@@ -5874,12 +5967,13 @@ function addWaiting() {   // … of them those that come after the one asked for
   if (addFlow.kind === "matter") return addMatterParts().filter(d => d.ieee !== now && !addFlow.asked.has(d.ieee));
   return addNewZigbee().filter(d => d.ieee !== now && !addFlow.asked.has(d.ieee) && d.interview !== "failed"
     && (d.interview !== "done"
-      || (d.supported && (d.thermostat || d.plug || d.light || d.button || d.detector || d.climate))));
+      || (d.supported && (d.thermostat || d.plug || d.light || d.button || d.detector || d.contact || d.climate))));
 }
 
 function addThing(id) {   // what a device that joined is in the app: {type, name} – null: not there (yet)
   for (const [type, list] of [["heater", state.heaters], ["plug", state.plugs], ["light", state.lights],
-                              ["button", state.buttons], ["detector", state.detectors], ["climate", state.sensors]]) {
+                              ["button", state.buttons], ["detector", state.detectors], ["contact", state.contacts],
+                              ["climate", state.sensors]]) {
     const thing = (list || []).find(x => x.id === id);
     if (thing) return { type, name: thing.name };
   }
@@ -5894,7 +5988,10 @@ function addKinds() {   // what can be added here: a thermostat only on a Pi wit
              ["plug", "Steckdose", `mit Strommessung, für eine AeroFlow oder ein anderes Gerät – Shelly im WLAN${zig ? " oder SONOFF über Zigbee" : ""}`]])
     .concat(zig ? [["light", "Lampe", "Zigbee-Lampe von Hue, IKEA, Innr und anderen – direkt am Pi, ohne Bridge"],
                    ["button", "Schalter", "Funk-Schalter für das Licht – IKEA RODRET, Hue Smart Button, Hue Dimmschalter"],
-                   ["detector", "Bewegungsmelder", "schaltet das Licht bei Bewegung – Hue Bewegungsmelder, IKEA VALLHORN, SONOFF SNZB-03P"]] : [])
+                   ["detector", "Bewegungsmelder", "schaltet das Licht bei Bewegung – Hue Bewegungsmelder, IKEA VALLHORN, " +
+                     "SONOFF SNZB-03P"],
+                   ["contact", "Briefkasten", "meldet „Post ist da“, wenn die Klappe aufgeht – mit einem Klappensensor, " +
+                     "zum Beispiel Shelly BLU Door/Window Outdoor ZB"]] : [])
     .concat(state.app && state.app.camera ? [["camera", "Kamera", "zeigt ihr Livebild – eine Kamera im WLAN mit RTSP, zum Beispiel Aqara G100"]] : [])
     .concat(state.app && state.app.matter ? [["matter", "Matter-Gerät", "Steckdose oder Lampe mit dem Matter-Zeichen – im WLAN oder mit Thread"]] : []);
 }
@@ -6140,7 +6237,7 @@ function addFindHTML() {   // steps 2 and 3: the guide and what the search found
         : zigbeeReady() ? addZigbeeHTML(addGuide("sensor"), "Zigbee-Fühler <span class=\"muted\">(Temperatur und Luftfeuchte)</span>")
         : '<p class="hint">Ein Zigbee-Fühler geht, sobald der Zigbee-Funk eingerichtet ist – unter „Verbindungen“ › „Zigbee-Funk“.</p>');
   }
-  if (["thermostat", "light", "button", "detector"].includes(f.kind)) {
+  if (["thermostat", "light", "button", "detector", "contact"].includes(f.kind)) {
     if (!zigbee) return `<p class="${zigbeeError ? "error-text" : "searching"}">${esc(zigbeeError || "Frage den Pi …")}</p>`;
     return zigbeeReady() ? addZigbeeHTML(addGuide(f.kind)) : zigbeeMissingHTML();
   }
@@ -6209,6 +6306,22 @@ function addWhereHTML(roomOptions) {   // step 4: the room – for a plug the he
         <p class="hint">${state.rooms.length ? "" : "Noch kein Raum angelegt – Räume legst du im Tab „Räume“ über „+ Raum“ an. "
           }Wie hell, wie lange und ob nachts gedämpft, stellst du danach im Raum bei „Licht bei Bewegung“ ein.</p>
       </div>${done}`;
+  }
+  if (w.type === "contact") {   // the mailbox: in no room, but it has to be glued on – and tried
+    const x = (state.contacts || []).find(v => v.id === w.id);
+    return `<p><b>${esc(x ? x.name : "Der Briefkasten")}</b> ist in der App. Wie soll er heißen?</p>
+      <div class="device-form">
+        <label>Name<input data-afield="name" value="${esc(f.name)}" placeholder="${esc(x ? x.name : "")}" maxlength="40"
+          autocomplete="off"></label>
+      </div>
+      ${addHowHTML(["Bei geschlossener Klappe müssen Sensor und Magnet weniger als 1 cm auseinander sein: den Magneten an die " +
+          "Klappe kleben, den Sensor daneben an den Kasten. Die kleine Markierung am Sensor zeigt zum Magneten.",
+        "Die Klappe auf- und wieder zumachen. Das kommt hier an:<br><b class=\"flap-now\">" + esc(!x || x.open == null
+          ? "noch nichts" : `${x.moved ? "✓ " : ""}Klappe ${flapWords(x)}`) + "</b>",
+        "Tut sich nichts, lässt ein Kasten aus Metall den Funk nicht durch: den Sensor außen oder näher am Schlitz " +
+          "anbringen, oder in der Nähe eine Zigbee-Steckdose einstecken."], "Anbringen und ausprobieren")}
+      <p class="hint">Was du bis „Fertig“ ausprobierst, zählt nicht als Post. Danach steht bei jedem Öffnen „Post ist da“
+        auf dem Startbild und unter „Haustechnik“, bis jemand auf „Geleert“ tippt.</p>${done}`;
   }
   if (w.type === "camera") {
     const c = (state.cameras || []).find(x => x.id === w.id);
@@ -6318,7 +6431,7 @@ function closeAdd() {
 async function openAgain(ieee, back = false) {
   if (!zigbee) await loadZigbee();
   const d = zigbeeDevices().find(x => x.ieee === ieee), kind = d && (d.thermostat ? "thermostat" : d.button ? "button"
-    : d.detector ? "detector" : d.climate ? "sensor" : null);
+    : d.detector ? "detector" : d.contact ? "contact" : d.climate ? "sensor" : null);
   if (!kind) return toast("Dieses Gerät ist nicht (mehr) im Zigbee-Netz – bitte über „+ Gerät hinzufügen“ anlernen.", true);
   const check = back && zigbee.net.check && zigbee.net.check.result;
   const now = check && check.stations.find(s => s.devices.some(x => x.id === ieee)), has = now ? now.id : "";
@@ -6398,7 +6511,9 @@ function addWhere(type, id) {   // step 4
   const b = type === "button" ? (state.buttons || []).find(x => x.id === id) : null;
   const x = type === "detector" ? (state.detectors || []).find(v => v.id === id) : null;
   const s = type === "climate" ? (state.sensors || []).find(v => v.id === id) : null;
-  addFlow = Object.assign(addFlow || { kind: type, asked: new Set() }, { step: "where", where: { type, id }, name: "",
+  const box = type === "contact" && !(state.contacts || []).some(v => v.name === "Briefkasten");   // most have only this one
+  addFlow = Object.assign(addFlow || { kind: type, asked: new Set() }, { step: "where", where: { type, id },
+    name: box ? "Briefkasten" : "",
     room: addHome() || (h && h.room) || (l && l.room) || (b && b.room) || (x && x.room) || (s && s.room)
       || (addFlow && addFlow.asked.size && addFlow.room) || "",   // else the room of the one before from the same search
     heater: (p && p.heater) || "",
@@ -6454,6 +6569,18 @@ async function addFinish() {   // „Fertig“: save the room (and a thermostat'
           return;
         }
       }
+    } finally {
+      busy.delete("addflow");
+    }
+    deviceTab = "sensors";
+  } else if (w.type === "contact") {   // its name – and what was tried until now is no post
+    busy.add("addflow");
+    render();
+    try {
+      if (String(f.name || "").trim() && !(await renameContact(w.id, String(f.name).trim()))) return;
+      await refresh();
+      if ((state.contacts || []).some(v => v.id === w.id && v.mail))
+        await api("POST", `api/notices/post-${encodeURIComponent(w.id)}/ok`).catch(() => null);
     } finally {
       busy.delete("addflow");
     }
@@ -6529,7 +6656,11 @@ function addOn() {   // after „Fertig“ or „Später“ at a device: on to t
   f.asked.add(f.where.id);
   const rest = addWaiting(), next = rest.find(d => d.interview === "done" && addThing(d.ieee));
   if (next) return addWhere(addThing(next.ieee).type, next.ieee);
-  if (!rest.length || f.kind === "matter") return closeAdd();
+  if (!rest.length || f.kind === "matter") {
+    const box = f.home != null && f.where.type === "contact" && f.where.id;
+    closeAdd();
+    return box ? goToDevice("contact", box) : undefined;   // opened in a room: a mailbox is in none – there it is
+  }
   Object.assign(f, { step: "find", where: null });   // one is still being paired: it gets its „Weiter“ in the list
   invalidate();
   render();
@@ -7821,7 +7952,7 @@ function plugName(ieee) { return "Steckdose " + ieee.slice(-4).toUpperCase(); } 
 
 function zigbeeKindWord(d) {
   return d.thermostat ? "Thermostat" : d.plug ? "Steckdose" : d.light ? "Lampe" : d.button ? "Schalter"
-    : d.detector ? "Bewegungsmelder" : d.climate ? "Raumfühler" : "Unbekanntes Gerät";
+    : d.detector ? "Bewegungsmelder" : d.contact ? "Briefkasten" : d.climate ? "Raumfühler" : "Unbekanntes Gerät";
 }
 
 function zigbeeDeviceHTML(d) {
@@ -7891,7 +8022,8 @@ async function loadNetwork() {
 const NET_KINDS = { thermostat: ["Thermostat", "heater", "heaters", "heater"], heater: ["Heizung", "heater", "heaters", "heater"],
   plug: ["Steckdose", "plug", "plugs", "plug"], light: ["Lampe", "light", "lights", "light"],
   button: ["Schalter", "button", "buttons", "button"], detector: ["Bewegungsmelder", "motion", "sensors", "detector"],
-  climate: ["Raumfühler", "sensor", "sensors", "sensor"], camera: ["Kamera", "camera", "cameras", "camera"], bridge: ["", "router"] };
+  climate: ["Raumfühler", "sensor", "sensors", "sensor"], contact: ["Briefkasten", "mail", "sensors", "contact"],
+  camera: ["Kamera", "camera", "cameras", "camera"], bridge: ["", "router"] };
 
 function networkHTML() {
   if (!network) return `<div class="card netz-card"><p class="${networkError ? "error-text" : "searching"}">${
@@ -8641,6 +8773,8 @@ document.addEventListener("click", e => {
     case "button-rename": return renameButton(t.closest("[data-button]").dataset.button);
     case "detector-rename": return renameDetector(t.closest("[data-detector]").dataset.detector);
     case "detector-remove": return removeDetector(t.closest("[data-detector]").dataset.detector);
+    case "contact-rename": return renameContact(t.closest("[data-contact]").dataset.contact);
+    case "contact-remove": return removeContact(t.closest("[data-contact]").dataset.contact);
     case "button-remove": return removeButton(t.closest("[data-button]").dataset.button);
     case "sensor-search": return sensorSearch && sensorSearch.running ? undefined : runSensorSearch();
     case "sensor-adopt": return openSensorForm(null, t.dataset.pill, Number(t.dataset.channel));

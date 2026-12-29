@@ -102,6 +102,9 @@ DARK_KEEP = 30 * 60       # seconds its „dark“ spares the next motion that w
 DETECTOR_ANSWER = 10.0    # seconds a motion sensor has to confirm a setting (it sleeps between its looks for news)
 CLIMATE_SILENT = 2 * 3600   # seconds without a word after which a Zigbee room sensor counts as without connection – it
                             # reports by itself when something changes, else mostly at least hourly
+CONTACT_SILENT = 25 * 3600  # seconds without a word after which a contact at the mailbox counts as without connection: it
+                            # speaks when its flap moves, else only of its battery – at the latest every 18 hours
+MAIL_AGAIN = 10 * 60      # seconds after the first letter from which „Post ist da“ also says when the last one came
 AFTERCARE = 70 * 60       # seconds: a thermostat, room sensor or motion sensor that spoke within this time before
                           # Zigbee2MQTT started anew has to speak again within this time after – else it lost the
                           # network (29.11.2026: the thermostat after the restart, until its button was pressed)
@@ -122,11 +125,12 @@ DAMAGED = {("settings", "vorher"): "Die Datei mit den Einstellungen war beschäd
                                   "Heizungen neu hinzufügen."}
 BACKUP_WARN = 3 * 86400   # seconds without a working backup (heizapp.backup) until the start page says so
 CLOCK = re.compile(r"([01]\d|2[0-3]):[0-5]\d")   # a time of day, 22:00
-# what data.json keeps of a plug, a lamp, a switch or a motion sensor, by its IEEE address – forgotten when it leaves
-# the Zigbee network
+# what data.json keeps of a plug, a lamp, a switch, a motion sensor or a mailbox, by its IEEE address – forgotten when it
+# leaves the Zigbee network
 LAMP_AND_PLUG_KEYS = ("plug_rooms", "plug_names", "plug_appliances", "light_names", "light_rooms", "light_colors",
                       "light_levels", "button_names", "button_rooms", "button_bound", "button_battery_ok",
-                      "detector_names", "detector_rooms", "detector_battery_ok", "sensor_battery_ok")
+                      "detector_names", "detector_rooms", "detector_battery_ok", "sensor_battery_ok",
+                      "contact_names", "contact_battery_ok", "mail")
 
 
 def host_clock_synced() -> bool:
@@ -423,6 +427,7 @@ class Service:
         self._care_lock = threading.Lock()
         self._care_pending: dict[str, tuple[float, str]] = {}
         self._care_lost: dict[str, tuple[float, str]] = {}
+        self._flaps = RoomThreads("briefkasten")   # what a mailbox says, one after the other – all in one thread
         self._motions = RoomThreads("bewegung")   # motions and looks, in each room one after the other
         self._motion_ticking: set[str] = set()   # rooms in whose motion thread a look waits
         self._motion_pause: dict[str, float] = {}   # room -> until when (time.time()) the automation waits: switched
@@ -557,6 +562,7 @@ class Service:
         net.on_action = self._on_button   # a press of a switch
         net.on_motion = self._on_motion   # someone moves at a motion sensor – or no longer
         net.on_daylight = self._on_daylight   # one without lux said whether it is bright
+        net.on_contact = self._on_contact   # the flap of a mailbox moved
         net.on_online = self._zigbee_back   # Zigbee2MQTT started (anew)
         net.on_search = self._search_begins   # a thermostat may be paired again in it
         net.name_of = self._zigbee_name   # for „Funknetz prüfen“ and „Anlernen über“
@@ -599,7 +605,7 @@ class Service:
         that did not get into a switch's group is tried again at the next look (within a minute), not after minutes.
         And every thermostat, room sensor and motion sensor that spoke within AFTERCARE seconds before has to speak again
         within as long (_aftercare_check) – lamps and plugs hang on the power and find their way back by themselves, a
-        switch speaks only when pressed."""
+        switch speaks only when pressed, a mailbox hardly ever but when its flap moves."""
         for key, (_, tries) in list(self._group_failed.items()):
             self._group_failed[key] = (float("-inf"), tries)
         now, heard = time.time(), self.zigbee.heard()
@@ -624,7 +630,7 @@ class Service:
         if kind == "climate":
             return self._sensor_name(ieee, data) if ieee in data["sensors"] else None
         name = {"plug": self._plug_name, "light": self._light_name, "button": self._button_name,
-                "detector": self._detector_name}.get(kind or "")
+                "detector": self._detector_name, "contact": self._contact_name}.get(kind or "")
         return name(ieee, data) if name else None
 
     def _battery_devices(self) -> dict[str, str]:
@@ -2637,6 +2643,9 @@ class Service:
         if self.zigbee is None:
             return
         known = self.store.snapshot()["sensors"]
+        for item in self.zigbee.contacts():   # a contact that measures the temperature, too: a room sensor until 0.5.42
+            if item["ieee"] in known:
+                self.delete_sensor(item["ieee"])
         new = [item for item in self.zigbee.climates() if item["ieee"] not in known]
         if not new:
             return
@@ -5219,8 +5228,13 @@ class Service:
                      if ((self.zigbee.detector(did) or {}).get("battery") or 0) >= BUTTON_NEW]
             renewed = [sid for sid in (data.get("sensor_battery_ok") or {})   # … and of a room sensor
                        if ((self.zigbee.climate(sid) or {}).get("battery") or 0) >= BUTTON_NEW]
-            if new or fresh or renewed:
+            boxes = [x["id"] for x in (self._contact_list(data) if data.get("contact_battery_ok") else [])   # … a mailbox
+                     if x["id"] in data["contact_battery_ok"] and (x["battery"] >= BUTTON_NEW if x["battery"] is not None
+                                                                   else x["battery_low"] is False)]
+            if new or fresh or renewed or boxes:
                 with self.store.edit() as d:
+                    for cid in boxes:
+                        d["contact_battery_ok"].pop(cid, None)
                     for bid in new:
                         d["button_battery_ok"].pop(bid, None)
                     for did in fresh:
@@ -5231,6 +5245,85 @@ class Service:
             log.warning("Zigbee-Gruppen: %s", exc)
         except Exception:
             log.exception("Fehler bei den Zigbee-Gruppen")
+
+    # ------------------------------------------------------------------ the mailbox (Zigbee, from 0.5.43)
+    # A contact paired in the Zigbee network (Shelly BLU Door/Window Outdoor ZB, SONOFF SNZB-04P …) sits at the flap of the
+    # mailbox: when the flap goes up, „Post ist da“ stands on the start picture and under Haustechnik until someone taps
+    # „Geleert“ (data.json "mail": when the flap went up first and last – it outlasts a restart). It belongs to the house, not
+    # to a room; its name: "contact_names". What fell in – a letter, an advertisement, nothing – it cannot tell.
+    def _contact_name(self, cid: str, data: dict | None = None) -> str:
+        d = data if data is not None else self.store.data
+        return _device_title((d.get("contact_names") or {}).get(cid)) or f"Briefkasten {cid[-4:].upper()}"
+
+    def _on_contact(self, cid: str, opened: bool, at: float, sure: bool) -> None:
+        """The flap of a mailbox moved (heizapp.zigbee_net, in its MQTT thread – nothing here may wait: the disk may)."""
+        self._flaps.submit(None, self._flap, cid, opened, at, sure)
+
+    def _flap(self, cid: str, opened: bool, at: float, sure: bool) -> None:
+        """The flap went up (opened) or fell shut at that time. sure: False if the app only concludes that it went up – its
+        „zu“ in between never came. That starts „Post ist da“, but says nothing new of post that is there already."""
+        try:
+            if self.zigbee.contact(cid) is None:   # removed meanwhile
+                return
+            name, there = self._contact_name(cid), self.store.copy("mail", cid)
+            log.info("%s: Klappe %s", name, "zu" if not opened else "auf" if sure
+                     else "noch einmal auf – ihr „zu“ davor kam nicht an")
+            if not opened or (there and (not sure or at - there["last"] < 60)):   # letter after letter: once a minute
+                return
+            with self.store.edit() as d:
+                d.setdefault("mail", {}).setdefault(cid, {"at": at})["last"] = at
+            if not there:
+                log.info("%s: Post ist da", name)
+        except Exception:
+            log.exception("Fehler beim Briefkasten")
+
+    def _contact_list(self, data: dict) -> list[dict]:
+        """Every mailbox in the Zigbee network, for the start page and Geräte › Sensoren: whether its flap is open (open – None:
+        not said yet) and since when it is like that (moved – None: since before the app started), whether there is post
+        (mail: {at, last} – or None), its battery (battery in %, battery_low: what it says itself; None: nothing) and silent:
+        no word for more than a day."""
+        out, now = [], time.time()
+        for item in self.zigbee.contacts() if self.zigbee else []:
+            cid = item["ieee"]
+            v, mail = self.zigbee.contact(cid) or {}, (data.get("mail") or {}).get(cid)
+            heard = v.get("heard")
+            out.append({"id": cid, "name": self._contact_name(cid, data), "model": item["model"], "open": v.get("open"),
+                        "moved": self._iso(v.get("at")),
+                        "mail": {"at": self._iso(mail["at"]), "last": self._iso(mail["last"])} if mail else None,
+                        "battery": v.get("battery"), "battery_low": v.get("battery_low"),
+                        "silent": bool(heard) and now - heard > CONTACT_SILENT, "heard": self._iso(heard)})
+        return out
+
+    def rename_contact(self, cid: str, body: dict) -> dict:
+        """Geräte › Sensoren „Ändern“ of a mailbox: the name stays in the app. Empty: „Briefkasten 1A2B“ again."""
+        raw = body.get("name")
+        if raw is not None and not isinstance(raw, str):
+            raise ValueError("name muss Text sein")
+        if not any(x["ieee"] == cid for x in (self.zigbee.contacts() if self.zigbee else [])):
+            raise ActionError("Dieser Briefkasten ist nicht (mehr) im Zigbee-Netz.", 404)
+        name, before = _device_title(raw), self._contact_name(cid)
+        with self.store.edit() as d:
+            if name:
+                d.setdefault("contact_names", {})[cid] = name
+            else:
+                (d.get("contact_names") or {}).pop(cid, None)
+        if self._contact_name(cid) != before:
+            log.info("%s heißt jetzt „%s“", before, self._contact_name(cid))
+        return {"message": f"Der Briefkasten heißt jetzt „{self._contact_name(cid)}“."}
+
+    def _mail_notices(self, data: dict, contacts: list[dict]) -> list[tuple[float, dict]]:
+        """[(when the flap opened last, „Post ist da – seit 10:42, zuletzt 14:05.“ with „Geleert“ instead of „OK“)] – which
+        mailbox, if there are several."""
+        out = []
+        for x in contacts:
+            mail = (data.get("mail") or {}).get(x["id"])
+            if mail:
+                which = f" ({x['name']})" if len(contacts) > 1 else ""
+                last = f", zuletzt {self._since_text(mail['last'])}" if mail["last"] - mail["at"] >= MAIL_AGAIN else ""
+                out.append((mail["last"], {
+                    "id": "post-" + x["id"], "contact": x["id"], "at": self._iso(mail["at"]), "ok": "Geleert",
+                    "text": f"Post ist da{which} – seit {self._since_text(mail['at'])}{last}."}))
+        return out
 
     # ------------------------------------------------------------------ motion sensors, light at motion (Zigbee)
     # A motion sensor paired in the Zigbee network (Hue, IKEA VALLHORN, Aqara, SONOFF …) is in a room (data.json
@@ -5960,11 +6053,12 @@ class Service:
 
     RUN_WHO = {"waschmaschine": "Die Waschmaschine", "trockner": "Der Trockner"}
 
-    def _notice_views(self, data: dict, plugs: list[dict], buttons: list[dict] = (),
-                      detectors: list[dict] = (), sensors: list[dict] = ()) -> list[dict]:
+    def _notice_views(self, data: dict, plugs: list[dict], buttons: list[dict] = (), detectors: list[dict] = (),
+                      sensors: list[dict] = (), contacts: list[dict] = ()) -> list[dict]:
         """The notices for the start page, „Die Waschmaschine ist fertig – seit 10:42.“ (heizapp.cycles) – only of
-        plugs that still have that device on them –, „Die Batterie im Schalter … ist fast leer“ (in a motion sensor
-        and a Zigbee room sensor too), „Das Thermostat … meldet sich seit dem Zigbee-Neustart um 11:49 nicht mehr“
+        plugs that still have that device on them –, „Post ist da“ (_mail_notices), „Die Batterie im Schalter … ist fast leer“
+        (a motion sensor's, a Zigbee room sensor's, a mailbox's too), „Das Thermostat … meldet sich seit dem Zigbee-Neustart
+        um 11:49 nicht mehr“
         (_aftercare_check), and first of all: a file with settings was damaged (heizapp.store), the nightly backup has not
         worked for days or did not get onto the USB stick (heizapp.backup), a backup was put back (heizapp.restore), or it does
         not get warm in a room (_cold_notices)."""
@@ -5986,14 +6080,16 @@ class Service:
         if back and not back.get("ok"):
             out.append({"id": "zurueck", "at": self._iso(back["at"]), "text": self._restored_text(back)})
         out += self._cold_notices(data)
+        news = self._mail_notices(data, contacts)   # the newest first: the start picture shows one message at a time
         for n in self.cycles.notices(time.time()):
             if kinds.get(n["plug"]) != n["art"]:
                 continue
             who = self.RUN_WHO.get(n["art"], "Das Gerät")
             if alike[n["art"]] > 1:   # two washing machines: which one
                 who += f" ({self._plug_name(n['plug'], data)})"
-            out.append({"id": n["id"], "plug": n["plug"], "at": self._iso(n["at"]),
-                        "text": f"{who} ist fertig – seit {self._since_text(n['at'])}."})
+            news.append((n["at"], {"id": n["id"], "plug": n["plug"], "at": self._iso(n["at"]),
+                                   "text": f"{who} ist fertig – seit {self._since_text(n['at'])}."}))
+        out += [n for _, n in sorted(news, key=lambda x: x[0], reverse=True)]
         okay = data.get("button_battery_ok") or {}
         for b in buttons:
             if b["battery"] is not None and b["battery"] <= BUTTON_LOW and not okay.get(b["id"]):
@@ -6012,6 +6108,13 @@ class Service:
                 out.append({"id": "batterie-" + x["id"], "sensor": x["id"], "at": None,
                             "text": f"Die Batterie im Raumfühler „{x['name']}“ ist fast leer ({x['battery']:.0f} %) – "
                                     "bitte bald wechseln."})
+        okay = data.get("contact_battery_ok") or {}
+        for x in contacts:   # one that says no per cent says at least that it is low
+            low = x["battery_low"] is True if x["battery"] is None else x["battery"] <= BUTTON_LOW
+            if low and not okay.get(x["id"]):
+                level = "" if x["battery"] is None else f" ({x['battery']:.0f} %)"
+                out.append({"id": "batterie-" + x["id"], "contact": x["id"], "at": None,
+                            "text": f"Die Batterie im Sensor „{x['name']}“ ist fast leer{level} – bitte bald wechseln."})
         with self._care_lock:
             lost = dict(self._care_lost)
         for ieee, (at, kind) in lost.items():   # silent since Zigbee2MQTT started anew (_aftercare_check)
@@ -6062,6 +6165,14 @@ class Service:
                 if self._care_lost.pop(notice_id[len("neustart-"):], None) is None:
                     raise ActionError("Diesen Hinweis gibt es nicht mehr.", 404)
             return {}
+        if notice_id.startswith("post-"):   # „Post ist da“: „Geleert“ – until the flap goes up again
+            cid = notice_id[len("post-"):]
+            if not self.store.copy("mail", cid):
+                raise ActionError("Diesen Hinweis gibt es nicht mehr.", 404)
+            with self.store.edit() as d:
+                (d.get("mail") or {}).pop(cid, None)
+            log.info("%s: geleert", self._contact_name(cid))
+            return {}
         if notice_id == "kalt" or notice_id.startswith("kuehl-"):   # it does not get warm in a room (heizapp.kalt)
             if not self._cold_ok(notice_id):
                 raise ActionError("Diesen Hinweis gibt es nicht mehr.", 404)
@@ -6071,6 +6182,8 @@ class Service:
             key = ("button_battery_ok" if any(b["ieee"] == bid for b in (self.zigbee.buttons() if self.zigbee else []))
                    else "detector_battery_ok" if any(x["ieee"] == bid for x in
                                                      (self.zigbee.detectors() if self.zigbee else []))
+                   else "contact_battery_ok" if any(x["ieee"] == bid for x in
+                                                    (self.zigbee.contacts() if self.zigbee else []))
                    else "sensor_battery_ok" if self.store.data["sensors"].get(bid, {}).get("zigbee") else None)
             if key is None:
                 raise ActionError("Diesen Hinweis gibt es nicht mehr.", 404)
@@ -6169,15 +6282,16 @@ class Service:
         plan_list = [{"id": pid, **p, "rooms": [r["id"] for r in rooms if r["plan"] == pid]}
                      for pid, p in data["plans"].items()]
         plugs, buttons, detectors = self._plug_list(data), self._button_list(data), self._detector_list(data)
-        sensors = self._sensor_views(data, heaters)
+        sensors, contacts = self._sensor_views(data, heaters), self._contact_list(data)
         for r in rooms:   # „Licht bei Bewegung“ – a room with a motion sensor
             r["motion"] = self._motion_view(r["id"], data, detectors)
         return {"now": self.now().isoformat(timespec="seconds"), "heaters": heaters,
                 "rooms": rooms, "plans": plan_list, "sensors": sensors,
                 "look": self.look(), "start": self.start_picture(), "costs": self._costs(data), "plugs": plugs,
                 "power_today": self._power_today(data, plugs),
-                "notices": self._notice_views(data, plugs, buttons, detectors, sensors),
+                "notices": self._notice_views(data, plugs, buttons, detectors, sensors, contacts),
                 "lights": self._light_list(data, ask=True), "buttons": buttons, "detectors": detectors,
+                "contacts": contacts,
                 "cameras": self.cameras.views(data) if self.cameras else [],
                 "history": {"recording": self.history.active,
                             "first_day": (first := self.history.first_day()) and first.isoformat()},

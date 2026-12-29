@@ -99,9 +99,10 @@ def look(service, zigbee, wifi) -> dict:
 
 def view(state: dict, strengths: dict, zigbee: dict, wifi: dict, own: dict | None, address: str | None) -> dict:
     """The picture: {pi, zigbee: [node], unknown: [node], home, thread: [node]}.
-    A node is {id, name, kind (thermostat, heater, plug, light, button, detector, climate, camera, bridge – None: nothing
-    the app knows), room (its name), link („zigbee“, „wifi“, „lan“, „thread“ – None: not known), score (0 … 10 – None: not
-    known), gone (no connection now, in words – or None), note (more words, or None), devices: [node], what talks over it}.
+    A node is {id, name, kind (thermostat, heater, plug, light, button, detector, climate, contact, camera, bridge – None:
+    nothing the app knows), room (its name), link („zigbee“, „wifi“, „lan“, „thread“ – None: not known), score (0 … 10 –
+    None: not known), gone (no connection now, in words – or None), note (more words, or None), devices: [node], what talks
+    over it}.
     - pi: {address, zigbee: {up (None: the app is just connecting), channel} – None: not set up –, thread: {up} – None: no
       router}
     - zigbee: what hangs on the Pi's stick; unknown: the Zigbee devices whose way is not known
@@ -157,6 +158,8 @@ def _things(state: dict) -> dict[str, dict]:
         add(b, "button", False)   # a switch is asleep between two presses: whether it is still there, nobody knows
     for d in state["detectors"]:
         add(d, "detector", d["silent"])
+    for x in state["contacts"]:   # the mailbox: in no room
+        add(x, "contact", x["silent"])
     for c in state["cameras"]:
         add(c, "camera", False)   # the app talks with it only while someone looks at the picture
     return things

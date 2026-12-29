@@ -596,7 +596,8 @@ class Zigbee:
                 else "Die Steckdose ist entfernt." if device.get("plug")
                 else "Die Lampe ist entfernt." if device.get("light")
                 else "Der Schalter ist entfernt." if device.get("button")
-                else "Der Bewegungsmelder ist entfernt." if device.get("detector") else "Das Gerät ist entfernt."}
+                else "Der Bewegungsmelder ist entfernt." if device.get("detector")
+                else "Der Briefkasten ist entfernt." if device.get("contact") else "Das Gerät ist entfernt."}
 
     def _quick(self, action: str, params: dict | None = None) -> dict:
         """A request that the root service answers in seconds; the page waits for it."""

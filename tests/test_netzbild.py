@@ -45,7 +45,7 @@ def flat(nodes: list[dict]) -> dict:
 
 def state(**devices) -> dict:
     """What the page's state says of the devices, as far as the picture looks at it."""
-    kinds = ("heaters", "sensors", "plugs", "lights", "buttons", "detectors", "cameras")
+    kinds = ("heaters", "sensors", "plugs", "lights", "buttons", "detectors", "contacts", "cameras")
     return {"rooms": ROOMS, **{k: devices.get(k, []) for k in kinds}}
 
 

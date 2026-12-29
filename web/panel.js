@@ -22,6 +22,8 @@ const SIGNS = {
     '2.1 0 3.3M14.4 10.9c-.9 1.1.9 2.1 0 3.3M9.6 16.3h4.8"/>',
   kamera: '<path d="M3.5 6.5h10.8a1.8 1.8 0 0 1 1.8 1.8v2l4.4-2.5a.7.7 0 0 1 1 .6v7.2a.7.7 0 0 1-1 .6l-4.4-2.5v2a1.8 1.8 ' +
     '0 0 1-1.8 1.8H3.5a1.8 1.8 0 0 1-1.8-1.8V8.3a1.8 1.8 0 0 1 1.8-1.8z"/>',
+  brief: '<path fill-rule="evenodd" d="M3.5 5.5h17A1.5 1.5 0 0 1 22 7v10a1.5 1.5 0 0 1-1.5 1.5h-17A1.5 1.5 0 0 1 2 ' +
+    '17V7a1.5 1.5 0 0 1 1.5-1.5zM4.2 7.6l7.8 5.6 7.8-5.6v2.3L12 15.5 4.2 9.9z"/>',
   tropfen: '<path d="M12 2.6s6.6 7 6.6 11.7a6.6 6.6 0 0 1-13.2 0C5.4 9.6 12 2.6 12 2.6z"/>',
   mond: '<path d="M20.6 14.6A8.9 8.9 0 0 1 9.4 3.4a8.9 8.9 0 1 0 11.2 11.2z"/>',
   sonne: '<circle cx="12" cy="12" r="4.7"/><path class="l" d="M12 1.8v2.4M12 19.8v2.4M1.8 12h2.4M19.8 12h2.4M4.8 4.8l1.7 ' +
@@ -182,7 +184,8 @@ function plugTitle(p) { return p.appliance !== "sonstiges" ? applianceText(p.app
 function deviceCount() {   // [how many devices answer, how many there are – nobody waits for one that is „inaktiv“]
   const s = state, all = [...s.heaters.filter(h => !h.inactive).map(h => h.online), ...(s.lights || []).map(l => !l.lost),
     ...(s.plugs || []).filter(p => !p.twin).map(p => p.found && !p.error), ...(s.sensors || []).map(x => !x.error),
-    ...(s.detectors || []).map(x => !x.silent), ...(s.buttons || []).map(() => true), ...(s.cameras || []).map(c => !c.problem)];
+    ...(s.detectors || []).map(x => !x.silent), ...(s.contacts || []).map(x => !x.silent), ...(s.buttons || []).map(() => true),
+    ...(s.cameras || []).map(c => !c.problem)];
   return [all.filter(Boolean).length, all.length];
 }
 
@@ -211,15 +214,19 @@ function panelNews() {   // each stays until someone has seen to it, the urgent 
       button: `<button data-action="pn-silent" ${off("silent")}>OK</button>` });
   }
   for (const n of state.notices || []) {
-    const button = `<button data-action="notice-ok" data-notice="${esc(n.id)}" ${off("notice:" + n.id)}>OK</button>`;
+    const button = `<button data-action="notice-ok" data-notice="${esc(n.id)}" ${off("notice:" + n.id)}>${
+      esc(n.ok || "OK")}</button>`;
+    const post = n.contact && n.id.startsWith("post-");
     const [list, id, word] = n.button ? [state.buttons, n.button, "Schalter"]
-      : n.sensor ? [state.sensors, n.sensor, "Raumfühler"] : [state.detectors, n.detector, "Bewegungsmelder"];
-    const weak = id && (list || []).find(x => x.id === id), plug = n.plug && (state.plugs || []).find(p => p.id === n.plug);
+      : n.sensor ? [state.sensors, n.sensor, "Raumfühler"] : n.contact ? [state.contacts, n.contact, "Sensor"]
+      : [state.detectors, n.detector, "Bewegungsmelder"];
+    const weak = !post && id && (list || []).find(x => x.id === id);
+    const plug = n.plug && (state.plugs || []).find(p => p.id === n.plug);
     if (weak) out.push({ tone: "note", sign: "batterie", head: "Batterie fast leer", button,
-      text: `${word} „${weak.name}“: ${Math.round(weak.battery)}\u00a0%` });
-    else if (n.plug) {   // „Die Waschmaschine ist fertig – seit 10:42.“
+      text: `${word} „${weak.name}“${weak.battery == null ? "" : `: ${Math.round(weak.battery)}\u00a0%`}` });
+    else if (n.plug || post) {   // „Die Waschmaschine ist fertig – seit 10:42.“, „Post ist da – seit 10:42.“
       const [head, more] = n.text.replace(/\.$/, "").split(" – ");
-      const icon = plug && plug.appliance === "trockner" ? "trockner" : "wasch";
+      const icon = post ? "brief" : plug && plug.appliance === "trockner" ? "trockner" : "wasch";
       out.push({ tone: "ok", sign: icon, head, text: more || "", button });
     } else if (n.brief) {   // „Wird nicht wärmer“, „Kühler als eingestellt“ (heizapp/kalt.py)
       out.push({ tone: n.id === "kalt" ? "bad" : "note", sign: "ausruf", head: n.brief[0], text: n.brief[1], button });
@@ -248,6 +255,8 @@ function panelCalm(P) {   // what is well – and small things that need no „O
   const lit = P.lamps.filter(l => lampNow(l).on).length;
   if (run) good(`${plugTitle(run)} ${plugWords(run)}`);
   if (P.lamps.length) good(!lit ? "Alle Lampen sind aus" : lit === 1 ? "Eine Lampe ist an" : `${lit} Lampen sind an`);
+  const boxes = state.contacts || [];
+  if (boxes.length && boxes.every(x => !x.silent && x.open != null)) good("Keine neue Post");
   if (state.power_today && state.power_today.wh != null) good(`Strom heute: ${kwhText(state.power_today.wh / 1000)}`);
   if (!all) say("hand", "Willkommen", "Räume und Geräte kommen unter „Einrichtung“ dazu, auch aus einer Sicherung.");
   return out;

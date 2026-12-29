@@ -31,6 +31,10 @@ the new state. A sensor in `asleep` answers nothing. The SONOFF SNZB-03P measure
 Its room sensors (temperature and humidity – SONOFF SNZB-02P, Aqara) sleep and report by themselves: report() is a
 new reading, as if the room had warmed up.
 
+Its contacts (Shelly BLU Door/Window Outdoor ZB, as the converter shelly.ts describes it, read on 29.12.2026) say when the flap
+they sit on opens or closes: flap() – contact is true while it is closed. How often and how surely a real one speaks, above
+all out of a metal box, nobody has checked. A „closed“ that gets lost on its way is a flap() that is left out.
+
 The network map (bridge/request/networkmap, type raw) is built as Zigbee2MQTT 2.14.3 builds it (networkMap.ts, read on
 22.12.2026): it asks the stick and every router one after the other (scan_each seconds each, scan_silent for one that is
 asleep) and answers at the end; one that did not answer has „lqi“ in its failed. over says on which station a battery
@@ -544,6 +548,46 @@ def climate(ieee: str, kind: str = "snzb02p", interview: str = "SUCCESSFUL") -> 
             "interview_completed": done, "interview_state": interview, "endpoints": endpoints}
 
 
+# contacts at a flap, a door, a window: Zigbee model id, Zigbee2MQTT's model, maker, description, what else it says besides
+# contact, battery and battery_low – the Shelly from its converter, the others from memory
+CONTACTS = {"shelly": ("BLU DoorWindow Outdoor ZB", "SBDW-302C", "Shelly", "BLU DoorWindow Outdoor ZB", "handle_position"),
+            "snzb04p": ("SNZB-04P", "SNZB-04P", "SONOFF", "Contact sensor", "tamper"),
+            "warm": ("WISZB-120", "WISZB-120", "Develco", "Window sensor", "temperature")}
+CONTACT_MODELS = {model_id: kind for kind, (model_id, *_) in CONTACTS.items()}
+
+
+def contact_state(opened: bool = False, battery: int = 100, kind: str = "shelly") -> dict:
+    """A contact's state as Zigbee2MQTT publishes it: contact is true while the flap is closed."""
+    more = {"shelly": {"handle_position": "open" if opened else "closed"}, "snzb04p": {"tamper": False},
+            "warm": {"temperature": 7.5}}[kind]
+    return {"contact": not opened, "battery_low": False, "battery": battery, "linkquality": 96, **more}
+
+
+def contact(ieee: str, kind: str = "shelly", interview: str = "SUCCESSFUL") -> dict:
+    """A contact as bridge/devices lists it – an end device on a battery that sleeps."""
+    model_id, model, vendor, description, more = CONTACTS[kind]
+    done = interview == "SUCCESSFUL"
+    besides = {"handle_position": {"type": "enum", "values": ["closed", "tilted", "open"]},
+               "tamper": {"type": "binary", "value_on": True, "value_off": False},
+               "temperature": {"type": "numeric", "unit": "°C"}}[more]
+    exposes = [{"type": "binary", "name": "contact", "property": "contact", "access": 1, "value_on": False,
+                "value_off": True},
+               {**besides, "name": more, "property": more, "access": 1},
+               {"type": "binary", "name": "battery_low", "property": "battery_low", "access": 1, "value_on": True,
+                "value_off": False},
+               {"type": "numeric", "name": "battery", "property": "battery", "access": 1, "unit": "%",
+                "value_min": 0, "value_max": 100},
+               {"type": "enum", "name": "identify", "property": "identify", "access": 2, "values": ["identify"]},
+               {"type": "numeric", "name": "linkquality", "property": "linkquality", "access": 1}]
+    return {"ieee_address": ieee, "type": "EndDevice", "network_address": 0x71C4, "supported": done,
+            "friendly_name": ieee, "disabled": False, "description": None,
+            "definition": {"source": "native", "model": model, "vendor": vendor, "description": description,
+                           "exposes": exposes, "supports_ota": False, "options": []} if done else None,
+            "power_source": "Battery", "software_build_id": "1.0.4" if done else None,
+            "model_id": model_id, "manufacturer": vendor, "interviewing": interview == "IN_PROGRESS",
+            "interview_completed": done, "interview_state": interview, "endpoints": {}}
+
+
 def detector_state(occupied: bool = False, lux: int = 12, battery: int = 100) -> dict:
     """A motion sensor's state as Zigbee2MQTT publishes it."""
     return {"occupancy": occupied, "illuminance": lux, "temperature": 20.4, "battery": battery,
@@ -655,6 +699,7 @@ class FakeZ2M:
         self.detector_kind = "hue"          # … which motion sensor (see DETECTORS)
         self.word_after = 0.48              # seconds after a motion a SNZB-03P says „dim“ or „bright“ (as the real one)
         self.climate_kind = "snzb02p"       # … which room sensor (see CLIMATES)
+        self.contact_kind = "shelly"        # … which contact (see CONTACTS)
         self.join_more: list[tuple[float, str, str]] = []   # … more in the same search: (seconds after it, what, which)
         self.groups: dict[str, dict] = {}   # friendly name -> {id, members: [ieee]}
         self.next_group = 1
@@ -732,7 +777,9 @@ class FakeZ2M:
         return (plug_state() if model == PLUG_MODEL else light_state() if model in LIGHT_MODELS
                 else button_state() if model in BUTTON_MODELS else snzb03p_state() if model == "SNZB-03P"
                 else detector_state() if model in DETECTOR_MODELS
-                else climate_state() if model in CLIMATE_MODELS else w600_state() if model == W600_MODEL
+                else climate_state() if model in CLIMATE_MODELS
+                else contact_state(kind=CONTACT_MODELS[model]) if model in CONTACT_MODELS
+                else w600_state() if model == W600_MODEL
                 else trv_state())
 
     def _model(self, ieee: str) -> str | None:
@@ -794,6 +841,12 @@ class FakeZ2M:
             self._values(ieee)
             if bright is not None:
                 later(self.word_after, lambda: self.report(ieee, illumination="bright" if bright else "dim"))
+
+    # someone at the flap of a contact
+    def flap(self, ieee: str, opened: bool = True) -> None:
+        """The flap goes up (opened) or falls shut – and the contact says so."""
+        more = {"handle_position": "open" if opened else "closed"} if CONTACT_MODELS[self._model(ieee)] == "shelly" else {}
+        self.report(ieee, contact=not opened, **more)
 
     def wake(self, ieee: str) -> None:
         """Someone presses the button of a room sensor: it is awake for awake_for seconds."""
@@ -1639,7 +1692,7 @@ class FakeZ2M:
         reset): it joins, is interviewed, reports its values. what, which: of join_more, else as set for the search."""
         what = what or self.join_kind
         build, kind = {"light": (light, self.light_kind), "button": (button, self.button_kind),
-                       "detector": (detector, self.detector_kind),
+                       "detector": (detector, self.detector_kind), "contact": (contact, self.contact_kind),
                        "climate": (climate, self.climate_kind)}.get(what, (None, None))
         make = (lambda i, *a: build(i, which or kind, *a)) if build \
             else plug if what == "plug" else w600 if what == "w600" else thermostat

@@ -23,7 +23,10 @@ oben ist – dazu oft die Luftfeuchte (humidity). Die App hält von ihm CLIMATE_
 selbst: wenn sich etwas ändert, sonst in Abständen, meist höchstens stündlich (ab 0.5.0). Ab welcher Änderung, stellt
 Zigbee2MQTT beim Anlernen ein (bridge/devices: configured_reportings) – bei SONOFF erst ab 1 °C. „Auf 0,2 °C stellen“
 bittet Zigbee2MQTT, den Fühler schon ab 0,2 °C melden zu lassen (bridge/request/device/reporting/configure); das geht
-nur, solange er wach ist (ab 0.5.1).
+nur, solange er wach ist (ab 0.5.1). Ein Kontakt an einer Klappe, einer Tür oder einem Fenster (Shelly BLU Door/Window
+Outdoor ZB, SONOFF SNZB-04P …) ist, was auf und zu meldet (contact: true heißt zu) und selbst nichts bewegt – für die
+App ein Briefkasten (ab 0.5.43): Geht seine Klappe auf, sagt sie es an on_contact weiter. Was daraus wird („Post ist
+da“), steht in heizapp.service.
 
 Nach dem Anlernen sagt die App heizapp.zigbee Bescheid (on_paired); dort fragt sie eine neue Lampe oder Steckdose
 einmal nach ihrem Zustand (answers) – ab 0.5.2.
@@ -113,7 +116,9 @@ DETECTOR_KEYS = frozenset({"occupancy", "presence", "illuminance", "temperature"
 # … and of a room sensor for temperature and humidity (the names Zigbee2MQTT uses for all of them: SONOFF SNZB-02,
 # Aqara, Tuya …)
 CLIMATE_KEYS = frozenset({"temperature", "humidity", "battery", "voltage", "linkquality", "update", "last_seen"})
-KEPT_KEYS = THERMOSTAT_KEYS | PLUG_KEYS | LIGHT_KEYS | BUTTON_KEYS | DETECTOR_KEYS | CLIMATE_KEYS
+# … and of a contact at a flap, a door, a window (the names of the Shelly BLU Door/Window Outdoor ZB; others use the same)
+CONTACT_KEYS = frozenset({"contact", "battery", "battery_low", "voltage", "linkquality", "update", "last_seen"})
+KEPT_KEYS = THERMOSTAT_KEYS | PLUG_KEYS | LIGHT_KEYS | BUTTON_KEYS | DETECTOR_KEYS | CLIMATE_KEYS | CONTACT_KEYS
 MIRED = (50, 1000)         # colour temperatures accepted from a lamp, in mired (20000 K to 1000 K)
 MAX_POWER = 50000          # W accepted from a plug (the S60ZBTPF takes up to 4000 W)
 MAX_ENERGY = 10 ** 7       # kWh accepted from a plug's meter
@@ -122,6 +127,8 @@ DAYLIGHT = {"bright": True, "dim": False}   # what a motion sensor without lux s
 DAYLIGHT_WORD = (0.2, 3.0)   # seconds after a motion began within which it says that: a message then has this motion's
                              # word, also when it says the same again (SNZB-03P, 21.12.2026: after 0.48 s – the motion
                              # itself came twice within 0.01 s)
+CONTACT_QUIET = 3 * 3600   # seconds of silence after which „open“ said once more is a new opening: the „closed“ in between
+                           # got lost (a metal box) – sooner it may be a mere report of the battery, which repeats it
 UPDATE_KEYS = ("state", "installed_version", "latest_version", "progress", "remaining")
 OTA = "device/ota_update/update"   # Zigbee2MQTT answers this request only when the firmware update is over
 OTA_START = 10 * 60        # seconds Zigbee2MQTT may take to begin a firmware update before the app gives up on it …
@@ -284,6 +291,13 @@ def _climate(exposes: list) -> dict | None:
     return {"humidity": (found.get("humidity") or {}).get("type") == "numeric"}
 
 
+def _contact(exposes: list) -> bool:
+    """A contact at a flap, a door or a window: it says whether that is closed (contact) – and moves nothing itself: a door
+    lock or the drive of a garage door says it too."""
+    return (any(isinstance(e, dict) and e.get("type") == "binary" and e.get("property") == "contact" for e in exposes)
+            and not any(isinstance(e, dict) and e.get("type") in ("switch", "cover", "lock", "fan") for e in exposes))
+
+
 def _reporting(item: dict) -> tuple[int | None, float | None]:
     """Where a device measures the temperature (its endpoint) and from what change on it reports it (°C) – as
     Zigbee2MQTT set it up (bridge/devices: endpoints, configured_reportings). None: not known."""
@@ -314,6 +328,8 @@ def _definition(item: dict, device: dict) -> None:
     plug = not thermostat and light is None and _measuring_plug(exposes)
     detector = None if thermostat or light is not None or plug else _detector(exposes)
     other = thermostat or light is not None or plug or detector is not None
+    contact = not other and _contact(exposes)   # one that measures the temperature too stays a contact
+    other = other or contact
     actions = None if other else _button(exposes)
     climate = None if other or actions is not None else _climate(exposes)   # a switch that measures stays a switch
     device.update(model=_text(definition.get("model"), 60) or device.get("model"),
@@ -321,7 +337,7 @@ def _definition(item: dict, device: dict) -> None:
                   description=_text(definition.get("description"), 160),
                   thermostat=thermostat, plug=plug, light=light is not None, light_caps=light,
                   button=actions is not None, button_actions=actions, detector=detector is not None,
-                  detector_caps=detector, climate=climate is not None, climate_caps=climate)
+                  detector_caps=detector, contact=contact, climate=climate is not None, climate_caps=climate)
     if isinstance(item.get("supported"), bool):
         device["supported"] = item["supported"]
 
@@ -372,6 +388,9 @@ class ZigbeeNet:
         self._motion: dict[str, dict] = {}
         self.on_motion = None                 # on_motion(ieee, occupied): someone moves – or no longer (MQTT thread)
         self.on_daylight = None               # on_daylight(ieee): a sensor said during a motion whether it is bright
+        # ieee -> what a contact said: {open (None: not yet), at (when its flap moved last, time.time() – None: not known)}
+        self._contact: dict[str, dict] = {}
+        self.on_contact = None                # on_contact(ieee, open, at, sure): its flap moved (MQTT thread – no waiting)
         # the counters of the Zigbee stick (Ember: in the order of EmberCounterType), as Zigbee2MQTT logs them every hour
         # – read and set back to 0 each time: (time.time(), [numbers]); on_counters(numbers) with every new line
         self._counters: tuple[float, list[int]] | None = None
@@ -596,7 +615,7 @@ class ZigbeeNet:
                       "model": _text(item.get("model_id"), 60), "vendor": _text(item.get("manufacturer"), 60),
                       "description": None, "supported": item.get("supported") is True, "thermostat": False,
                       "plug": False, "light": False, "light_caps": None, "button": False, "button_actions": None,
-                      "detector": False, "detector_caps": None, "climate": False, "climate_caps": None,
+                      "detector": False, "detector_caps": None, "contact": False, "climate": False, "climate_caps": None,
                       "climate_endpoint": None, "climate_step": None, "interview": state,
                       "power": _text(item.get("power_source"), 40),
                       "firmware": _text(item.get("software_build_id"), 40)}
@@ -610,6 +629,7 @@ class ZigbeeNet:
                 self._states.pop(ieee, None)
                 self._ota.pop(ieee, None)
                 self._motion.pop(ieee, None)
+                self._contact.pop(ieee, None)
             self._devices = devices
 
     def _take_groups(self, data) -> None:
@@ -643,8 +663,9 @@ class ZigbeeNet:
                     "ieee": ieee, "name": _text(info.get("friendly_name"), 80) or ieee, "type": None, "model": None,
                     "vendor": None, "description": None, "supported": False, "thermostat": False, "plug": False,
                     "light": False, "light_caps": None, "button": False, "button_actions": None, "detector": False,
-                    "detector_caps": None, "climate": False, "climate_caps": None, "climate_endpoint": None,
-                    "climate_step": None, "interview": "pending", "power": None, "firmware": None}
+                    "detector_caps": None, "contact": False, "climate": False, "climate_caps": None,
+                    "climate_endpoint": None, "climate_step": None, "interview": "pending", "power": None,
+                    "firmware": None}
             if kind == "device_joined":
                 self._joined[ieee] = now
                 said = f"neues Gerät {ieee} meldet sich an"
@@ -673,6 +694,7 @@ class ZigbeeNet:
                 self._states.pop(ieee, None)
                 self._ota.pop(ieee, None)
                 self._motion.pop(ieee, None)
+                self._contact.pop(ieee, None)
                 said = f"Gerät {ieee} hat das Netz verlassen"
             if self._map and ieee not in self._map["moved"] and self._anew(ieee, self._map["began"]):
                 self._map["moved"].add(ieee)
@@ -721,8 +743,8 @@ class ZigbeeNet:
                   "brightness": _number(data.get("brightness"), 0, 254),   # a lamp
                   "power": _number(data.get("power"), 0, MAX_POWER),
                   "energy_today": _number(data.get("energy_today"), 0, MAX_ENERGY)}
-        now = time.time()
-        heard = min(_seen(data.get("last_seen")) or now, now)   # a retained message may be old: its last_seen says
+        now, seen = time.time(), _seen(data.get("last_seen"))
+        heard = min(seen or now, now)   # a retained message may be old: its last_seen says
         kept = {k: _plain(v) for k, v in data.items() if k in KEPT_KEYS}
         with self._news:
             ieee = name if IEEE.fullmatch(name) else next(
@@ -742,7 +764,8 @@ class ZigbeeNet:
             if isinstance(update, dict) and update.get("state") == "updating" and job and job["result"] is None:
                 job["seen"], job["progress"] = now, _number(update.get("progress"), 0, 100)
             self._seq += 1
-            state["heard"], state["seq"] = max(state["heard"], heard), self._seq
+            before = state["heard"]
+            state["heard"], state["seq"] = max(before, heard), self._seq
             self._news.notify_all()
             action = data.get("action")   # a press – only a fresh one: a retained message is old news
             pressed = (not retained and isinstance(action, str) and 0 < len(action) <= 40
@@ -751,8 +774,13 @@ class ZigbeeNet:
                 self._pressed[ieee] = (action, now)
             caps = (self._devices.get(ieee) or {}).get("detector_caps")
             changed, told = self._take_motion(ieee, data, caps, retained, now, heard) if caps else (None, False)
+            closed, contact = data.get("contact"), (self._devices.get(ieee) or {}).get("contact") is True
+            flap = (self._take_contact(ieee, not closed, heard, before, heard < before or (retained and seen is None))
+                    if isinstance(closed, bool) else None)
         if pressed and self.on_action:
             self.on_action(ieee, action)
+        if flap and contact and self.on_contact:   # a door lock says it too
+            self.on_contact(ieee, *flap)
         if changed is not None and self.on_motion:
             self.on_motion(ieee, changed)
         elif told and self.on_daylight:
@@ -797,6 +825,25 @@ class ZigbeeNet:
         elif bright is not None:   # the first message since the app started repeats an old word
             m["bright"] = bright
         return True if began else False if ended else None, told and occupied
+
+    def _take_contact(self, ieee: str, opened: bool, heard: float, before: float,
+                      old: bool) -> tuple[bool, float, bool] | None:
+        """A contact said whether its flap is open (with self._lock held): (open, when, sure), if that just moved – None: no
+        news. Zigbee2MQTT repeats the last word with every message of the device (a report of its battery) and after its own
+        start: the same word is no news, and neither is a message that is older than the last one (old; before: when the
+        device had spoken last). The first word of all only says how it is: since when, nobody knows. A „closed“ that got
+        lost on its way out of a metal box would leave the flap open for ever, and the next letter unnoticed: „open“ once
+        more after CONTACT_QUIET without a word counts as a new opening – only not as a sure one."""
+        c = self._contact.setdefault(ieee, {"open": None, "at": None})
+        known = c["open"]
+        if old and known is not None:
+            return None
+        c["open"] = opened
+        again = opened and known is True and heard - before >= CONTACT_QUIET
+        if known is None or (opened is known and not again):
+            return None
+        c["at"] = heard
+        return opened, heard, not again
 
     # ------------------------------------------------------------------ the actions
     def search(self, on: bool, via: str | None = None) -> None:
@@ -1237,6 +1284,27 @@ class ZigbeeNet:
                     "caps": dict(caps), "step": device.get("climate_step"), "heard": state["heard"] or None,
                     "seq": state["seq"]}
 
+    # ------------------------------------------------------------------ the contacts (heizapp.service: mailboxes)
+    def contacts(self) -> list[dict]:
+        """The paired contacts at a flap, a door, a window (interview done), in the order of pairing: {ieee, model}."""
+        with self._lock:
+            return [{"ieee": ieee, "model": " ".join(filter(None, (d["vendor"], d["model"]))) or None}
+                    for ieee, d in self._devices.items() if d.get("contact") and d["interview"] == "done"]
+
+    def contact(self, ieee: str) -> dict | None:
+        """What a contact said last: {open (None: not said yet), at (when its flap moved last, time.time() – None: not since
+        the app's start), battery (%), battery_low (None: it does not say so), heard, seq} – None if it is not paired as a
+        contact (any more)."""
+        with self._lock:
+            device = self._devices.get(ieee)
+            if not (device and device.get("contact") and device["interview"] == "done"):
+                return None
+            state = self._states.get(ieee) or {"values": {}, "heard": 0.0, "seq": 0}
+            values, c = state["values"], self._contact.get(ieee) or {}
+            return {"open": c.get("open"), "at": c.get("at"), "battery": _number(values.get("battery"), 0, 100),
+                    "battery_low": values.get("battery_low") if isinstance(values.get("battery_low"), bool) else None,
+                    "heard": state["heard"] or None, "seq": state["seq"]}
+
     def device(self, ieee: str) -> dict | None:
         """The device as Zigbee2MQTT describes it (a copy: model, maker, what it is, interview) – None if it is not
         (any more) in the network."""
@@ -1416,9 +1484,10 @@ class ZigbeeNet:
         buttons = sum(1 for d in v["devices"] if d.get("button"))
         detectors = sum(1 for d in v["devices"] if d.get("detector"))
         climates = sum(1 for d in v["devices"] if d.get("climate"))
+        contacts = sum(1 for d in v["devices"] if d.get("contact"))
         kinds = [f"{thermostats} Thermostat(e)"] + [f"{n} {what}" for n, what in (
             (plugs, "Steckdose(n)"), (lights, "Lampe(n)"), (buttons, "Schalter"), (detectors, "Bewegungsmelder"),
-            (climates, "Raumfühler")) if n]
+            (climates, "Raumfühler"), (contacts, "Briefkasten" if contacts == 1 else "Briefkästen")) if n]
         return (f"Zigbee2MQTT {v.get('version') or '?'} läuft · Kanal {v.get('channel') or '?'} · "
                 f"{len(v['devices'])} Gerät(e), davon " + (", ".join(kinds[:-1]) + " und " if len(kinds) > 1 else "")
                 + kinds[-1] + (f" · Suche läuft noch {v['search']['left']} s" if v["search"]["active"] else ""))
