@@ -248,6 +248,21 @@ class History:
                     _merge(rows.setdefault(row["id"], {}), row)
             return rows
 
+    def rows_between(self, first: date, last: date, ids=None) -> dict[str, dict[int, dict]]:
+        """id -> t -> entry of the local days first … last, for several days side by side (heizapp.ruhe): every file is read
+        once – with what is not written yet and the five minutes being filled right now."""
+        start, end = self.moment(first), self.moment(last, 24)
+        rows: dict[str, dict[int, dict]] = {}
+        with self._lock:   # also while reading the files: nothing moves from _waiting into them meanwhile
+            month = first.replace(day=1)
+            while month <= last:
+                self._read(f"{month:%Y-%m}", start, end, ids, rows)
+                month = (month + timedelta(days=31)).replace(day=1)
+            for row in self._waiting + [row for row in map(_row, self._open.values()) if row is not None]:
+                if start <= row["t"] < end and (ids is None or row["id"] in ids):
+                    _merge(rows.setdefault(row["id"], {}), row)
+        return rows
+
     def steps(self, day: date, ident: str) -> list[dict]:
         """The steps of one device on a local day, oldest first: [{t, art, text}] – from the file and what is not in
         it yet."""
@@ -270,9 +285,13 @@ class History:
         return sorted(found, key=lambda s: s["t"])   # steps of the same second keep their order
 
     def _read_day(self, day: date, ids=None) -> dict[str, dict[int, dict]]:
-        start, end = self.moment(day), self.moment(day, 24)
         rows: dict[str, dict[int, dict]] = {}
-        path = os.path.join(self.folder, f"{day:%Y-%m}.csv")
+        self._read(f"{day:%Y-%m}", self.moment(day), self.moment(day, 24), ids, rows)
+        return rows
+
+    def _read(self, month: str, start: float, end: float, ids, rows: dict[str, dict[int, dict]]) -> None:
+        """The entries from start to end in the file of a month, into rows."""
+        path = os.path.join(self.folder, f"{month}.csv")
         try:
             for row in filter(None, map(_parse, files.rows(path))):
                 if start <= row["t"] < end and (ids is None or row["id"] in ids):
@@ -281,7 +300,6 @@ class History:
             pass
         except OSError as exc:
             log.warning("Verlauf: %s nicht lesbar: %s", path, exc)
-        return rows
 
     def _first_in_files(self) -> date | None:
         try:

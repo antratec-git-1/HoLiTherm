@@ -197,7 +197,7 @@ class RoomTest(unittest.TestCase):
             if steady:
                 s.look(t * 60, round(known * 10), round(setpoint * 10), heating)
                 idle = s.opening()
-            motor = 100 if heating else idle
+            motor = (s.heats() if steady else 100) if heating else idle
             flow = water * 4 * (1 - math.exp((4.5 - motor) / 3)) if motor > 4.5 else 0
             outside = 4 - colder + 3 * math.sin((hour - 9) / 24 * 2 * math.pi)
             warmth = radiator - air

@@ -270,7 +270,7 @@ class ByItselfTest(test_korrektur.Base):
         s = self.service._steady[TRV]
         with self.service.store.edit() as d:
             d["heaters"][TRV]["inactive"] = "2026-12-28T10:00:00"
-        self.service._steady_write(e, s, 60)
+        self.service._steady_write(e, s, 100, 60)
         self.assertEqual(self.count(), before)
 
     def test_following_a_room_sensor(self):

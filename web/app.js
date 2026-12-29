@@ -346,7 +346,7 @@ function setBanner(text, info = false) {  // info: blue note instead of a red wa
 function firstView() { return startColor() ? "start" : "home"; }   // what HoLiTherm opens with, and where „HoLiTherm“ leads
 
 function showView(name) {   // the start picture or one of the four big tabs – openView asks before it leaves one
-  closeHistory();   // a Verlauf from the setup shows the costs: it does not stay open in front
+  closeHistory(true);   // a Verlauf from the setup shows the costs: it does not stay open in front
   closeLightSheet();
   closeCamera();
   view = name;
@@ -2168,7 +2168,8 @@ async function helpDo(url) {
 }
 
 // ------------------------------------------------------------------ Verlauf und Kosten (a room's day, Strom und Kosten)
-let hist = null;       // the open „Verlauf“: {kind, id, from: "home"|"setup", day, data, error, loading, table}
+let hist = null;       // the open „Verlauf“: {kind, id, from: "home"|"setup", day, data, error, loading, table} – back: the
+                       // „Ruhe-Vergleich“ it was opened from, scroll: how far down that was
 let lightSheet = null; // the open „Einstellen ›“ of a room's light on the start page: {room}
 let lampDrag = false;  // a finger or the mouse on a slider of a lamp: nothing is redrawn under it
 let histHover = null;  // start (s) of the five minutes under the finger or the mouse
@@ -2230,15 +2231,29 @@ function openHistory(card, from) {
   loadHistory();
 }
 
-function closeHistory() {
+function closeHistory(all) {   // a day opened from the „Ruhe-Vergleich“ leads back to it – all: away with both
   if (!hist) return;
-  hist = null;
+  hist = (all !== true && hist.back) || null;
+  histHover = null;
   renderHistory();
+  if (hist) document.getElementById("history").scrollTop = hist.scroll;
 }
 
-function openDeviceHistory(id) {   // the own Verlauf of a heater or thermostat: what it measured, its valve, its steps
+function openDeviceHistory(id, day) {   // the own Verlauf of a heater or thermostat: what it measured, its valve, its steps
   if (!state || !id) return;
-  hist = { kind: "heater", id, from: "setup", day: state.now.slice(0, 10), data: null, error: "", loading: true, table: false };
+  const el = document.getElementById("history"), back = hist && hist.kind === "calm" ? hist : null;
+  if (back) back.scroll = el.scrollTop;
+  hist = { kind: "heater", id, from: "setup", day: day || state.now.slice(0, 10), data: null, error: "", loading: true,
+          table: false, back };
+  histHover = null;
+  renderHistory();
+  el.scrollTop = 0;
+  loadHistory();
+}
+
+function openCalm() {   // „Ruhe-Vergleich“: how calmly every thermostat ran, seven days side by side (heizapp.ruhe)
+  if (!state) return;
+  hist = { kind: "calm", id: "", from: "setup", day: state.now.slice(0, 10), data: null, error: "", loading: true, table: false };
   histHover = null;
   renderHistory();
   loadHistory();
@@ -2267,7 +2282,8 @@ async function loadHistory(day) {
   if (day && day !== h.day) { h.day = day; h.loading = true; histHover = null; renderHistory(); }
   try {
     const data = await api("GET", h.kind === "plug" ? `api/plugs/${encodeURIComponent(h.id)}/energy/${h.day}`
-      : h.kind === "run" ? `api/plugs/${encodeURIComponent(h.id)}/runs/${h.day}` : `${apiBase(h)}/history/${h.day}`);
+      : h.kind === "run" ? `api/plugs/${encodeURIComponent(h.id)}/runs/${h.day}`
+      : h.kind === "calm" ? `api/thermostats/calm/${h.day}` : `${apiBase(h)}/history/${h.day}`);
     if (hist !== h || data.day !== h.day) return;   // closed, or another day chosen meanwhile
     h.data = data;
     if (h.kind === "plug") h.first = data.first_day;
@@ -2285,24 +2301,27 @@ function renderHistory() {
   holdPage();
   if (!hist || !state) { el.hidden = true; el.innerHTML = ""; el._html = null; return; }
   const h = hist, d = h.data && h.data.day === h.day ? h.data : null;
-  const today = state.now.slice(0, 10), plug = h.kind === "plug", run = h.kind === "run";
+  const today = state.now.slice(0, 10), plug = h.kind === "plug", run = h.kind === "run", calm = h.kind === "calm";
   const first = plug ? h.first : state.history && state.history.first_day;
-  const prev = run ? d && d.prev : first && h.day > first ? addDays(h.day, -1) : null;
-  const next = run ? d && d.next : h.day < today ? addDays(h.day, 1) : null;   // a run: the one before and after
+  const far = calm ? 7 : 1, later = addDays(run ? today : h.day, far);   // days per step
+  const prev = run ? d && d.prev : first && addDays(h.day, 1 - far) > first ? addDays(h.day, -far) : null;
+  const next = run ? d && d.next : h.day < today ? (later < today ? later : today) : null;   // a run: the one before and after
   const g = plug || run ? (state.plugs || []).find(x => x.id === h.id) : groups().find(x => x.kind === h.kind && x.id === h.id)
     || (h.kind === "heater" ? state.heaters.find(x => x.id === h.id) : null);   // a heater in a room: its own Verlauf
-  const name = d ? d.name : g ? g.name : "";
+  const name = calm ? "Ruhe-Vergleich" : d ? d.name : g ? g.name : "";
   const step = (to, label, sym) => `<button class="day-step" data-action="hist-day" data-day="${to || ""}" ${
     to && !h.loading ? "" : "disabled"} aria-label="${label}">${sym}</button>`;
-  const kicker = run ? ((RUN_WORDS[d ? d.appliance : g && g.appliance] || [])[0] || "Durchgang") : plug ? "Strom" : "Verlauf";
+  const kicker = run ? ((RUN_WORDS[d ? d.appliance : g && g.appliance] || [])[0] || "Durchgang") : plug ? "Strom"
+    : calm ? "Thermostate" : "Verlauf";
+  const what = run ? "Durchgang" : calm ? "Die 7 Tage" : "Tag";
   setHTML(el, `<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="hist-title">
     <div class="sheet-head"><h2 id="hist-title"><span class="kicker">${esc(kicker)}</span>${esc(name)}</h2>
-      <button class="sheet-close" data-action="hist-close">Schließen</button></div>
-    <div class="hist-day">${step(prev, run ? "Durchgang davor" : "Tag davor", "‹")}<span class="day-label">${
-      esc(d ? d.label : h.loading ? "…" : "")}</span>${step(next, run ? "Durchgang danach" : "Tag danach", "›")}</div>
-    ${d ? (run ? runBodyHTML(d) : plug ? energyBodyHTML(d) : historyBodyHTML(d, h.from))
+      <button class="sheet-close" data-action="hist-close">${h.back ? "Zurück" : "Schließen"}</button></div>
+    <div class="hist-day">${step(prev, what + " davor", "‹")}<span class="day-label">${
+      esc(d ? d.label : h.loading ? "…" : "")}</span>${step(next, what + " danach", "›")}</div>
+    ${d ? (run ? runBodyHTML(d) : plug ? energyBodyHTML(d) : calm ? calmBodyHTML(d) : historyBodyHTML(d, h.from))
       : `<p class="hist-empty">${esc(h.error || (run ? "Der Durchgang wird geladen …" : plug ? "Der Strom wird geladen …"
-        : "Der Verlauf wird geladen …"))}</p>`}
+        : calm ? "Die Tage werden geladen …" : "Der Verlauf wird geladen …"))}</p>`}
   </div>`);
   el.hidden = false;
   drawSheetChart();
@@ -2310,6 +2329,34 @@ function renderHistory() {
 
 function drawSheetChart() {
   return !hist ? undefined : hist.kind === "plug" ? drawEnergyChart() : hist.kind === "run" ? drawRunChart() : drawHistoryChart();
+}
+
+function calmBodyHTML(d) {   // the days side by side – a column is the same weather and the same warm water for all of them
+  const head = d.days.map(day => {
+    const at = new Date(day + "T12:00:00Z");
+    return `<th scope="col">${DAY_SHORT[(at.getUTCDay() + 6) % 7]}<span>${at.getUTCDate()}.</span></th>`;
+  }).join("");
+  const num = v => v == null ? "–" : String(v).replace(".", ",");
+  const row = (label, unit, days, show) => `<tr><th scope="row">${label} <span>${unit}</span></th>${
+    days.map((x, i) => `<td>${x ? show(x, i) : "–"}</td>`).join("")}</tr>`;
+  const list = d.thermostats.map(t => `<tbody><tr class="who"><th scope="rowgroup" colspan="${d.days.length + 1}">${esc(t.name)}
+      <span>${esc(t.make)}</span></th></tr>${
+    row("Auf oder zu", "mal", t.days, (x, i) => `<button data-action="calm-day" data-heater="${esc(t.id)}" data-day="${d.days[i]}"
+      aria-label="${esc(`${num(x.changes)} mal, Verlauf dieses Tages ansehen`)}">${num(x.changes)}</button>`)}${
+    row("Motorweg", "in %", t.days, x => num(x.way))}${row("Abweichung", "in °C", t.days, x => num(x.off_by.toFixed(1)))}${
+    row("Gezählt", "Stunden", t.days, x => num(Math.round(x.hours)))}</tbody>`).join("");
+  const sonoff = d.thermostats.some(t => t.make === "SONOFF"), aqara = d.thermostats.some(t => t.make === "Aqara");
+  const notes = [["Auf oder zu", "so oft ging das Ventil zu oder wieder auf. 0 ist am besten: Das warme Wasser floss die ganze " +
+      "Zeit. Ein Tipp auf die Zahl zeigt den Verlauf des Tages."],
+    ["Motorweg", "100 % ist einmal von ganz zu bis ganz auf. Weniger ist leiser und schont die Batterie."],
+    ["Abweichung", "so weit lag die Temperatur am Thermostat im Schnitt neben der eingestellten."],
+    ["Gezählt", "wird von 6 bis 22 Uhr, wenn es seit zwei Stunden warm ist. Aufheizen und Nachtabsenkung zählen nicht."],
+    ["Zu", "heißt: Es kommt kaum noch warmes Wasser durch – " + [sonoff ? "beim SONOFF unter 3 %" : "",
+      aqara ? "beim Aqara unter 20 %" : ""].filter(Boolean).join(", ") + ". " + [aqara ? "Das Aqara meldet seine Öffnung." : "",
+      sonoff ? "Beim SONOFF gelten die Werte, die es bekommen hat." : ""].filter(Boolean).join(" ")]];
+  const note = ([k, v]) => `<li><b>${k}</b>${/^(wird|heißt)/.test(v) ? "" : ":"} ${esc(v)}</li>`;
+  return `<table class="calm"><thead><tr><td></td>${head}</tr></thead>${list}</table>
+    <ul class="hist-notes">${notes.map(note).join("")}</ul>`;
 }
 
 function runBodyHTML(d) {   // one run: how long, how much – and the power of every minute
@@ -5484,9 +5531,10 @@ function regulationHTML(h) {
     : r.mode === "werk" ? "Ganz auf, bis es warm ist, dann ganz zu."
     : r.mode === "sanft" ? "Öffnet das Ventil nur so weit wie nötig – wie ein normaler Thermostatkopf. Wie weit, meldet es nicht."
     : r.mode === "stufen" ? "Auf und zu wie ab Werk, aber sanfter. Die passenden Werte zeigt das Ausprobieren."
-    : r.mode === "gleich" ? "Die App hält das Ventil fast gleich weit offen und stellt es in Schritten von 5 % nach. " +
-      "Ganz auf geht es nur, wenn es 1 °C zu kalt ist, ganz zu nur, wenn es zu warm bleibt, bei Aus oder offenem Fenster. " +
-      (r.heat === 100 ? "Fällt der Pi aus, hält das Thermostat die Temperatur allein."
+    : r.mode === "gleich" ? "Die App hält das Ventil gleich weit offen und stellt es nur in kleinen Schritten nach, wenn es " +
+      "deutlich zu warm oder zu kalt ist. Ganz auf geht es nur, wenn es 2 °C zu kalt ist, ganz zu, wenn es 2 °C zu warm ist, " +
+      "bei Aus oder offenem Fenster. " +
+      (r.heat >= 30 ? "Fällt der Pi aus, hält das Thermostat die Temperatur allein."   // the smallest of heizapp.valve.CAPS
         : "Damit es auch ohne den Pi warm bleibt, stellt die App es in seiner nächsten Pause um.")
     : "Das Thermostat hat noch nicht gemeldet, wie es regelt.";
   let html = row("Regelung", [["werk", "Ab Werk"], ["sanft", "Sanft"], ["stufen", "Stufen"], ["gleich", "Gleichmäßig"]]
@@ -5630,6 +5678,8 @@ function heatersCardHTML(roomOptions) {   // AeroFlow heaters (WLAN) and SONOFF 
     ? "Alle Heizungen sind einem Raum zugeordnet." : "Diesem Raum ist keine Heizung zugeordnet."}</p>` : "";
   const thermostats = state.app.zigbee || state.heaters.some(h => h.kind === "zigbee");
   return `<article class="card"><div class="card-head"><h2>${thermostats ? "Heizungen und Thermostate" : "Heizungen"}</h2>
+      ${recordingKnown() && state.heaters.some(h => h.kind === "zigbee")
+        ? '<button class="small" data-action="calm-open">Ruhe-Vergleich ›</button>' : ""}
       ${state.heaters.some(h => h.kind !== "zigbee") ? '<button class="small" data-action="clock-all">Alle Uhren stellen</button>' : ""}</div>
     <p class="hint">Die App stellt die Uhren der AeroFlow-Heizungen selbst: beim Start, bei mehr als 1 Minute Abweichung und
       täglich um 3 Uhr (deckt auch Sommer-/Winterzeit ab). Ist eine Heizung länger nicht erreichbar, sucht sie sie im Netz
@@ -8461,6 +8511,8 @@ document.addEventListener("click", e => {
     case "logs-save": return logsBusy ? undefined : logsSave();
     case "history": return openHistory(t.closest("article.tile, article.card"), view);
     case "device-history": return openDeviceHistory(t.dataset.heater || (t.closest(".device") || {}).dataset?.heater);
+    case "calm-open": return openCalm();
+    case "calm-day": return openDeviceHistory(t.dataset.heater, t.dataset.day);
     case "hist-close": return closeHistory();
     case "hist-day": return loadHistory(t.dataset.day);
     case "power-day": return t.dataset.day ? loadPower(t.dataset.day) : undefined;
@@ -8862,7 +8914,7 @@ document.addEventListener("keydown", touchSetup, true);
 })();
 setInterval(() => { if (!document.hidden) refresh(); }, 5000);
 setInterval(() => {   // today's Verlauf goes on every minute while it is open
-  if (hist && !document.hidden && state && hist.day === state.now.slice(0, 10)) loadHistory();
+  if (hist && hist.kind !== "calm" && !document.hidden && state && hist.day === state.now.slice(0, 10)) loadHistory();
 }, 60000);
 
 // a finger or the mouse on a slider of a lamp: the page is not redrawn under it (the refresh every few seconds)

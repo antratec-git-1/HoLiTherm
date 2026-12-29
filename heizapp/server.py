@@ -73,6 +73,7 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c
          lambda m, b, r: s.history_view("room", m[1], m[2]), PUBLIC),
         ("GET", rf"/api/heaters/{h}/history/(\d{{4}}-\d{{2}}-\d{{2}})",
          lambda m, b, r: s.history_view("heater", m[1], m[2]), PUBLIC),
+        ("GET", r"/api/thermostats/calm/(\d{4}-\d{2}-\d{2})", lambda m, b, r: s.calm_view(m[1]), PUBLIC),   # Ruhe-Vergleich
         ("GET", rf"/api/cameras/{i}/live", lambda m, b, r: c.live(m[1], r.local_ip(), r.client_ip()), PUBLIC),   # a camera
         ("GET", rf"/api/cameras/{i}/preview",   # … on its card, if „Vorschaubild“ is on
          lambda m, b, r: c.live(m[1], r.local_ip(), r.client_ip(), preview=True), PUBLIC),

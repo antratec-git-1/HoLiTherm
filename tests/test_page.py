@@ -7,10 +7,15 @@ They only read the files. How the page looks and what a tap really does, in Safa
 from __future__ import annotations
 
 import re
+import sys
 import unittest
 from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from heizapp import ruhe, valve  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 PAGE = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
@@ -228,6 +233,30 @@ class PageTest(unittest.TestCase):
         """The buttons send exactly what the app takes (heizapp.service.REGULATIONS, heizapp.w600.Thermostat.set_regulation)."""
         ways = lambda name: re.findall(r'(?:way|mode)\("(\w+)", "([^"]+)"\)', function(name))   # noqa: E731
         self.assertEqual(ways("w600HTML"), [("werk", "Ab Werk"), ("gleich", "Gleichmäßig")])
+
+    def test_what_it_says_about_gleichmaessig_is_so(self):
+        """The numbers in the texts are those of heizapp.valve and heizapp.ruhe."""
+        words = " ".join(re.sub(r'" \+\s+"', "", function("regulationHTML")).split())
+        self.assertIn(f"wenn es {valve.COLD // 10} °C zu kalt ist, ganz zu, wenn es {valve.HOT // 10} °C zu warm ist", words)
+        self.assertIn(f"(r.heat >= {valve.CAPS[0]} ?", words)
+        calm = " ".join(re.sub(r'" \+\s+"', "", function("calmBodyHTML")).split())
+        self.assertIn(f"beim SONOFF unter {ruhe.SHUT[False][1]} %", calm)
+        self.assertIn(f"beim Aqara unter {ruhe.SHUT[True][1]} %", calm)
+        self.assertIn(f"von {ruhe.FROM} bis {ruhe.UNTIL} Uhr, wenn es seit zwei Stunden warm ist", calm)
+        self.assertEqual((ruhe.SETTLE, ruhe.DAYS), (2 * 3600, 7))
+        self.assertIn(f"calm ? {ruhe.DAYS} : 1", function("renderHistory"))
+
+    def test_the_calm_comparison(self):
+        """„Ruhe-Vergleich“ (ab 0.5.42) is with the thermostats. A day of it leads back to it, another tab closes both; it is not
+        read anew every minute, as a day of today is: it takes the recording of a whole month."""
+        self.assertIn('data-action="calm-open"', function("heatersCardHTML"))
+        self.assertIn('case "calm-day": return openDeviceHistory(t.dataset.heater, t.dataset.day);', SCRIPT)
+        self.assertIn('back = hist && hist.kind === "calm" ? hist : null', function("openDeviceHistory"))
+        self.assertIn("hist = (all !== true && hist.back) || null;", function("closeHistory"))
+        self.assertIn("closeHistory(true);", function("showView"))
+        self.assertIn('if (hist && hist.kind !== "calm" && !document.hidden', SCRIPT)
+        for name in ("changes", "way", "off_by", "hours"):   # what heizapp.ruhe.day says
+            self.assertIn(f"x.{name}", function("calmBodyHTML"))
 
     def test_all_plans_at_once(self):
         """The button is always with the plans, above the rooms only while one waits for it. The list below says of every heater

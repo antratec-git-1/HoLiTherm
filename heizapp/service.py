@@ -18,7 +18,7 @@ from contextlib import nullcontext
 from datetime import date, datetime, timedelta
 from typing import Callable
 
-from . import coap, cycles, discovery, energy, files, history, kalt, korrektur, plans, shelly, trv, valve, w600
+from . import coap, cycles, discovery, energy, files, history, kalt, korrektur, plans, ruhe, shelly, trv, valve, w600
 from .device import FAST_FIELDS, IDENTITY_FIELDS, MODES, SLOW_FIELDS, TIME_FORMAT, DeviceError, Heater
 from .store import DataStore, HeaterConfig, load_config, new_id
 
@@ -915,7 +915,7 @@ class Service:
                 return self._start_steady(e)
             was, has = self._steady_switch(e, False), e.device.valve()   # the app stops before the new way goes out
             left = was or ("gleich" in self.store.data["heaters"].get(e.id, {}) and has["smart"] == "ON"   # over „Sanft“
-                           and (has["heat"], has["spielraum"]) == (valve.FULL, valve.SPIELRAUM))
+                           and has["heat"] in valve.CAPS and has["spielraum"] == valve.SPIELRAUM)
             if left and mode == "stufen" and (heat, idle, span) == (None, None, None):   # what it left there is no Stufe
                 heat, idle, span = trv.FIRST[trv.HEAT], trv.FIRST[trv.IDLE], -trv.FIRST[trv.ACCURACY]
             try:
@@ -961,7 +961,7 @@ class Service:
         said = s.look(time.time(), v.get("room_temp"), v.get("setpoint"), e.device.valve()["heating"],
                       window=v.get("open_window") == 1, off=mode == trv.OFF, boost=mode == 2)
         try:
-            e.device.set_valve(valve.FULL, s.opening(), valve.SPIELRAUM)
+            e.device.set_valve(s.heats(), s.opening(), valve.SPIELRAUM)
         except ValueError as exc:
             raise ActionError(str(exc)) from None
         except (DeviceError, coap.CoapError) as exc:
@@ -979,7 +979,7 @@ class Service:
         log.info("Thermostat %s %s", self._who(e), words)
         self._step(e, "app", _first_up(words))
         self.refresh(e, full=True)
-        words = (f"heizt erst auf (ganz offen) und hält das Ventil dann bei etwa {s.p()} %" if s.phase == "auf"
+        words = (f"heizt erst auf ({s.wide()} offen) und hält das Ventil dann bei etwa {s.p()} %" if s.phase == "auf"
                  else f"hält das Ventil bei etwa {s.p()} %")
         return {"message": f"{self._name(e)} regelt jetzt gleichmäßig: es {words}. Die Öffnung steht im Verlauf."}
 
@@ -1027,12 +1027,14 @@ class Service:
                 log.info("Thermostat %s regelt sanft – „Gleichmäßig“ ist damit aus", self._who(e))
                 self._step(e, "meldet", "Regelt sanft – „Gleichmäßig“ ist damit aus")
                 continue
-            if s.phase == "gleich":
+            if s.asks():
                 e.device.ask_temperature(STEADY_ASK)
                 if time.time() - have["heard"] > STEADY_SILENT:
                     continue   # no answer: its opening stays – and its own values keep the room warm
+            # until 0.5.22 it had only a few per cent for heating, too: with those it does not heat up by itself
+            warms = have["heat"] is not None and have["heat"] >= valve.CAPS[0]
             v, mode = e.values, e.values.get("operating_mode")
-            said = s.look(now, v.get("room_temp"), v.get("setpoint"), have["heating"] and have["heat"] == valve.FULL,
+            said = s.look(now, v.get("room_temp"), v.get("setpoint"), have["heating"] and warms,
                           window=v.get("open_window") == 1, off=mode == trv.OFF, boost=mode == 2)
             e.device.warming = s.warming()
             if said:
@@ -1048,27 +1050,28 @@ class Service:
                             kept["zustand"] = s.kept()
                         else:
                             kept.pop("zustand", None)
-            safe = have["heat"] == valve.FULL and have["spielraum"] == valve.SPIELRAUM   # until 0.5.22 it had others
-            if (safe and have["idle"] == s.opening()) or s.busy or now < s.retry \
-                    or (have["heating"] and have["heat"] != valve.FULL and s.may_wait(now)):
+            safe, want = warms and have["spielraum"] == valve.SPIELRAUM, (s.heats(), s.opening())
+            if (safe and (have["heat"], have["idle"]) == want) or s.busy or now < s.retry \
+                    or (have["heating"] and not warms and s.may_wait(now)):
                 continue
             s.busy = True
-            self._pool.submit(self._steady_write, e, s, s.opening(), safe)
+            self._pool.submit(self._steady_write, e, s, *want, safe)
 
-    def _steady_write(self, e: HeaterState, s: valve.Steady, opening: int, safe: bool = True) -> None:
-        """A new opening of „Gleichmäßig“ to the thermostat – in the pool: it may take 20 seconds. Not once the app has
-        stopped it (the page chose another way meanwhile). safe: it already has the values with which it keeps the room
-        warm without the app; if not, they go out with it – that is said, the small steps only in the detailed log."""
+    def _steady_write(self, e: HeaterState, s: valve.Steady, heats: int, opening: int, safe: bool = True) -> None:
+        """A new opening of „Gleichmäßig“ to the thermostat, and how far it is to open when it heats by itself – in the pool: it
+        may take 20 seconds. Not once the app has stopped it (the page chose another way meanwhile). safe: it already has values
+        with which it keeps the room warm without the app; if not, they go out with it – that is said, the small steps only in
+        the detailed log."""
         try:
             with e.valve_lock:
                 with self._steady_lock:
                     active = self._steady.get(e.id) is s and not self._resting(e)
                 if active:
-                    e.device.set_valve(valve.FULL, opening, valve.SPIELRAUM)
+                    e.device.set_valve(heats, opening, valve.SPIELRAUM)
             if active:
                 s.failed = 0
-                (log.debug if safe else log.info)("Thermostat %s gleichmäßig: Ventil %d %% offen%s", self._who(e), opening,
-                                                  "" if safe else f" – {STEADY_SAFE}")
+                (log.debug if safe else log.info)("Thermostat %s gleichmäßig: Ventil %d %% offen (heizt mit %d %%)%s",
+                                                  self._who(e), opening, heats, "" if safe else f" – {STEADY_SAFE}")
                 if not safe:
                     self._step(e, "app", _first_up(STEADY_SAFE))
         except Exception as exc:   # not confirmed (or something unexpected): again in 5 minutes
@@ -2029,7 +2032,7 @@ class Service:
                 continue
             opening = e.device.opening() if e.zigbee else None   # None: nobody knows it
             heating = e.values.get("heater_state") == 1 if opening is None \
-                else opening >= (korrektur.W600_OPENS if e.w600 else 1)
+                else opening >= (korrektur.W600_OPENS if e.w600 else valve.FLOWS)
             stop = "offen" if e.values.get("open_window") == 1 else \
                 "einmessen" if e.w600 and e.device.measuring() else MOMENT_STOPS.get(mode)
             for by, m in e.moments.items():
@@ -2050,7 +2053,7 @@ class Service:
         found = []
         for rows in days:
             for t, r in rows.get(e.id, {}).items():
-                shut = e.w600 and r["ventil"] is not None and r["ventil"] < korrektur.W600_OPENS
+                shut = r["ventil"] is not None and r["ventil"] < (korrektur.W600_OPENS if e.w600 else valve.FLOWS)
                 found.append({**r, **({"heizt": 0, "ventil": 0} if shut else {}),
                               "raum": [rows.get(sid, {}).get(t, {}).get("ist") for sid, since in sensors.items() if t >= since]})
         return found
@@ -5768,6 +5771,21 @@ class Service:
                 "points": points, "has_sensor": bool(sensors),
                 **history.totals(rows, self._heater_infos(data, heaters), points, costs["price_ct"]),
                 "price_ct": costs["price_ct"], "show_costs": costs["show"]}
+
+    def calm_view(self, day_text: str) -> dict:
+        """Ruhe-Vergleich: how calmly every thermostat ran, on the seven days up to this one (heizapp.ruhe)."""
+        try:
+            last = date.fromisoformat(day_text)
+        except ValueError:
+            raise ActionError("Unbekanntes Datum") from None
+        days = [last - timedelta(days=n) for n in reversed(range(ruhe.DAYS))]
+        data, mine = self.store.snapshot(), [e for e in self.entries if e.zigbee]
+        rows = self.history.rows_between(days[0], last, {e.id for e in mine})
+        spans = [(self.history.moment(day, ruhe.FROM), self.history.moment(day, ruhe.UNTIL)) for day in days]
+        return {"kind": "calm", "day": last.isoformat(), "days": [day.isoformat() for day in days],
+                "label": f"Die letzten {ruhe.DAYS} Tage" if last == self.now().date() else _span_dates("week", days[0], last),
+                "thermostats": [{"id": e.id, "name": self._heater_title(e.id, data), "make": "Aqara" if e.w600 else "SONOFF",
+                                 "days": [ruhe.day(rows.get(e.id, {}), *span, e.w600) for span in spans]} for e in mine]}
 
     def _heater_title(self, heater_id: str | None, data: dict) -> str | None:
         e = next((x for x in self.entries if x.id == heater_id), None)

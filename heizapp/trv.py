@@ -33,8 +33,8 @@ Die Regelung hat drei Arten (regulation): „Ab Werk“, „Sanft“ und „Stuf
 wie die Stufe sagt, in den Pausen einen Spalt offen und schon kurz unter dem Sollwert wieder heizend. Welche Werte
 passen, zeigt erst das Ausprobieren am echten Heizkörper. Hat das Thermostat noch nicht gesagt, wie es regelt, fragt
 die App es einmal danach (…/get, höchstens alle 30 Minuten). Die vierte Art, „Gleichmäßig“ (ab 0.5.7), ist eine der
-App (heizapp.valve): das Thermostat hat dabei seine Werte ab Werk, und die App stellt, wie weit es in den Pausen offen ist
-(set_valve, ab 0.5.23; davor beide Öffnungen dicht zusammen).
+App (heizapp.valve): Das Thermostat heizt weiter von selbst, sobald es 1 °C zu kalt ist, und die App stellt, wie weit es in den
+Pausen offen ist (set_valve, ab 0.5.23; davor beide Öffnungen dicht zusammen) – ab 0.5.42 auch, wie weit beim Heizen.
 Wie weit das Ventil offen ist, meldet das Thermostat nicht (in Zigbee2MQTT gibt es dafür keinen Wert, 18.12.2026);
 ohne „sanft“ weiß die App es aber aus den Werten, die es hat: beim Heizen heating_valve_position, sonst
 idle_valve_position (opening).

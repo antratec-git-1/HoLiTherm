@@ -695,6 +695,25 @@ body.sheet-open { overflow: hidden; }
 .hist-steps li.fehler .who, .hist-steps li.fehler .what { color: var(--danger); }
 @media (max-width: 420px) { .hist-steps li { grid-template-columns: 46px minmax(0, 1fr); }
   .hist-steps .who { grid-column: 2; } .hist-steps .what { grid-column: 2; } }
+/* „Ruhe-Vergleich“: seven days side by side, under every thermostat its numbers – so narrow that it fits a phone of 320 px */
+.calm { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 15px; font-variant-numeric: tabular-nums; }
+.calm th, .calm td { padding: 4px 3px; text-align: right; font-weight: 400; }
+.calm td:first-child, .calm th:first-child { width: 170px; padding-left: 0; text-align: left; }
+.calm tbody { border-top: 1px solid var(--line); }
+.calm .who th { padding: 12px 0 2px; font-size: 17px; font-weight: 600; overflow-wrap: anywhere; }
+.calm thead th, .calm th span { color: var(--muted); font-weight: 400; }
+.calm thead span { display: block; }
+.calm .who th span { font-size: 15px; }
+.calm td button { width: 100%; min-height: 40px; padding: 0; border: 0; background: none; color: var(--primary); font: inherit;
+                  font-size: 18px; font-weight: 600; text-align: right; }
+.calm td button:hover { text-decoration: underline; }
+@media (max-width: 480px) {
+  .calm { font-size: 13px; }
+  .calm td:first-child, .calm th:first-child { width: 74px; }
+  .calm tr:not(.who) th[scope="row"] span { display: block; }
+  .calm td button { font-size: 16px; }
+}
+@media (max-width: 340px) { .calm td { padding: 4px 1px; font-size: 12px; } }   /* four digits still have a gap between them */
 .hist-where { margin: -6px 0 0; color: var(--muted); font-size: 16px; }
 .hist-download { margin: 0; font-size: 15px; color: var(--muted); }
 .hist-download a { color: var(--text); }

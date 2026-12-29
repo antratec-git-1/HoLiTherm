@@ -506,7 +506,7 @@ class FollowingRoomTest(unittest.TestCase):
         room, s, f, log = Room(seed, 22.0, 1.8, colder=8), valve.Steady({"240": 5, "170": 5}, 25), korrektur.Follow(), []
         m, needs = korrektur.Moment(), []   # needs: with which correction it had shown the room's value
         corr, shown, sensor, known, asked, since = start, 22.0, 22.0, 22.0, 0.0, (None, 0.0)
-        heating, idle, motor = False, 5, 5
+        heating, heats, idle, motor = False, 100, 5, 5
         for i in range(7 * 1440 * 4):
             t = i / 4
             setpoint = 24.0 if 6 <= t / 60 % 24 < 22 else 17.0
@@ -516,9 +516,9 @@ class FollowingRoomTest(unittest.TestCase):
             if abs(seen - known) >= 0.5 or t - asked >= 5:
                 known, asked = seen, t
             s.look(t * 60, round(known * 10), round(setpoint * 10), heating)
-            if heating != was or s.opening() != idle:
-                idle = s.opening()
-                motor = 100 if heating else idle
+            if heating != was or (s.heats(), s.opening()) != (heats, idle):
+                heats, idle = s.heats(), s.opening()
+                motor = heats if heating else idle
             if follow and i % 4 == 0:
                 new = f.look(t * 60, round(known * 10), round(corr * 10), round(setpoint * 10), round(sensor, 1),
                              t - since[1] >= 60, 2)
@@ -1712,6 +1712,11 @@ class TooLittleTest(Base):
         self.assertEqual(self.service._entry(SONOFF).device.opening(), 5)
         for _ in range(2):   # by the app's looks, then by the Verlauf
             self.assertIsNone(self.service.calibration_choices(SONOFF)["why"])
+            self.restart()
+        self.say(SONOFF, heating_valve_position=2)   # 2 % is like closed (27.12.2026, a real radiator)
+        self.go(65)
+        for _ in range(2):
+            self.assertEqual(self.service.calibration_choices(SONOFF)["why"], "Der Heizkörper ist kalt.")
             self.restart()
 
     def test_one_from_elsewhere_after_a_restart(self):

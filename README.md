@@ -969,43 +969,71 @@ SONOFF-Thermostate (beim W600 geht das).
     bekommt die zuletzt eingestellten Werte. „Ab Werk“ stellt 100 %, zu und 1 °C wieder her. Ab 0.5.33 schickt die App
     immer alle drei Werte zusammen, auch wenn sich nur einer ändert: Kommt einer allein, geht das Ventil womöglich erst
     beim nächsten Wechsel zwischen Heizen und Pause weiter auf.
-  - **Gleichmäßig** (ab 0.5.7): wie ein normaler Thermostatkopf, der sein Ventil fast gleich weit offen hält. Die App
-    stellt die Öffnung in kleinen Schritten von 5 %, zum Beispiel zwischen 20 und 25 %, damit der Heizkörper gleichmäßig
-    warm bleibt, statt zwischen weit auf und fast zu zu wechseln. Alle 5 Minuten fragt sie das Thermostat nach der
-    Temperatur: Ist es 0,2 °C zu kalt, stellt sie 5 % mehr, bei 0,5 und 0,8 °C je noch einmal 5 %. Die ersten 5 %
-    nimmt sie erst zurück, wenn es 0,3 °C zu warm ist; dazwischen bleibt das Ventil, wo es ist. Nach jeder ruhigen
-    Stunde schaut sie nach: War es im Schnitt zu kühl, geht das Ventil von da an 5 % weiter auf; war es im Schnitt
-    mindestens 0,5 °C zu warm, 5 % weiter zu – außer diese kleinere Öffnung war in den letzten 24 Stunden schon einmal
-    zu wenig. Ist es 1 °C zu warm, stellt sie auf jeden Fall sofort 5 % weniger und alle 30 Minuten wieder, solange es
-    so bleibt.
-    Ganz auf geht das Ventil nur, wenn es 1 °C zu kalt ist (etwa morgens, wenn der Plan hochschaltet), bis es warm ist;
+  - **Gleichmäßig** (ab 0.5.7): wie ein normaler Thermostatkopf, der sein Ventil gleich weit offen hält – damit der
+    Heizkörper gleichmäßig warm bleibt, statt zwischen weit auf und fast zu zu wechseln. Zwischen 0,5 °C zu kalt und
+    0,6 °C zu warm rührt sich das Ventil nicht. Ist es mehr, stellt die App es ein kleines Stück nach (ab 0.5.42): ab
+    0,5 °C zu kalt 2 % weiter auf, ab 0,9 °C 3 %; ab 0,6 °C zu warm 1 % weiter zu, ab 1,1 °C 3 %. Dafür fragt sie das
+    Thermostat alle 5 Minuten nach der Temperatur.
+    Wie weit das Ventil im Grunde offen sein muss, lernt sie: War es zwei ruhige Stunden lang im Schnitt mindestens
+    0,3 °C zu kühl, geht es von da an 1 % weiter auf; war es im Schnitt mindestens 0,5 °C zu warm, 1 % weiter zu – außer
+    diese kleinere Öffnung war in den letzten 24 Stunden schon einmal zu wenig. Ist es 1 °C zu warm, stellt sie sofort
+    weniger und alle 30 Minuten wieder, solange es so bleibt. Geht es mehrmals nacheinander in dieselbe Richtung, werden
+    die Schritte größer (2, 3, dann je 5 %). Die passende Öffnung merkt sie sich je eingestellter Temperatur (bis zu 12)
+    und nimmt für eine neue die der nächsten. Beim ersten Mal beginnt sie mit der Öffnung, die das Thermostat in den
+    letzten drei Stunden im Schnitt hatte, sonst mit 25 %. Unter „Ventil“ und „Gelernt“ steht, wie weit es gerade offen
+    ist und was die App gelernt hat; das Protokoll nennt jede Änderung mit ihrem Grund, nur das kleine Nachstellen
+    nicht.
+    Ganz auf geht das Ventil nur, wenn es 2 °C zu kalt ist (etwa morgens, wenn der Plan hochschaltet), bis es warm ist;
     ganz zu nur, wenn es 2 °C zu warm ist (etwa abends), ausgeschaltet oder das Fenster offen. Das merkt sich die App
-    auch über einen Neustart. (Wo schon 5 % reichen, ist es außerdem zu, solange es warm genug ist.) Die passende
-    Öffnung merkt sie sich je eingestellter Temperatur (bis zu 12) und nimmt für eine neue die der nächsten. Beim ersten
-    Mal beginnt sie mit der Öffnung, die das Thermostat in den letzten drei Stunden im Schnitt hatte, sonst mit 25 %.
-    Unter „Ventil“ und „Gelernt“ steht, wie weit es gerade offen ist und was die App gelernt hat; das Protokoll nennt
-    jede Änderung mit ihrem Grund, nur nicht die kleinen Schritte.
-    **Fällt der Pi aus** (oder der Stick, oder der Funk), hält das Thermostat die Temperatur ab 0.5.23 allein. Beim
-    Heizen hat es dafür immer 100 % und 1 °C Spielraum wie ab Werk; die App stellt nur, wie weit es in seinen Pausen
-    offen ist. Ohne sie bleibt es dort, wo es zuletzt war; wird es 1 °C zu kalt, macht das Thermostat ganz auf, bis es
-    warm ist. Sein Heizplan und seine Uhr laufen weiter. Man hört dann wieder öfter, wie es auf- und zugeht, bis der Pi
-    wieder da ist. Bis 0.5.22 behielt das Thermostat die zuletzt gesendeten kleinen Öffnungen, zum Beispiel 5 und 0 % –
-    damit wäre es morgens und bei Frost womöglich nicht mehr warm geworden. Nach dem Update auf 0.5.23 stellt die App
-    die neuen Werte von selbst ein, in der nächsten Pause des Thermostats, spätestens nach einer Stunde.
+    auch über einen Neustart. Wird es dazwischen einmal 1 °C zu kalt, heizt das Thermostat von selbst, bis es warm ist –
+    ab 0.5.42 aber nur ein Stück weit offen: 30 %, wo sonst bis 10 % reichen. (Wo schon 3 % reichen, ist es außerdem so
+    gut wie zu, solange es 0,6 °C und mehr zu warm ist.)
+    **Kommt kein warmes Wasser**, etwa weil die Heizung im Haus nachts absenkt, hilft es nicht, das Ventil weiter zu
+    öffnen. Ab 0.5.42 lernt die App dann nichts Falsches: Wird es trotz offenem Ventil immer kälter, oder wird es nach
+    dem Aufmachen erst nach mehr als einer halben Stunde wärmer, bleibt die gelernte Öffnung, wie sie war.
+    **Fällt der Pi aus** (oder der Stick, oder der Funk), hält das Thermostat die Temperatur ab 0.5.23 allein: In seinen
+    Pausen bleibt es so weit offen wie zuletzt, und wird es 1 °C zu kalt, heizt es, bis es warm ist. Sein Heizplan und
+    seine Uhr laufen weiter. Man hört dann wieder öfter, wie es auf- und zugeht, bis der Pi wieder da ist. Fällt er am
+    Tag aus, macht es dabei ab 0.5.42 nur das Stück weit auf; am nächsten Morgen dauert es dann länger, bis es warm ist.
+    Bis 0.5.22 behielt es die zuletzt gesendeten kleinen Öffnungen, zum Beispiel 5 und 0 % – damit wäre es morgens und
+    bei Frost womöglich nicht mehr warm geworden.
     Eine andere Regelung beendet „Gleichmäßig“ (auch „sanft“ auf der Seite von Zigbee2MQTT); das Gelernte bleibt für das
     nächste Mal. Während eines Firmware-Updates und solange die App danach zurückstellt, schickt sie nichts.
     **Ab 0.5.33 ruhiger.** Von 0.5.23 bis 0.5.32 schickte die App nur den einen Wert, der sich änderte. Damit ging das
     Ventil zu, aber nicht wieder auf: Es wurde kälter, bis das Thermostat bei 1 °C zu kalt selbst ganz aufmachte – so
     steht es in den Aufzeichnungen zweier echter Thermostate, vier- bis sechsmal am Tag. Jetzt schickt sie immer alle
     drei Werte zusammen. So bekam es ein echtes Thermostat am 23.12.2026 zur Probe: fünfmal eine neue Öffnung für die
-    Pausen, mit 100 % und 1 °C Spielraum, bei 23,7 bis 24,3 °C und 24 °C Sollwert – es blieb jedes Mal in seiner Pause,
-    und nach dem Öffnen wurde es wieder wärmer. Außerdem stellt die App seltener: Bis 0.5.32 nahm sie die 5 % schon beim
-    Sollwert zurück, und 0,1 °C zu warm genügte für 5 % weiter zu. Die neuen Regeln und der Ausfall des Pi sind nur
-    gerechnet und simuliert geprüft.
+    Pausen, bei 23,7 bis 24,3 °C und 24 °C Sollwert – es blieb jedes Mal in seiner Pause, und nach dem Öffnen wurde es
+    wieder wärmer.
+    **Ab 0.5.42 noch ruhiger.** Vorher ging alles in Schritten von 5 %. An einem echten Heizkörper war das Ventil damit
+    abwechselnd zu und 5 % offen, 17- bis 19-mal am Tag (26. bis 28.12.2026). Versuche dort zeigten: 2 % sind so gut wie
+    zu, 4 % heizen fast wie 5 % – es kommt auf jedes Prozent an. In gerechneten Räumen nach diesen Aufzeichnungen
+    wechselt es mit den neuen Regeln zwischen 9 und 22 Uhr nur noch 3- bis 4-mal zwischen zu und offen, der Motor fährt
+    ein gutes Drittel des Weges, und die Temperatur schwankt nicht mehr als vorher. Das ist nur gerechnet und simuliert,
+    ebenso der Ausfall des Pi: Ob der echte Motor jedem einzelnen Prozent folgt, zeigt erst ein echtes Thermostat – etwa
+    im Ruhe-Vergleich.
 - **Ventil** (ab 0.5.7, Zeile „Ventil“ und im [Verlauf](#verlauf-und-kosten), ab 0.5.23 auch unter *Haustechnik* und
   beim Raum): wie weit das Ventil gerade offen ist. Das Thermostat meldet das nicht selbst; die App nimmt die Werte,
   die es bekommen hat: beim Heizen die Öffnung fürs Heizen, sonst die für die Pausen. Bei „Sanft“ findet das
-  Thermostat die Öffnung selbst – dann steht dort nichts.
+  Thermostat die Öffnung selbst – dann steht dort nichts. Mit „Gleichmäßig“ zählt als „geheizt“, solange das Ventil
+  mindestens 3 % offen ist und warmes Wasser durchlassen kann. Bis 0.5.41 zählte es erst ab der gelernten Öffnung: Die
+  Heizzeiten werden mit 0.5.42 deshalb länger, ohne dass mehr geheizt wird.
+- **Ruhe-Vergleich** (ab 0.5.42, Knopf „Ruhe-Vergleich ›“ unter *Einrichtung › Geräte › Heizungen*): wie ruhig jedes
+  Zigbee-Thermostat läuft, sieben Tage nebeneinander; ‹ und › blättern um eine Woche. Er rechnet mit dem
+  [Verlauf](#verlauf-und-kosten), auch mit dem von vor dem Update. Für jeden Tag steht dort:
+  - **Auf oder zu:** wie oft das Ventil zuging oder wieder auf. 0 ist am besten: Das warme Wasser floss die ganze Zeit.
+    Ein Tipp auf die Zahl öffnet den Verlauf dieses Tages.
+  - **Motorweg:** wie weit der Motor dabei gefahren ist, in Prozent. 100 % ist einmal von ganz zu bis ganz auf.
+  - **Abweichung:** wie weit die Temperatur am Thermostat im Schnitt neben der eingestellten lag.
+  - **Gezählt:** wie viele Stunden dafür gelten. Es zählt von 6 bis 22 Uhr, wenn es seit zwei Stunden warm ist: Das
+    Aufheizen am Morgen und das Absenken am Abend sollen das Ventil ja bewegen, und nachts liefert die Heizung im Haus
+    oft kein warmes Wasser. Nach einer anderen eingestellten Temperatur und nach einem offenen Fenster beginnt das
+    Warten neu. Wird es nicht warm, zählt es nach vier Stunden trotzdem. Ist es aus, zählt es nicht.
+
+  „Zu“ heißt, dass kaum noch warmes Wasser durchkommt: beim SONOFF unter 3 %, beim Aqara W600 unter 20 % (war er offen,
+  erst unter 15 %). Der W600 meldet seine Öffnung; beim SONOFF gelten die Werte, die es bekommen hat, und bei „Sanft“
+  gibt es deshalb nur die Abweichung. Wer zwei Thermostate vergleichen will, hängt sie am besten nacheinander ein paar
+  Tage an denselben Heizkörper: Einer, der schon mit wenigen Prozent warm wird, macht es jedem schwer.
 - **Firmware einspielen** (ab 0.4.9, Zeile „Firmware“): Liegt bei Zigbee2MQTT eine neue Firmware bereit, spielt der
   Knopf sie über Funk ein. Das dauert 10 bis 100 Minuten; das Thermostat heizt dabei weiter und startet am Ende kurz
   neu. Die Seite zeigt, wie weit es ist. Es geht immer nur ein Thermostat zur Zeit und nur mit mindestens 70 %
@@ -1847,7 +1875,8 @@ Heizungen werden dafür nicht öfter gefragt.
   Dateien liegen.
 - **Schnittstelle:** `GET /api/rooms/<id>/history/JJJJ-MM-TT` und `GET /api/heaters/<id>/history/JJJJ-MM-TT` (ohne
   PIN, wie *Haustechnik*; bei einer Heizung ab 0.5.13 dazu `room`, `device`, `steps` und je fünf Minuten `fuehler`),
-  `PUT /api/costs` (Einrichtung); in `GET /api/state` stehen `costs`, `history` und je Raum und Heizung `today`.
+  `PUT /api/costs` (Einrichtung); in `GET /api/state` stehen `costs`, `history` und je Raum und Heizung `today`. Den
+  Ruhe-Vergleich der sieben Tage bis zu einem Datum gibt `GET /api/thermostats/calm/JJJJ-MM-TT` (ab 0.5.42, ohne PIN).
 
 ## Aussehen: Farbschemas
 
@@ -2239,12 +2268,19 @@ nachgespielten Thermostat – Ein und Aus, ein Thermostat, das nicht antwortet, 
 Update, der Verlauf und Neustarts, auch während das Ventil zu ist oder aufheizt. Ab 0.5.23 dazu der Ausfall: Im
 gerechneten Raum fällt der Pi in der Nacht aus, und draußen wird es 10 °C kälter – das Thermostat hält den Raum allein
 auf gut 1 °C genau, und sein Heizplan geht weiter; mit den Werten von früher würde es dort mehr als 3 °C zu kalt.
-Außerdem, dass es die sicheren Werte in jedem Augenblick hat und wie die App nach dem Update auf sie umstellt. Das Auf
-und Zu vom 19.12.2026 entstand in diesem Raum allerdings auch mit der alten Regel nicht. Deshalb gibt es ab 0.5.33 einen
-zweiten, nach den Aufzeichnungen zweier echter Thermostate gerechneten, mit Sonne, Lüften und einem Ventil, das ein
-Wert allein nur schließt: Mit den alten Regeln und dem einen Wert geht es dort mehrmals am Tag ganz auf, mit den neuen
-fast nie, und es bewegt sich halb so oft wie mit den alten. Auch das nachgespielte Thermostat bewegt sein Ventil jetzt
-so. Wie sich ein echter Raum mit echtem Heizkörper verhält, prüfen die Tests nicht.
+Außerdem, dass es die sicheren Werte in jedem Augenblick hat und wie die App nach einem Update auf neue umstellt. Das
+Auf und Zu der echten entsteht in diesem Raum allerdings auch mit den alten Regeln nicht. Deshalb gibt es ab 0.5.33
+einen zweiten, nach den Aufzeichnungen zweier echter Thermostate gerechneten: mit Sonne, Lüften, einem Ventil, das erst
+ab ein paar Prozent warmes Wasser durchlässt, und einem Motor, der so kleine Öffnungen nur ungefähr trifft – ab 0.5.42
+auch nachts ohne warmes Wasser, am Wochenende bis 7 Uhr. Mit den Schritten von 5 % fließt es dort mindestens 15-mal am
+Tag an oder hört auf, mit denen von 1 % höchstens 5-mal, gleich ab welcher Öffnung es fließt. Dazu ein falscher Anfang
+(25 statt 3 % und umgekehrt), Abende ohne warmes Wasser, dieselbe Temperatur Tag und Nacht, der Ausfall des Pi am
+Nachmittag und ein Wert allein, der das Ventil nur schließt. Auch das nachgespielte Thermostat bewegt sein Ventil so.
+Wie sich ein echter Raum mit echtem Heizkörper verhält und ob der echte Motor jedem Prozent folgt, prüfen die Tests
+nicht.
+Den Ruhe-Vergleich (ab 0.5.42) prüft `tests/test_ruhe.py` mit erfundenen Tagen: was zählt und was nicht – der Morgen,
+der Abend, ein offenes Fenster, ein ausgeschaltetes Thermostat, eines, das nicht warm wird, eine Lücke, „Sanft“ –, ab
+wann ein W600 offen ist, sieben Tage über einen Monatswechsel, der Tag der Zeitumstellung und das Lesen ohne PIN.
 Den Aqara W600 (ab 0.5.9) prüft `tests/test_w600.py` mit einem W600, den `tests/fake_mqtt.py` nach seiner
 Gerätedefinition in Zigbee2MQTT nachbaut – auch einem, der Befehle verliert: der Plan, den die App führt (ein Wechsel,
 eine Änderung von Hand bis zum nächsten Wechsel, ein Wechsel, der erst beim zweiten Versuch ankommt), Aus und Ein, Boost
