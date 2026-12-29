@@ -533,7 +533,7 @@ class ServerTest(WithMatter, test_button.Base):
         self.assertIn("Das sind 3 Ziffern", self.call("POST", "/api/matter/pair", {"code": "123"}, expect=400)["error"])
         self.call("PUT", "/api/plugs/matter-4-1/name", {"name": "Baum"})
         result = self.call("POST", "/api/matter/devices/4/remove")
-        self.assertEqual(result["message"], "Das Gerät ist entfernt.")
+        self.assertEqual(result["message"], "Das Gerät ist gelöscht.")
         self.assertEqual([n["node"] for n in result["zigbee"]["matter"]["nodes"]], [2, 3])
         self.assertEqual(self.service.store.data.get("plug_names"), {})
         self.call("POST", "/api/matter/devices/4/remove", expect=404)

@@ -198,8 +198,9 @@ wartet die App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als 
   **Raum-Ansicht** mit allem, was zum Raum gehört:
   - oben „‹ Alle Räume“ (auch die Zurück-Taste des Handys führt zur Liste), der Name mit **Bearbeiten** (Name, Farbe,
     ab 0.5.32 das Zeichen für das Startbild, die Heizungen des Raums ankreuzen – eine Heizung aus einem anderen Raum
-    wechselt dabei –, „Raum löschen“) und **+ Gerät hinzufügen**: Bei „Wohin?“ ist der Raum schon gewählt, nach
-    „Fertig“ geht es zurück in den Raum;
+    wechselt dabei), ab 0.5.44 daneben **Löschen** (mit Rückfrage; seine Geräte bleiben und stehen dann unter „Ohne
+    Raum“), und **+ Gerät hinzufügen**: Bei „Wohin?“ ist der Raum schon gewählt, nach „Fertig“ geht es zurück in den
+    Raum;
   - die Abschnitte **Heizen**, **Raumfühler**, **Steckdosen**, **Licht** und (ab 0.5.25) **Kameras** – jeder mit seiner
     Anzahl, nur wenn der Raum so ein Gerät hat, und zum Zuklappen (das Handy merkt es sich). Darin stehen dieselben
     Karten wie unter *Geräte*;
@@ -284,11 +285,11 @@ wartet die App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als 
   so sieht man, ob eine Heizung kalibriert werden sollte. Ein **Kalibrierlauf** (zum Beispiel einen Tag lang) schlägt
   dann je Heizung die passende Korrektur vor. Siehe [Raumfühler: Shelly Pill](#raumfühler-shelly-pill) und
   [Raumfühler: Zigbee](#raumfühler-zigbee).
-- **Steckdosen** (Tab „Geräte“ → „Steckdosen“, ab 0.4.14): alle Steckdosen mit Strommessung mit an/aus, Watt und
-  „heute … kWh“; an jeder Steckdose wählt man, was an ihr hängt (**Angeschlossen**, ab 0.4.19), ihre Heizung (ab 0.4.15)
-  oder – ohne Heizung – ihren Raum (ab 0.4.17) und kann sie entfernen. Ab 0.4.18 benennt **Ändern …** beim Namen sie um, und **Schalten** schaltet sie zum Testen
-  ein und aus. **Viertelstunden ansehen** zeigt ihren Strom je Viertelstunde, auch als Tabelle für Excel
-  (ab 0.4.17, siehe [Strom der Steckdosen](#strom-der-steckdosen-in-viertelstunden)). Siehe
+- **Steckdosen** (Tab „Geräte“ → „Steckdosen“, ab 0.4.14): alle Steckdosen mit Strommessung mit an/aus, Watt und „heute
+  … kWh“; an jeder Steckdose wählt man, was an ihr hängt (**Angeschlossen**, ab 0.4.19), ihre Heizung (ab 0.4.15) oder –
+  ohne Heizung – ihren Raum (ab 0.4.17) und kann sie löschen. Ab 0.4.18 benennt **Ändern …** beim Namen sie um, und
+  **Schalten** schaltet sie zum Testen ein und aus. **Viertelstunden ansehen** zeigt ihren Strom je Viertelstunde, auch
+  als Tabelle für Excel (ab 0.4.17, siehe [Strom der Steckdosen](#strom-der-steckdosen-in-viertelstunden)). Siehe
   [WLAN-Steckdosen](#wlan-steckdosen-mit-strommessung) und [Zigbee-Steckdosen](#zigbee-steckdosen-mit-strommessung).
 - **Gerät hinzufügen** (Tab „Geräte“, ab 0.4.15): ein Knopf **+ Gerät hinzufügen** für Heizung, Thermostat, Raumfühler
   und Steckdose, in vier Schritten: *Was?* · *So geht's* (eine kurze Anleitung; die App sucht dabei selbst – im WLAN,
@@ -301,7 +302,9 @@ wartet die App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als 
   Adresse und Token eintragen. Ab 0.5.20 steht dort auch **Matter-Gerät** – statt zu suchen, trägt man den Code des Geräts
   ein (siehe [Matter-Geräte](#matter-geräte)), und ab 0.5.25 **Kamera** – mit IP-Adresse, Benutzername und Passwort
   (siehe [Kameras](#kameras)). Jedes Gerät trägt das Schild „WLAN“, „Zigbee“ oder „Matter“; Raum, Heizung, Firmware und
-  **Entfernen …** stehen direkt beim Gerät.
+  **Löschen** stehen direkt beim Gerät. Ab 0.5.44 steht **Löschen** bei jedem Gerät oben in seiner Karte – bei
+  Heizungen, Thermostaten und Raumfühlern neben **Bearbeiten**, wo es vorher erst im Formular zu finden war –, und die
+  App fragt immer nach, bevor sie etwas löscht.
 - **Geräte-Liste filtern:** Im Tab „Geräte“ nach Raum filtern (Alle / je Raum / Nicht zugeordnet,
   jeweils mit Anzahl); die Auswahl merkt sich die App.
 - **Heizplan aus Heizung auslesen** (Tab „Geräte“): liest alle drei Planplätze einer Heizung
@@ -322,7 +325,7 @@ wartet die App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als 
   [Fernwartung](#fernwartung-tailscale).
 - **Zigbee** (in Arbeit): unter „Verbindungen“ → „Zigbee-Funk“ die Programme für SONOFF-Zigbee-Thermostate
   installieren, aktualisieren und entfernen und Zigbee mit einem Funkkanal einrichten; Thermostate unter „Geräte“
-  anlernen und wieder entfernen. Angelernte Thermostate sind Heizungen der App wie die AeroFlow: Raum, Temperatur,
+  anlernen und wieder löschen. Angelernte Thermostate sind Heizungen der App wie die AeroFlow: Raum, Temperatur,
   Ein/Aus, Boost, Heizplan, Kalibrierung, dazu vier Arten zu regeln (Ab Werk, Sanft, Stufen, Gleichmäßig) und neue
   Firmware per Knopf – siehe [Zigbee-Thermostate](#zigbee-thermostate-in-arbeit). Ab 0.5.17 findet **Funknetz prüfen**
   heraus, welches Gerät über welche Steckdose oder Lampe funkt und wo der Funk schwach ist (ab 0.5.28 unter „Netzwerk“).
@@ -331,7 +334,7 @@ wartet die App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als 
   entfernen, dazu der Thread-Stick und der Thread-Router; Steckdosen und Lampen mit Matter unter „Geräte“ anlernen – siehe
   [Matter-Geräte](#matter-geräte).
 - **Kameras** (ab 0.5.25): unter „Verbindungen“ → „Kameras“ das Kamera-Programm einrichten, anhalten und entfernen;
-  Kameras mit RTSP unter „Geräte“ hinzufügen, umbenennen, einem Raum zuordnen und wieder entfernen – siehe
+  Kameras mit RTSP unter „Geräte“ hinzufügen, umbenennen, einem Raum zuordnen und wieder löschen – siehe
   [Kameras](#kameras).
 - **System** (Tab, ab 0.5.30): alles, was HoLiTherm selbst betrifft. In 0.5.29 waren das die beiden Tabs „Protokoll und
   Update“ und „Über“, davor nur „Über“.
@@ -666,9 +669,9 @@ jeder eingesteckte Fühler misst. Die Pill meldet jeden Fühler als eigene Kompo
 
 **Übernehmen und Raum:** Bei einem gefundenen Fühler **Übernehmen** drücken, optional einen Namen eintragen, einen Raum
 wählen, speichern. Jeder Fühler einer Pill wird ein eigener Fühler in der App, mit eigenem Raum. Gespeicherte Fühler
-stehen unter *Geräte › Sensoren* (bis 0.4.30 „Raumfühler“; Raum direkt umstellbar, „Bearbeiten“ für Name und Entfernen),
-auf der Raumkachel der Einrichtung mit ihrem letzten Messwert und unter *Haustechnik* in der Kachel ihres Raums.
-**Aktualisieren** liest sofort. Antwortet eine Pill nicht mehr unter ihrer Adresse, sucht die App sie im Heimnetz
+stehen unter *Geräte › Sensoren* (bis 0.4.30 „Raumfühler“; Raum direkt umstellbar, **Bearbeiten** für den Namen, daneben
+**Löschen**), auf der Raumkachel der Einrichtung mit ihrem letzten Messwert und unter *Haustechnik* in der Kachel ihres
+Raums. **Aktualisieren** liest sofort. Antwortet eine Pill nicht mehr unter ihrer Adresse, sucht die App sie im Heimnetz
 (höchstens alle 15 Minuten) und übernimmt die neue Adresse.
 
 **Einrichten** (bei jeder gefundenen Pill und bei jedem gespeicherten Fühler): Hier stellt man ein, was in der Pill
@@ -744,15 +747,15 @@ gehört auch ein Klappensensor, der nebenbei die Temperatur misst, nicht mehr da
 - **Batterie:** Hat er 15 % oder weniger, steht unter *Haustechnik* „Die Batterie im Raumfühler „…“ ist fast leer“ mit
   **OK**, in der Raumliste „Batterie bald wechseln“. Nach OK kommt die Meldung erst wieder, wenn eine neue Batterie
   drin war (mindestens 40 %).
-- **Entfernen …** meldet den Fühler im Zigbee-Netz ab, und die App vergisst ihn (kurz vorher die Taste am Fühler
+- **Löschen** meldet den Fühler im Zigbee-Netz ab, und die App vergisst ihn (kurz vorher die Taste am Fühler
   drücken, damit er wach ist). Fehlt er im Zigbee-Netz schon (etwa in Zigbee2MQTT entfernt), bleibt er in der App mit
-  „nicht im Zigbee-Netz“, bis man ihn in der App entfernt oder neu anlernt.
+  „nicht im Zigbee-Netz“, bis man ihn in der App löscht oder neu anlernt.
 - **Geprüft:** mit nachgebauten Fühlern in `tests/fake_mqtt.py` (`tests/test_climate.py`) und in der Demo. Mit einem
   echten SONOFF SNZB-02D am 29.11.2026: Er wird erkannt, bekommt Name und Raum, und seine Werte kommen an. Nur
-  simuliert sind bisher „Auf 0,2 °C stellen“, die Batterie-Meldung, „meldet sich nicht mehr“ und Entfernen.
+  simuliert sind bisher „Auf 0,2 °C stellen“, die Batterie-Meldung, „meldet sich nicht mehr“ und Löschen.
 - **Schnittstelle:** wie bei der Pill `PATCH /api/sensors/<IEEE-Adresse>` (`name`, `room`); `…/refresh` antwortet 409;
   ab 0.5.1 mit PIN `POST /api/sensors/<IEEE-Adresse>/fine` (**Auf 0,2 °C stellen**; 504, wenn der Fühler schläft).
-  Entfernen mit Abmelden: `POST /api/zigbee/devices/<IEEE-Adresse>/remove`, nur aus der App: `DELETE
+  Löschen mit Abmelden: `POST /api/zigbee/devices/<IEEE-Adresse>/remove`, nur aus der App: `DELETE
   /api/sensors/<IEEE-Adresse>`. In `GET /api/state` hat jeder Fühler ab 0.5.0 `kind` (`"pill"` oder `"zigbee"`), dazu
   beim Zigbee-Fühler `battery`, `signal`, `heard` (wann er sich zuletzt gemeldet hat), `in_network` und ab 0.5.1
   `step` (ab welcher Änderung in °C er die Temperatur meldet, `null`: nicht bekannt). In
@@ -895,20 +898,20 @@ SONOFF-Thermostate (beim W600 geht das).
   einmal auf Zigbee umgestellt werden (unten, „Aqara W600“). An einer
   [Steckdose](#zigbee-steckdosen-mit-strommessung): ihre Taste 5 Sekunden halten, bis das blaue Licht langsam blinkt.
   Nach etwa einer Minute steht das Gerät da („✓ angelernt“), und **Weiter** fragt nach Name und Raum (bei einer
-  Steckdose: nach ihrer Heizung); ließ es sich nicht anlernen, steht dort **Entfernen …**. Mehrere Geräte gehen in
+  Steckdose: nach ihrer Heizung); ließ es sich nicht anlernen, steht dort **Löschen**. Mehrere Geräte gehen in
   derselben Suche: Nach **Fertig** oder **Später** kommt das nächste dran (ab 0.5.15); wird eins noch angelernt, wartet
   die App darauf. Klappt es nicht, das Gerät zum Anlernen näher an den Pi bringen – oder ab 0.5.17 unter **Anlernen
   über** eine Zigbee-Steckdose in seiner Nähe wählen
   ([Funknetz](#zigbee-funknetz-prüfen-und-gezielt-anlernen)). **Abbrechen** oder das letzte
   **Fertig** schließt das Zigbee-Netz wieder. Ist Zigbee noch nicht eingerichtet, führt der Ablauf zu „Verbindungen“ ›
   „Zigbee-Funk“.
-- **Entfernen …** (unter „Geräte“, bei einem Thermostat oder einer Steckdose) meldet es im Zigbee-Netz ab. Antwortet es nicht (es
-  schläft oder ist zu weit weg), bietet die Seite **Trotzdem entfernen** an: Dann vergisst der Pi es, ohne auf die
-  Antwort zu warten. Eine entfernte Steckdose gehört danach auch zu keiner Heizung und keinem Raum mehr.
+- **Löschen** (unter „Geräte“, bei einem Thermostat oder einer Steckdose) meldet es im Zigbee-Netz ab. Antwortet es
+  nicht (es schläft oder ist zu weit weg), bietet die Seite **Trotzdem löschen** an: Dann vergisst der Pi es, ohne auf
+  die Antwort zu warten. Eine gelöschte Steckdose gehört danach auch zu keiner Heizung und keinem Raum mehr.
 - **Wie die App mit Zigbee2MQTT spricht:** über Mosquitto (MQTT), nur auf dem Pi selbst und mit Passwort – mit einem
   kleinen eigenen MQTT-Baustein (`heizapp/mqtt.py`, nur Python-Standardbibliothek).
 - Was weder Thermostat noch Steckdose der App ist (etwa ein Gerät, das sich nicht anlernen ließ), steht unter
-  „Geräte“ in **Weitere Zigbee-Geräte**, ebenfalls mit **Entfernen …**.
+  „Geräte“ in **Weitere Zigbee-Geräte**, ebenfalls mit **Löschen**.
 - „Zigbee-Funk“ gibt es nur auf dem Pi (mit `install.py` eingerichtet); ein älterer Pi bekommt es über den
   Update-Knopf.
 
@@ -1325,12 +1328,12 @@ Shelly-Steckdose im WLAN. Die App fragt sie direkt im Heimnetz (wie die Pill) �
   („Keine Verbindung zur Heizungs-App“). Kommt man zur App zurück oder antwortet sie wieder, sucht sie von selbst noch
   einmal – ebenso bei der Pill.
 - **Übernehmen:** *Einrichtung › Geräte* › **+ Gerät hinzufügen** › „Steckdose“ (bis 0.4.14 **Steckdosen suchen** unter
-  *Geräte › Steckdosen*). Die App fragt jede Adresse im Heimnetz (ein paar Sekunden); bei der Steckdose
-  **Übernehmen**, dann ihre Heizung oder ihren Raum wählen. Ab 0.4.17 heißt sie in der App so wie in der Shelly-App
-  (ihr Gerätename); hat sie dort keinen, „WLAN-Steckdose“ mit den letzten vier Zeichen ihrer Kennung. Einen neuen
-  Namen aus der Shelly-App übernimmt die App beim nächsten Suchen, sonst nach höchstens 10 Minuten (`/shelly`, das
-  auch eine Steckdose mit Passwort beantwortet). Suchen und Übernehmen lesen nur. **Entfernen …** nimmt sie wieder aus der App; die Steckdose selbst bleibt,
-  wie sie ist – an oder aus.
+  *Geräte › Steckdosen*). Die App fragt jede Adresse im Heimnetz (ein paar Sekunden); bei der Steckdose **Übernehmen**,
+  dann ihre Heizung oder ihren Raum wählen. Ab 0.4.17 heißt sie in der App so wie in der Shelly-App (ihr Gerätename);
+  hat sie dort keinen, „WLAN-Steckdose“ mit den letzten vier Zeichen ihrer Kennung. Einen neuen Namen aus der Shelly-App
+  übernimmt die App beim nächsten Suchen, sonst nach höchstens 10 Minuten (`/shelly`, das auch eine Steckdose mit
+  Passwort beantwortet). Suchen und Übernehmen lesen nur. **Löschen** nimmt sie wieder aus der App; die Steckdose selbst
+  bleibt, wie sie ist – an oder aus.
 - **Name** (ab 0.4.18): *Geräte › Steckdosen* › Name › **Ändern …** schreibt den Namen in die Steckdose
   (`Sys.SetConfig`) – die Shelly-App zeigt ihn dann auch. Leer gelassen löscht ihn dort; dann heißt sie wieder
   „WLAN-Steckdose“ mit den letzten vier Zeichen ihrer Kennung.
@@ -1406,7 +1409,7 @@ Zigbee braucht man dafür nicht.
 - **Anhalten und Entfernen:** beides unter *Verbindungen › Matter*. An ihren eigenen Tasten gehen die Geräte weiter.
   Auch nach „Entfernen …“ bleiben die Schlüssel des Matter-Netzes und die angelernten Geräte in
   `/var/lib/holitherm-matter` gespeichert: Neu eingerichtet sind sie wieder da. Die Einstellung für den Weg zu einem
-  Apple TV nimmt „Entfernen …“ zurück. Ein einzelnes Gerät meldet **Entfernen …** unter *Geräte* oder in der Liste
+  Apple TV nimmt „Entfernen …“ zurück. Ein einzelnes Gerät meldet **Löschen** unter *Geräte* oder in der Liste
   „Matter-Geräte“ ab (`POST /api/matter/devices/<Nummer>/remove`); in anderen Apps bleibt es. War es dabei nicht zu
   erreichen, muss man es vor dem nächsten Anlernen zurücksetzen. Meldungen: `journalctl -u holitherm-matter`.
 - **Geprüft** am 22.12.2026 in einem Linux wie auf dem Pi (Debian 13, 64-Bit-ARM) mit dem echten Matter-Programm, aber
@@ -1496,7 +1499,7 @@ ihrer eigenen App und in Apple Home bleibt die Kamera, wie sie ist.
     es in den Quelltexten der beiden, ausprobiert ist es nicht).
 - **Wer es sieht:** jeder, der HoLiTherm zu Hause öffnet, auch ohne PIN. **Über die
   [Fernhilfe](#fernhilfe-nur-wenn-die-bewohner-es-erlauben) gibt es nie ein Bild**, auch kein Vorschaubild und auch
-  nicht in der Einrichtung; hinzufügen und entfernen lässt sich eine Kamera auch von dort. Eine Kamera nur mit
+  nicht in der Einrichtung; hinzufügen und löschen lässt sich eine Kamera auch von dort. Eine Kamera nur mit
   Einverständnis aller aufnehmen, die dort wohnen.
 - **Kamera-Programm einrichten:** *Einrichtung › Verbindungen › Kameras*, **Kamera-Programm einrichten …** (mit PIN,
   `POST /api/camera/setup`) – oder gleich beim Hinzufügen der ersten Kamera. Das Programm ist go2rtc 1.11.0. Der Pi lädt
@@ -1529,7 +1532,7 @@ ihrer eigenen App und in Apple Home bleibt die Kamera, wie sie ist.
 - **Nicht verschlüsselt:** RTSP schickt das Bild offen durchs Heimnetz, und auch HoLiTherm selbst läuft dort ohne
   Verschlüsselung. Davor schützt nur das WLAN-Passwort – Gäste gehören ins Gastnetz.
 - **Anhalten und Entfernen:** das Programm unter *Verbindungen › Kameras*; die Kameras bleiben dabei in der App
-  gespeichert. Eine einzelne Kamera nimmt **Entfernen …** unter *Geräte › Kameras* heraus, dann vergisst HoLiTherm ihre
+  gespeichert. Eine einzelne Kamera nimmt **Löschen** unter *Geräte › Kameras* heraus, dann vergisst HoLiTherm ihre
   Adresse und ihr Passwort. Meldungen: `journalctl -u holitherm-kamera`.
 - **Geprüft** am 23.12.2026 in einem Linux wie auf dem Pi (Debian 13, 64-Bit-ARM) mit dem echten Kamera-Programm, aber
   mit nachgebauten Kameras: Einrichten, Hinzufügen nur mit der IP (auch an den Stellen der anderen Hersteller), das
@@ -1667,7 +1670,7 @@ bleibt an, geschaltet wird in der App. Lampen mit Matter gehen ab 0.5.20 auch, s
   Anleitung von Innr. Im letzten Schritt „Wohin?“ bekommt die Lampe ihren Namen und ihren Raum. Kommen mehrere Lampen in
   einer Suche dazu, zeigt **Blinken lassen** dort, welche gerade gemeint ist (ab 0.5.15).
 - **Einrichtung:** *Geräte › Licht* – je Lampe Name, Raum, Schalten, Helligkeit, Lichtfarbe und Farbe (wie unter
-  „Einstellen ›“, zum Ausprobieren), **Beim Einschalten** und **Entfernen …**. Unter „Beim Einschalten“ stehen die
+  „Einstellen ›“, zum Ausprobieren), **Beim Einschalten** und **Löschen**. Unter „Beim Einschalten“ stehen die
   Helligkeit (10 bis 100 %) und die Lichtfarbe, die die App bei jedem Einschalten einstellt; „wie zuletzt“ lässt die
   Lampe, wie sie war. Das gilt nur, wenn die App einschaltet – nicht beim Lichtschalter an der Wand; eine Lampe, die
   gerade an ist, bleibt, wie sie ist. Name, Raum und „Beim Einschalten“ stehen nur in der App (`data.json`:
@@ -1749,7 +1752,7 @@ einer Wechselschaltung.
   leer“ mit **OK**. Nach OK kommt die Meldung erst wieder, wenn eine neue Batterie drin war (mindestens 40 %).
 - **Einrichtung:** *Geräte › Schalter* (bis 0.4.30 *Geräte › Licht* › „Schalter“) – je Schalter Name, **Schaltet das Licht im Raum**, Zustand
   (gekoppelt, noch nicht gekoppelt, über die App – und warum Koppeln nicht geklappt hat), Batterie, wann zuletzt
-  gedrückt, und **Entfernen …** (kurz vorher eine Taste drücken, damit er wach ist). Name, Raum und Kopplung stehen nur
+  gedrückt, und **Löschen** (kurz vorher eine Taste drücken, damit er wach ist). Name, Raum und Kopplung stehen nur
   in der App (`data.json`: `button_names`, `button_rooms`, `button_bound`, `button_battery_ok`).
 - **Nur simuliert geprüft:** mit nachgebauten Schaltern in `tests/fake_mqtt.py` (`tests/test_button.py`) und in der
   Demo (`uebergabe/demo_server.py … licht`). Mit echten Schaltern noch nicht – offen ist vor allem, ob ein gekoppelter
@@ -1814,7 +1817,7 @@ wieder aus, wenn eine Weile nichts mehr los ist – auch mehrere Melder im selbe
 - **Einrichtung:** *Geräte › Sensoren* › „Bewegungsmelder“ (bis 0.4.30 *Geräte › Licht*) – je Melder Name, Raum, **Licht bei Bewegung** (an oder aus
   in seinem Raum, ab 0.4.30 mit **Einstellen ›** direkt zu den Einstellungen dort), wann zuletzt Bewegung, Helligkeit,
   Temperatur, Batterie, **Empfindlichkeit** und **blinkt bei Bewegung** (nur, was er kann; er schläft zwischendurch –
-  vorher einmal vor ihm bewegen) und **Entfernen …**. Meldet er sich 6 Stunden nicht, steht das rot dabei. Name, Raum
+  vorher einmal vor ihm bewegen) und **Löschen**. Meldet er sich 6 Stunden nicht, steht das rot dabei. Name, Raum
   und Einstellungen stehen nur in der App (`data.json`: `detector_names`, `detector_rooms`, `detector_battery_ok`,
   `motion_light`, `motion_auto`).
 - **Nicht gebaut:** ein Sicherheitsnetz in der Lampe selbst („geht nach 30 Minuten von allein aus“, Zigbee
@@ -1865,7 +1868,7 @@ wenn die Klappe des Briefkastens aufgeht. Dann steht „Post ist da – seit 10:
   nächste „offen“ trotzdem, wenn er vorher drei Stunden geschwiegen hat. Selten kann dadurch auch eine Batterie-Meldung
   als Post gelten.
 - **Einrichtung:** *Geräte › Sensoren* › „Briefkasten“ – Name, Post, Klappe (offen oder zu, seit wann), Batterie und
-  **Entfernen …** (vorher kurz die Klappe öffnen, dann ist er wach). Bei 15 % Batterie kommt eine Meldung mit **OK**.
+  **Löschen** (vorher kurz die Klappe öffnen, dann ist er wach). Bei 15 % Batterie kommt eine Meldung mit **OK**.
   Meldet er sich mehr als einen Tag nicht, steht das rot dabei. Er gehört zu keinem Raum.
 - **Grenzen:** Ob es ein Brief ist oder Werbung, weiß der Sensor nicht. Geht die Klappe auf, während die App neu startet
   (etwa bei einem Update), merkt sie es nicht. Aufs Handy melden kann die App nicht. Für Türen und Fenster ist er noch
@@ -2144,11 +2147,10 @@ sauber beendet wurde oder etwa der Strom weg war.
 ## Konfiguration: `heizungen.conf`
 
 Heizungen legst du am einfachsten in der App an: Tab „Geräte“ → **+ Gerät hinzufügen** → „Heizung“, bzw. **Bearbeiten**
-bei einer Heizung (Name, IP-Adresse, Token; Token entfernen; Heizung entfernen). Beim Speichern
-prüft die App Adresse und Token direkt an der Heizung und schreibt `heizungen.conf` selbst –
-ohne Neustart. Ins Token-Feld kann auch der komplette QR-Inhalt
-(`{"ver":"v1","name":"…","pop":"…",…}`) eingefügt werden; die App nimmt dann `pop` und prüft,
-ob die Seriennummer zur IP-Adresse passt.
+bei einer Heizung (Name, IP-Adresse, Token; Token entfernen); **Löschen** daneben nimmt sie wieder heraus. Beim
+Speichern prüft die App Adresse und Token direkt an der Heizung und schreibt `heizungen.conf` selbst – ohne Neustart.
+Ins Token-Feld kann auch der komplette QR-Inhalt (`{"ver":"v1","name":"…","pop":"…",…}`) eingefügt werden; die App nimmt
+dann `pop` und prüft, ob die Seriennummer zur IP-Adresse passt.
 
 Die Datei kann weiterhin auch von Hand bearbeitet werden (danach App neu starten).
 Eine Heizung pro Zeile – IP-Adresse (oder FRITZ!Box-Name) und Token:
@@ -2250,17 +2252,17 @@ SNZB-03P nachbaut – Licht an und nach der Zeit wieder aus, mehrere Melder in e
 dunkel ist (auch mit einem Melder, der erst nach der Bewegung „hell“ oder „dunkel“ sagt: das „hell“ vom eigenen Licht,
 ein altes „dunkel“ am Morgen, ein Wort, das verloren geht oder erst nach der Bewegung kommt), eine Lampe ohne Strom, die
 keinen anderen Raum aufhält (ebenso bei den Schaltern), von Hand ein- und ausgeschaltet, Pause, ein Neustart, ein
-verstummter Melder, Entfernen und die Batterie-Meldung; wie ein echter Melder sich verhält, prüfen die Tests nicht.
+verstummter Melder, Löschen und die Batterie-Meldung; wie ein echter Melder sich verhält, prüfen die Tests nicht.
 Den Briefkasten (ab 0.5.43) prüft `tests/test_briefkasten.py` mit Klappensensoren, die `tests/fake_mqtt.py` wie einen
 Shelly BLU Door/Window Outdoor ZB, einen SONOFF SNZB-04P und einen Develco WISZB-120 nachbaut – „Post ist da“ und
 „Geleert“, ein zweiter Brief, wiederholte und alte Nachrichten (Batterie, Neustart von Zigbee2MQTT und der App), ein
-„zu“, das verloren geht, Name, Batterie, ein verstummter Sensor und Entfernen; wie sich ein echter verhält, prüfen die
+„zu“, das verloren geht, Name, Batterie, ein verstummter Sensor und Löschen; wie sich ein echter verhält, prüfen die
 Tests nicht.
 Dass die App bei mehreren Geräten aus einer Suche jedes nach Name und Raum fragt, macht die Seite im Browser –
 angesehen in der Demo, ohne eigenen Test. Die Zigbee-Raumfühler prüft
 `tests/test_climate.py` mit Fühlern, die `tests/fake_mqtt.py` wie einen SONOFF SNZB-02P und einen Aqara-Fühler
 nachbaut – Erkennen (ein Melder oder Schalter, der auch Temperatur misst, bleibt, was er ist), Messwerte für Raum, Verlauf und Kalibrierung, ein Fühler, der lange
-schweigt und wiederkommt, Batterie-Meldung, Entfernen, ein Fühler, der im Zigbee-Netz fehlt, und „Auf 0,2 °C stellen“ (wach, schlafend
+schweigt und wiederkommt, Batterie-Meldung, Löschen, ein Fühler, der im Zigbee-Netz fehlt, und „Auf 0,2 °C stellen“ (wach, schlafend
 und ein Aqara, der es nicht kann); wie oft echte Fühler melden, prüfen die Tests nicht. Was nach dem Anlernen und
 nach einem Neustart von Zigbee2MQTT passiert (ab 0.5.2), prüfen `tests/test_zigbee.py` (eine neue Lampe oder Steckdose,
 deren Antworten der nachgebaute Stick bis zum Neustart verwirft – auch eine, die danach noch schweigt) und
@@ -2389,10 +2391,10 @@ durchscheinenden Kacheln von „Glas“ – und wie weit die Farben der Diagramm
 Wie die Seite auf einem echten Handy oder einem alten Tablet aussieht, prüfen die Tests nicht.
 Den Aufbau der Seite (ab 0.5.29) prüft `tests/test_page.py`, ohne Browser, nur an den Dateien: die vier großen Tabs, die
 der Einrichtung und die Laschen unter „System“, dass es jeden Platz gibt, in den die Seite schreibt, dass jeder Knopf
-etwas tut, dass unter „Video“ kein Bild ohne Antippen oder den Schalter „Vorschaubild“ geholt wird und dass kein Text
-auf einen Ort verweist, den es nicht mehr gibt. Dass sich „Verbrauch“ ohne PIN lesen, aber nicht einstellen lässt,
-prüfen `tests/test_power.py`, `tests/test_energy.py` und `tests/test_cycles.py`. Was beim Antippen wirklich geschieht,
-prüfen die Tests nicht.
+etwas tut, dass unter „Video“ kein Bild ohne Antippen oder den Schalter „Vorschaubild“ geholt wird, dass **Löschen** bei
+jedem Gerät zu sehen ist und immer erst nachfragt (ab 0.5.44) und dass kein Text auf einen Ort verweist, den es nicht
+mehr gibt. Dass sich „Verbrauch“ ohne PIN lesen, aber nicht einstellen lässt, prüfen `tests/test_power.py`,
+`tests/test_energy.py` und `tests/test_cycles.py`. Was beim Antippen wirklich geschieht, prüfen die Tests nicht.
 Das Startbild (ab 0.5.32) prüft `tests/test_start.py`: an, aus und Farbe für alle, über einen Neustart hinweg und nur
 mit PIN; die Zeichen der Räume; alle Lampen auf einmal und die vier Tasten, auch mit Lampen, die sich nicht dimmen
 lassen oder keinen Strom haben, und neben „Licht bei Bewegung“; „Keine Antwort“ mit seinem **OK**; die Kurve des Stroms.

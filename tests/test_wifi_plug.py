@@ -380,7 +380,7 @@ class ApiTest(Base):
         self.assertEqual(self.call("PUT", f"/api/plugs/{PLUG}/heater", {"heater": AERO})["message"],
                          "Küche gehört jetzt zu Heat4U-911001.")
         answer = self.call("DELETE", f"/api/plugs/{PLUG}")
-        self.assertEqual(answer["message"], "Die Steckdose ist aus der App entfernt. Sie selbst bleibt, wie sie ist – an "
+        self.assertEqual(answer["message"], "Die Steckdose ist aus der App gelöscht. Sie selbst bleibt, wie sie ist – an "
                                             "oder aus.")
         state = self.call("GET", "/api/state")
         self.assertIsNone(next(h for h in state["heaters"] if h["id"] == AERO)["plug"])

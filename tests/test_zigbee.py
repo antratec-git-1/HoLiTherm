@@ -1016,7 +1016,7 @@ class ZigbeeApiTest(AppBase):
         answer = self.call("POST", f"/api/zigbee/devices/{device['ieee']}/remove", {"force": False}, expect=502)
         self.assertIn("Das Gerät hat nicht geantwortet", answer["error"])
         answer = self.call("POST", f"/api/zigbee/devices/{device['ieee']}/remove", {"force": True})
-        self.assertEqual((answer["message"], answer["zigbee"]["net"]["devices"]), ("Das Thermostat ist entfernt.", []))
+        self.assertEqual((answer["message"], answer["zigbee"]["net"]["devices"]), ("Das Thermostat ist gelöscht.", []))
         self.call("POST", "/api/zigbee/devices/0x8c65a3fffe1d0001/remove", {}, expect=404)
         self.call("POST", "/api/zigbee/search", {"on": "ja"}, expect=400)
         self.assertNotIn(login["password"], json.dumps(self.call("GET", "/api/zigbee")))

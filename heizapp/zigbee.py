@@ -592,12 +592,12 @@ class Zigbee:
             raise ActionError("Ungültige Anfrage.", 400)
         device = self.net.remove(ieee, force is True)
         return {"zigbee": self.view(),
-                "message": "Das Thermostat ist entfernt." if device["thermostat"]
-                else "Die Steckdose ist entfernt." if device.get("plug")
-                else "Die Lampe ist entfernt." if device.get("light")
-                else "Der Schalter ist entfernt." if device.get("button")
-                else "Der Bewegungsmelder ist entfernt." if device.get("detector")
-                else "Der Briefkasten ist entfernt." if device.get("contact") else "Das Gerät ist entfernt."}
+                "message": "Das Thermostat ist gelöscht." if device["thermostat"]
+                else "Die Steckdose ist gelöscht." if device.get("plug")
+                else "Die Lampe ist gelöscht." if device.get("light")
+                else "Der Schalter ist gelöscht." if device.get("button")
+                else "Der Bewegungsmelder ist gelöscht." if device.get("detector")
+                else "Der Briefkasten ist gelöscht." if device.get("contact") else "Das Gerät ist gelöscht."}
 
     def _quick(self, action: str, params: dict | None = None) -> dict:
         """A request that the root service answers in seconds; the page waits for it."""
@@ -710,7 +710,7 @@ class Zigbee:
         return {**self.matter.pair(code), "zigbee": self.view()}
 
     def remove_matter_device(self, number) -> tuple[list[str], dict]:
-        """„Entfernen“ of a Matter device: what it was in the app – the service forgets it –, and the answer for the page."""
+        """„Löschen“ of a Matter device: what it was in the app – the service forgets it –, and the answer for the page."""
         self._require()
         removed = self.matter.remove(int(number))
         return removed["ids"], {"zigbee": self.view(), "message": removed["message"]}

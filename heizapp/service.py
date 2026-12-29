@@ -595,7 +595,7 @@ class Service:
         return f"{title} ({item['endpoint']})" if title and not item["behind"] and item["endpoint"] != 1 else title
 
     def forget_matter(self, ids: list[str], result: dict) -> dict:
-        """After „Entfernen“ of a Matter device: the app forgets the name and the room of every plug and lamp in it."""
+        """After „Löschen“ of a Matter device: the app forgets the name and the room of every plug and lamp in it."""
         for ident in ids:
             self.forget_thermostat(ident)
         return result
@@ -730,7 +730,7 @@ class Service:
         return [e for e in self.entries if not e.zigbee]
 
     def forget_thermostat(self, ieee: str, result: dict | None = None) -> dict:
-        """After „Entfernen“ in the Zigbee network: the app forgets the thermostat's name and room too – a plug no
+        """After „Löschen“ of a Zigbee device: the app forgets the thermostat's name and room too – a plug no
         longer belongs to its heater or its room and loses the name it was given, and a lamp loses its name, room and
         colour."""
         heaters = self.store.data["heaters"]
@@ -2716,7 +2716,7 @@ class Service:
             online, error = False, "Zigbee läuft auf diesem Pi gerade nicht – ohne Zigbee meldet der Fühler nichts."
         elif v is None:
             online, error = False, ("Der Fühler ist nicht im Zigbee-Netz. Mit „+ Gerät hinzufügen“ neu anlernen – oder "
-                                    "entfernen.")
+                                    "löschen.")
         elif silent:
             online, error = False, "Der Fühler meldet sich nicht mehr – ist die Batterie leer oder ist er zu weit weg?"
         elif v["temperature"] is None:
@@ -2829,7 +2829,7 @@ class Service:
         self._sensor_past.pop(sensor_id, None)
         self._climate_said.pop(sensor_id, None)
         log.info("Fühler entfernt: %s", sensor_id)
-        return {"message": "Fühler entfernt."}
+        return {"message": "Fühler gelöscht."}
 
     def _pill_address(self, pill_id: str) -> tuple[str, int]:
         """Where the Pill was seen last (search or saved sensors) – checked again before anything is written."""
@@ -3365,16 +3365,16 @@ class Service:
 
     def delete_heater(self, heater_id: str) -> dict:
         e = self._entry(heater_id)
-        if e.zigbee:   # in the Zigbee network it stays paired (that is „Entfernen“ there) – and in the list, unnamed
+        if e.zigbee:   # in the Zigbee network it stays paired (Zigbee.remove_device unpairs it) – and in the list, unnamed
             self.forget_thermostat(e.id)
-            return {"message": "Thermostat aus der App entfernt."}
+            return {"message": "Thermostat gelöscht."}
         with self._entries_lock:
             self.entries = [x for x in self.entries if x is not e]
             self._save_config()
         with self.store.edit() as d:
             d["heaters"].pop(e.id, None)
         log.info("Heizung entfernt: %s", e.label)
-        return {"message": "Heizung entfernt."}
+        return {"message": "Heizung gelöscht."}
 
     def _reconfigure(self, e: HeaterState, body: dict) -> str:
         """Apply a new address and/or token; returns a warning text (empty if all is fine)."""
@@ -4321,7 +4321,7 @@ class Service:
         return {"plug": pid, "message": f"{self._plug_name(pid)} ist in der App."}
 
     def delete_wifi_plug(self, pid: str) -> dict:
-        """„Entfernen“: the app forgets a WLAN plug – its heater no longer hangs on it. The plug itself stays as it is."""
+        """„Löschen“: the app forgets a WLAN plug – its heater no longer hangs on it. The plug itself stays as it is."""
         data = self.store.snapshot()
         if pid not in (data.get("plugs") or {}):
             raise ActionError("Diese Steckdose kennt die App nicht.", 404)
@@ -4340,7 +4340,7 @@ class Service:
         self.cycles.forget(pid)
         log.info("%s aus der App entfernt%s", name,
                  "".join(f" – {self._who(e)} hängt an keiner Steckdose mehr" for e in self.entries if e.id in owners))
-        return {"message": "Die Steckdose ist aus der App entfernt. Sie selbst bleibt, wie sie ist – an oder aus."}
+        return {"message": "Die Steckdose ist aus der App gelöscht. Sie selbst bleibt, wie sie ist – an oder aus."}
 
     def _wifi_address(self, pid: str) -> tuple[str, int]:
         """Where the WLAN plug is now – checked before anything is written to it (another device may have its address)."""

@@ -852,7 +852,7 @@ class MatterNet:
                 {"plug": "Steckdose", "light": "Lampe"}[kind] for kind in what) or "diese Geräteart kennt die App noch nicht")
 
     def remove(self, nid: int) -> dict:
-        """„Entfernen“: the device leaves the Matter program. Returns {ids: what it was in the app, message}."""
+        """„Löschen“: the device leaves the Matter program. Returns {ids: what it was in the app, message}."""
         with self._lock:
             node = self._nodes.get(nid)
             title, gone = self._title(nid), node is None or self._gone(node)
@@ -862,10 +862,10 @@ class MatterNet:
         answer = self._request("remove_node", {"node_id": nid}, self.remove_wait)
         if "error_code" in answer and answer["error_code"] != 5:   # 5: it is gone already
             log.warning("Matter: %s ließ sich nicht entfernen – %s", title, str(answer.get("details"))[:200])
-            raise ActionError("Das Gerät ließ sich nicht entfernen – bitte noch einmal versuchen.", 502)
+            raise ActionError("Das Gerät ließ sich nicht löschen – bitte noch einmal versuchen.", 502)
         self._drop(nid)   # the program's event may have come first
         log.info("Matter: %s entfernt%s", title, " – es war nicht erreichbar" if gone else "")
-        return {"ids": ids, "message": "Das Gerät ist entfernt." + (
+        return {"ids": ids, "message": "Das Gerät ist gelöscht." + (
             " Es war nicht erreichbar und weiß davon nichts: Vor dem nächsten Anlernen muss es zurückgesetzt werden."
             if gone else "")}
 

@@ -3429,7 +3429,8 @@ function renderRoomView(el) {   // one room with everything in it – or „Ohne
       roomFormHTML(roomForm)}</article>`
     : `<div class="room-title">${!none && r.color ? `<span class="room-dot" style="--room:${esc(r.color)}"
       aria-hidden="true"></span>` : ""}<h2>${none ? "Ohne Raum" : esc(r.name)}</h2>${none ? ""
-      : `<button class="small" data-action="room-edit" data-room="${esc(r.id)}">Bearbeiten</button>`}</div>${none
+      : `<span class="tools"><button class="small" data-action="room-edit" data-room="${esc(r.id)}">Bearbeiten</button><button
+        class="small danger" data-action="room-delete" data-room="${esc(r.id)}">Löschen</button></span>`}</div>${none
       ? '<p class="hint room-hint">Diese Geräte haben noch keinen Raum. Wähle bei jedem seinen Raum – dann steht es dort.</p>' : ""}`;
   const card = html => `<article class="card">${html}</article>`;
   const secs = [];
@@ -3514,7 +3515,6 @@ function roomFormHTML(f) {
     <div class="row">
       <button class="primary" data-action="room-save" ${saving ? "disabled" : ""}>${saving ? "speichere …" : f.mode === "new" ? "Anlegen" : "Speichern"}</button>
       <button data-action="room-cancel">Abbrechen</button>
-      ${f.mode === "edit" ? '<button class="danger" data-action="room-delete">Raum löschen</button>' : ""}
     </div>
   </div>`;
 }
@@ -3895,8 +3895,11 @@ async function savePlan() {
 }
 
 async function deletePlan(p) {
-  if (!confirm(`Heizplan „${p.name}“ löschen?` + (p.rooms.length ?
-      "\nEr wird auch aus den Räumen entfernt. Auf den Heizungen bleibt er gespeichert, bis ein anderer Plan gesendet wird." : ""))) return;
+  const yes = await ask({ title: `Heizplan „${p.name}“ löschen?`,
+    text: p.rooms.length ? "Seine Räume haben dann keinen Heizplan mehr. Auf den Heizungen bleibt er gespeichert, bis ein " +
+      "anderer Plan gesendet wird." : "Er gehört zu keinem Raum.",
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Löschen", value: "yes", cls: "danger-solid" }] });
+  if (!yes) return;
   try { await api("DELETE", `api/plans/${encodeURIComponent(p.id)}`); toast("Heizplan gelöscht."); }
   catch (e) { toast(e.message, true); }
   await refresh();
@@ -3912,18 +3915,22 @@ function driftText(h) {   // whether the clock of a heater is right
   return `geht ${amount} ${h.clock_drift > 0 ? "vor" : "nach"}`;
 }
 
+function deleteButton(action, going, off = going) {   // „Löschen“ of a device, in sight – the app asks before it does it
+  return `<button class="small danger" data-action="${action}" ${off ? "disabled" : ""}>${going ? "lösche …"
+    : "Löschen"}</button>`;   // going: it is on its way – off: not now
+}
+
 function deviceFormHTML(f) {
   const saving = busy.has("devform");
   if (f.zigbee) {
-    const removing = zigbeeNetPending === f.id;
     return `<div class="device-form">
       <label>Name<input data-field="name" value="${esc(f.name)}" placeholder="${esc(f.placeholderName)}" autocomplete="off"></label>
       <p class="hint">Das Thermostat funkt über Zigbee – es braucht keine Adresse und keinen Token. Den Raum wählst du in
         der Übersicht, den Heizplan bekommt es über seinen Raum.</p>
       <div class="row">
-        <button class="primary" data-action="dev-save" ${saving || removing ? "disabled" : ""}>${saving ? "speichere …" : "Speichern"}</button>
+        <button class="primary" data-action="dev-save" ${saving ? "disabled" : ""}>${saving ? "speichere …"
+          : "Speichern"}</button>
         <button data-action="dev-cancel">Abbrechen</button>
-        <button class="danger" data-action="dev-delete" ${saving || removing ? "disabled" : ""}>${removing ? "entferne …" : "Thermostat entfernen"}</button>
       </div>
     </div>`;
   }
@@ -3945,7 +3952,6 @@ function deviceFormHTML(f) {
     <div class="row">
       <button class="primary" data-action="dev-save" ${saving ? "disabled" : ""}>${saving ? "prüfe …" : f.mode === "new" ? "Hinzufügen" : "Speichern"}</button>
       <button data-action="dev-cancel">Abbrechen</button>
-      ${f.mode === "edit" ? '<button class="danger" data-action="dev-delete">Heizung entfernen</button>' : ""}
     </div>
   </div>`;
 }
@@ -4172,7 +4178,7 @@ function plugTileHTML(p) {
   return `<div class="device ${removing ? "busy" : ""}" data-plug="${esc(p.id)}">
     <div class="device-head"><span class="dot ${p.error ? "offline" : p.found ? "ok" : ""}"></span><strong class="dname">${esc(p.name)}</strong>
       ${radioTag(p.kind)}<span class="muted">${esc(plugFacts(p) || (p.found || p.kind === "matter" ? "" : "noch kein Messwert"))}</span>
-      <button class="small" data-action="plug-remove" ${removing ? "disabled" : ""}>${removing ? "entferne …" : "Entfernen …"}</button></div>
+      ${deleteButton("plug-remove", removing)}</div>
     <dl>
       <dt>Name</dt><dd>${esc(p.name)} <button class="small" data-action="plug-rename">Ändern …</button></dd>
       ${twin ? "" : `<dt>Angeschlossen</dt><dd>${plugApplianceHTML(p)}</dd>`}
@@ -4380,17 +4386,17 @@ async function renamePlug(id, name = null) {   // „Ändern …“ at the name:
   return !!done;
 }
 
-async function removePlug(id) {   // „Entfernen …“: a WLAN plug the app forgets, a Zigbee plug the Pi unpairs – the plug stays as it is
+async function removePlug(id) {   // „Löschen“: a WLAN plug the app forgets, a Zigbee plug the Pi unpairs – it stays as it is
   const p = (state.plugs || []).find(x => x.id === id);
   if (!p) return;
   if (p.kind === "matter") return matterForget(id);
   const owner = p.heater && state.heaters.find(h => h.id === p.heater);
   const zigbeePlug = p.kind === "zigbee";
-  const yes = await ask({ title: "Steckdose entfernen?",
+  const yes = await ask({ title: "Steckdose löschen?",
     text: (zigbeePlug ? `Der Pi meldet ${p.name} im Zigbee-Netz ab.` : `Die App liest ${p.name} dann nicht mehr.`) +
       (owner ? ` Sie gehört dann auch nicht mehr zu ${owner.name}.` : "") + " Die Steckdose selbst bleibt, wie sie ist – an " +
       `oder aus. Später kannst du sie mit „+ Gerät hinzufügen“ wieder ${zigbeePlug ? "anlernen" : "übernehmen"}.`,
-    buttons: [{ label: "Abbrechen", value: null }, { label: "Entfernen", value: "yes", cls: "danger-solid" }] });
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Löschen", value: "yes", cls: "danger-solid" }] });
   if (!yes) return;
   if (zigbeePlug) {
     await zigbeeUnpair(id, "die Steckdose", "sie");
@@ -4413,7 +4419,7 @@ function cameraTileHTML(c) {
   return `<div class="device ${busyNow ? "busy" : ""}" data-camera="${esc(c.id)}">
     <div class="device-head"><span class="dico${lost ? " offline" : ""}" aria-hidden="true">${ICONS.camera}</span><strong
       class="dname">${esc(c.name)}</strong>${radioTag("wifi")}
-      <button class="small" data-action="cam-remove">Entfernen …</button></div>
+      ${deleteButton("cam-remove", false)}</div>
     <dl>
       <dt>Name</dt><dd>${esc(c.name)} <button class="small" data-action="cam-rename">Ändern …</button></dd>
       <dt>Raum</dt><dd><select data-action="camera-room" aria-label="Raum von ${esc(c.name)}">${plugRoomOptions(c.room)}</select></dd>
@@ -4478,10 +4484,10 @@ async function moveCamera() {   // „Prüfen und speichern“: only an address 
 async function removeCamera(id) {
   const c = (state.cameras || []).find(x => x.id === id);
   if (!c) return;
-  const yes = await ask({ title: "Kamera entfernen?",
+  const yes = await ask({ title: "Kamera löschen?",
     text: `HoLiTherm vergisst „${c.name}“ mit Adresse und Passwort. Die Kamera selbst bleibt, wie sie ist – auch in ihrer eigenen ` +
       "App und in Apple Home. Später kannst du sie mit „+ Gerät hinzufügen“ wieder aufnehmen.",
-    buttons: [{ label: "Abbrechen", value: null }, { label: "Entfernen", value: "yes", cls: "danger-solid" }] });
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Löschen", value: "yes", cls: "danger-solid" }] });
   if (yes) act("camera:" + id, async () => toast((await api("DELETE", `api/cameras/${encodeURIComponent(id)}`)).message));
 }
 
@@ -4525,7 +4531,7 @@ function lightTileHTML(l) {
   return `<div class="device ${removing ? "busy" : ""}" data-light="${esc(l.id)}">
     <div class="device-head"><span class="dot ${l.lost ? "offline" : "ok"}"></span><strong class="dname">${esc(l.name)}</strong>
       ${radioTag(l.kind)}<span class="muted">${esc(lightFacts(l))}</span>
-      <button class="small" data-action="light-remove" ${removing ? "disabled" : ""}>${removing ? "entferne …" : "Entfernen …"}</button></div>
+      ${deleteButton("light-remove", removing)}</div>
     <dl>
       <dt>Name</dt><dd>${esc(l.name)} <button class="small" data-action="light-rename">Ändern …</button></dd>
       <dt>Raum</dt><dd><select data-action="light-room-set" aria-label="Raum von ${esc(l.name)}" ${
@@ -4583,7 +4589,7 @@ function detectorTileHTML(x) {
     <div class="device-head"><span class="dot ${x.silent ? "offline" : x.moving ? "on" : "ok"}"></span><strong class="dname">${
       esc(x.name)}</strong>${radioTag(true)}<span class="muted">${esc(x.moving ? "Bewegung gerade" : x.moved
       ? `Bewegung ${agoText(x.moved)}` : "Bewegungsmelder")}</span>
-      <button class="small" data-action="detector-remove" ${removing ? "disabled" : ""}>${removing ? "entferne …" : "Entfernen …"}</button></div>
+      ${deleteButton("detector-remove", removing)}</div>
     <dl>
       <dt>Name</dt><dd>${esc(x.name)} <button class="small" data-action="detector-rename">Ändern …</button></dd>
       <dt>Raum</dt><dd><select data-action="detector-room-set" aria-label="Raum von ${esc(x.name)}" ${
@@ -4669,13 +4675,13 @@ async function renameDetector(id, quiet = false, name = null) {   // „Ändern 
   return !!done;
 }
 
-async function removeDetector(id) {   // „Entfernen …“: the Pi unpairs it – it sleeps: a motion right before wakes it
+async function removeDetector(id) {   // „Löschen“: the Pi unpairs it – it sleeps: a motion right before wakes it
   const x = (state.detectors || []).find(v => v.id === id);
   if (!x) return;
-  const yes = await ask({ title: "Bewegungsmelder entfernen?",
+  const yes = await ask({ title: "Bewegungsmelder löschen?",
     text: `Der Pi meldet ${x.name} im Zigbee-Netz ab. Beweg dich kurz vorher vor dem Melder – dann ist er wach und hört ` +
       "es. Später kannst du ihn mit „+ Gerät hinzufügen“ wieder anlernen.",
-    buttons: [{ label: "Abbrechen", value: null }, { label: "Entfernen", value: "yes", cls: "danger-solid" }] });
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Löschen", value: "yes", cls: "danger-solid" }] });
   if (!yes) return;
   await zigbeeUnpair(id, "den Bewegungsmelder", "er", "ihn");
   return refresh();
@@ -4716,8 +4722,7 @@ function contactTileHTML(x) {
   return `<div class="device ${removing ? "busy" : ""}" data-contact="${esc(x.id)}">
     <div class="device-head"><span class="dot ${x.silent ? "offline" : x.mail ? "on" : "ok"}"></span><strong class="dname">${
       esc(x.name)}</strong>${radioTag(true)}<span class="muted">${x.mail ? "Post ist da" : "keine neue Post"}</span>
-      <button class="small" data-action="contact-remove" ${removing ? "disabled" : ""}>${
-        removing ? "entferne …" : "Entfernen …"}</button></div>
+      ${deleteButton("contact-remove", removing)}</div>
     <dl>
       <dt>Name</dt><dd>${esc(x.name)} <button class="small" data-action="contact-rename">Ändern …</button></dd>
       ${x.mail ? `<dt>Post</dt><dd>${esc(mailWords(x))} <button class="small" data-action="notice-ok"
@@ -4751,13 +4756,13 @@ async function renameContact(id, name = null) {   // „Ändern …“ at the na
   return !!done;
 }
 
-async function removeContact(id) {   // „Entfernen …“: the Pi unpairs it – it sleeps: its flap right before wakes it
+async function removeContact(id) {   // „Löschen“: the Pi unpairs it – it sleeps: its flap right before wakes it
   const x = (state.contacts || []).find(v => v.id === id);
   if (!x) return;
-  const yes = await ask({ title: "Briefkasten entfernen?",
+  const yes = await ask({ title: "Briefkasten löschen?",
     text: `Der Pi meldet „${x.name}“ im Zigbee-Netz ab. Öffne kurz vorher die Klappe – dann ist der Sensor wach und hört es. ` +
       "Später kannst du ihn mit „+ Gerät hinzufügen“ wieder anlernen.",
-    buttons: [{ label: "Abbrechen", value: null }, { label: "Entfernen", value: "yes", cls: "danger-solid" }] });
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Löschen", value: "yes", cls: "danger-solid" }] });
   if (!yes) return;
   await zigbeeUnpair(id, "den Sensor", "er", "ihn");
   return refresh();
@@ -4888,7 +4893,7 @@ function buttonTileHTML(b) {
   return `<div class="device ${removing ? "busy" : ""}" data-button="${esc(b.id)}">
     <div class="device-head"><span class="dot ${dot}"></span><strong class="dname">${esc(b.name)}</strong>
       ${radioTag(true)}<span class="muted">${esc(b.kind || "Schalter")}</span>
-      <button class="small" data-action="button-remove" ${removing ? "disabled" : ""}>${removing ? "entferne …" : "Entfernen …"}</button></div>
+      ${deleteButton("button-remove", removing)}</div>
     <dl>
       <dt>Name</dt><dd>${esc(b.name)} <button class="small" data-action="button-rename">Ändern …</button></dd>
       <dt>Schaltet das Licht im Raum</dt><dd><select data-action="button-room-set" aria-label="Licht für ${esc(b.name)}" ${
@@ -4949,13 +4954,13 @@ async function renameButton(id, quiet = false, name = null) {   // „Ändern �
   return !!done;
 }
 
-async function removeButton(id) {   // „Entfernen …“: the Pi unpairs it – it sleeps: a press right before wakes it
+async function removeButton(id) {   // „Löschen“: the Pi unpairs it – it sleeps: a press right before wakes it
   const b = (state.buttons || []).find(x => x.id === id);
   if (!b) return;
-  const yes = await ask({ title: "Schalter entfernen?",
+  const yes = await ask({ title: "Schalter löschen?",
     text: `Der Pi meldet ${b.name} im Zigbee-Netz ab und nimmt ihm die Lampen. Drück kurz vorher eine Taste am Schalter – ` +
       "dann ist er wach und hört es. Später kannst du ihn mit „+ Gerät hinzufügen“ wieder anlernen.",
-    buttons: [{ label: "Abbrechen", value: null }, { label: "Entfernen", value: "yes", cls: "danger-solid" }] });
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Löschen", value: "yes", cls: "danger-solid" }] });
   if (!yes) return;
   await zigbeeUnpair(id, "den Schalter", "er", "ihn");
   return refresh();
@@ -5011,14 +5016,14 @@ async function renameLight(id, quiet = false, name = null) {   // „Ändern …
   return !!done;
 }
 
-async function removeLight(id) {   // „Entfernen …“: the Pi unpairs it – the lamp itself stays as it is
+async function removeLight(id) {   // „Löschen“: the Pi unpairs it – the lamp itself stays as it is
   const l = (state.lights || []).find(x => x.id === id);
   if (!l) return;
   if (l.kind === "matter") return matterForget(id);
-  const yes = await ask({ title: "Lampe entfernen?",
+  const yes = await ask({ title: "Lampe löschen?",
     text: `Der Pi meldet ${l.name} im Zigbee-Netz ab. Die Lampe selbst bleibt, wie sie ist – an oder aus. Später kannst ` +
       "du sie mit „+ Gerät hinzufügen“ wieder anlernen.",
-    buttons: [{ label: "Abbrechen", value: null }, { label: "Entfernen", value: "yes", cls: "danger-solid" }] });
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Löschen", value: "yes", cls: "danger-solid" }] });
   if (!yes) return;
   await zigbeeUnpair(id, "die Lampe", "sie");
   return refresh();
@@ -5028,14 +5033,15 @@ function sensorTileHTML(s, roomOptions) {
   const editingThis = sensorForm && sensorForm.mode === "edit" && sensorForm.id === s.id;
   const setupThis = !editingThis && pillForm && pillForm.at === s.id;
   const room = state.rooms.find(r => r.id === s.room);
-  const reading = busy.has("sensor:" + s.id), zig = s.kind === "zigbee";
+  const reading = busy.has("sensor:" + s.id), zig = s.kind === "zigbee", removing = zigbeeNetPending === s.id;
   const dot = s.online === false ? "offline" : s.online && !s.error ? "ok" : "";
   const since = s.online === false && s.offline_since ? ` (seit ${fmtTime(s.offline_since)})` : "";
-  return `<div class="device ${reading ? "busy" : ""}" data-sensor="${esc(s.id)}">
+  return `<div class="device ${reading || removing ? "busy" : ""}" data-sensor="${esc(s.id)}">
     <div class="device-head"><span class="dot ${dot}"></span><strong class="dname">${esc(s.name)}</strong>${radioTag(zig)}
       <span class="muted">${esc(room ? room.name : "kein Raum")}</span>
-      ${editingThis || setupThis ? "" : `${zig ? "" : `<button class="small" data-action="sensor-refresh" ${reading ? "disabled" : ""}>${
-        reading ? "liest …" : "Aktualisieren"}</button>`}<button class="small" data-action="sensor-edit">Bearbeiten</button>`}</div>
+      ${editingThis || setupThis ? "" : `<span class="tools">${zig ? "" : `<button class="small" data-action="sensor-refresh" ${
+        reading ? "disabled" : ""}>${reading ? "liest …" : "Aktualisieren"}</button>`}<button class="small"
+        data-action="sensor-edit">Bearbeiten</button>${deleteButton("sensor-delete", removing)}</span>`}</div>
     ${editingThis ? sensorFormHTML(sensorForm) : zig ? climateFactsHTML(s, roomOptions, since) + sensorCompareHTML(s)
       : setupThis ? pillFormHTML(pillForm) : `<dl>
       <dt>Raum</dt><dd><select data-action="sensor-room" aria-label="Raum">${roomOptions(s.room)}</select></dd>
@@ -5368,7 +5374,6 @@ function sensorFormHTML(f) {
     <div class="row">
       <button class="primary" data-action="sensor-save" ${saving ? "disabled" : ""}>${saving ? "speichere …" : "Speichern"}</button>
       <button data-action="sensor-cancel">Abbrechen</button>
-      ${f.mode === "edit" ? '<button class="danger" data-action="sensor-delete">Fühler entfernen</button>' : ""}
     </div>
   </div>`;
 }
@@ -5420,31 +5425,30 @@ async function saveSensor() {
   await refresh();
 }
 
-async function deleteSensor() {
-  const f = sensorForm;
-  if (!f) return;
-  const s = (state.sensors || []).find(x => x.id === f.id), zig = !!s && s.kind === "zigbee";
-  if (zig && s.in_network) {   // the Pi unpairs it – it sleeps: a press of its button right before wakes it
-    const yes = await ask({ title: "Fühler entfernen?",
-      text: `Der Pi meldet ${s.name} im Zigbee-Netz ab, und die App vergisst ihn. Drück kurz vorher die Taste am Fühler – ` +
-        "dann ist er wach und hört es. Später kannst du ihn mit „+ Gerät hinzufügen“ wieder anlernen.",
-      buttons: [{ label: "Abbrechen", value: null }, { label: "Entfernen", value: "yes", cls: "danger-solid" }] });
-    if (!yes || !(await zigbeeUnpair(f.id, "den Fühler", "er", "ihn"))) return;
-    sensorForm = null;
-    toast("Fühler entfernt.");
-    invalidate();
-    return refresh();
-  }
-  const yes = await ask({ title: "Fühler entfernen?", text: zig ? "Die App vergisst den Fühler."
-      : "Die App vergisst den Fühler. An der Pill selbst ändert sich nichts.",
-    buttons: [{ label: "Nein", value: null }, { label: "Ja, entfernen", value: "yes", cls: "danger-solid" }] });
+async function deleteSensor(id) {   // „Löschen“: the app forgets it – one in the Zigbee network the Pi also unpairs
+  const s = (state.sensors || []).find(x => x.id === id);
+  if (!s) return;
+  const paired = s.kind === "zigbee" && s.in_network;   // it sleeps: a press of its button right before wakes it
+  const text = paired ? "Der Pi meldet den Fühler im Zigbee-Netz ab, und die App vergisst ihn. Drück kurz vorher die Taste am " +
+      "Fühler – dann ist er wach und hört es. Später kannst du ihn mit „+ Gerät hinzufügen“ wieder anlernen."
+    : s.kind === "zigbee" ? "Die App vergisst den Fühler. Im Zigbee-Netz ist er schon nicht mehr angelernt."
+    : "Die App vergisst den Fühler. An der Pill selbst ändert sich nichts. Später kannst du ihn mit „+ Gerät hinzufügen“ " +
+      "wieder übernehmen.";
+  // a calibration by it that goes on („Laufend nachstellen“) or still waits ends with it
+  const led = state.heaters.filter(h => [h.follow, h.later].some(x => x && x.sensor === id)).map(h => `„${h.name}“`);
+  const ends = !led.length ? "" : ` ${led.join(" und ")} ${led.length === 1 ? "wird" : "werden"} dann nicht mehr nach ihm ` +
+    "kalibriert.";
+  const yes = await ask({ title: `„${s.name}“ löschen?`, text: text + ends,
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Löschen", value: "yes", cls: "danger-solid" }] });
   if (!yes) return;
-  try {
-    const res = await api("DELETE", `api/sensors/${encodeURIComponent(f.id)}`);
-    sensorForm = null;
-    toast(res.message || "Entfernt.");
-  } catch (e) {
-    toast(e.message, true);
+  if (paired) {
+    if (await zigbeeUnpair(id, "den Fühler", "er", "ihn")) toast("Fühler gelöscht.");
+  } else {
+    try {
+      toast((await api("DELETE", `api/sensors/${encodeURIComponent(id)}`)).message);
+    } catch (e) {
+      toast(e.message, true);
+    }
   }
   invalidate();
   await refresh();
@@ -5727,13 +5731,14 @@ function deviceFilterBar() {
 
 function heaterTileHTML(h, roomOptions) {
   const editingThis = deviceForm && deviceForm.mode === "edit" && deviceForm.id === h.id;
-  const calibThis = !editingThis && calibForm && calibForm.id === h.id;
-  return `<div class="device ${busy.has("dev:" + h.id) ? "busy" : ""}" data-heater="${esc(h.id)}">
+  const calibThis = !editingThis && calibForm && calibForm.id === h.id, removing = zigbeeNetPending === h.id;
+  return `<div class="device ${busy.has("dev:" + h.id) || removing ? "busy" : ""}" data-heater="${esc(h.id)}">
     <div class="device-head"><span class="dot ${h.inactive ? "" : h.online ? "ok" : "offline"}"></span>
       <strong class="dname">${esc(h.name)}</strong>${radioTag(h.kind === "zigbee")}${h.inactive
         ? '<span class="tag">inaktiv</span>' : ""}
       ${h.custom_name && h.hostname ? `<span class="muted">${esc(h.hostname)}</span>` : ""}
-      ${editingThis || calibThis ? "" : '<button class="small" data-action="dev-edit">Bearbeiten</button>'}</div>
+      ${editingThis || calibThis ? "" : `<span class="tools"><button class="small" data-action="dev-edit">Bearbeiten</button>${
+        deleteButton("dev-delete", removing)}</span>`}</div>
     ${editingThis ? deviceFormHTML(deviceForm) : calibThis ? calibFormHTML(h)
       : h.kind === "zigbee" ? thermostatFactsHTML(h, roomOptions) : `<dl>
       <dt>Raum</dt><dd><select data-action="heater-room" aria-label="Raum">${roomOptions(h.room)}</select></dd>
@@ -6062,8 +6067,8 @@ function matterFoundHTML() {   // step 3: the paired device – each part the ap
     return `<div class="wifi-note" data-node="${n.node}"><p><b>${esc(n.model || "Das Gerät")} ist angelernt – aber HoLiTherm kann damit noch
         nichts anfangen.</b></p>
       <p>${n.others.length ? `Es ist: ${esc(n.others.join(", "))}. ` : ""}Bisher kennt HoLiTherm Steckdosen und Lampen mit Matter.</p>
-      <button class="small" data-action="matter-forget" ${matterPending != null ? "disabled" : ""}>${matterPending === n.node
-        ? "entferne …" : "Entfernen …"}</button> <button class="small" data-action="add-close">So lassen</button></div>`;
+      ${deleteButton("matter-forget", matterPending === n.node, matterPending != null)} <button class="small"
+        data-action="add-close">So lassen</button></div>`;
   }
   return `<p>Das Gerät ist angelernt${n.model ? `: <b>${esc(n.model)}</b>` : ""}.${n.devices.length > 1
       ? ` Es sind ${n.devices.length} Teile darin, jeder lässt sich für sich schalten.` : ""}</p>
@@ -6179,7 +6184,7 @@ function zigbeeSearchStateHTML() {   // the Zigbee network open for new devices:
     ${f.problem && !opening ? `<p class="error-text">${esc(f.problem)}</p>` : ""}${addViaHTML()}</div>`;
 }
 
-function addZigbeeItemHTML(d) {   // a device that joined: being paired, ready („Weiter“), failed or unknown („Entfernen …“)
+function addZigbeeItemHTML(d) {   // a device that joined: being paired, ready („Weiter“), failed or unknown („Löschen“)
   const thing = addThing(d.ieee), ready = d.interview === "done" && d.supported && !!thing;
   const [dot, words] = zigbeeDeviceState(d);
   const model = [d.vendor, d.model].filter(Boolean).join(" ") || zigbeeKindWord(d), title = thing ? thing.name : model;
@@ -6188,8 +6193,7 @@ function addZigbeeItemHTML(d) {   // a device that joined: being paired, ready (
       title !== model ? ` <span class="muted">${esc(model)}</span>` : ""}
       <span class="muted zigbee-facts">${esc(ready ? asked ? "✓ in der App" : "✓ angelernt" : words)}</span></span>
     ${ready ? asked ? "" : `<button class="small primary" data-action="add-next" data-type="${thing.type}">Weiter</button>`
-      : bad ? `<button class="small" data-action="zigbee-forget" ${zigbeeNetPending ? "disabled" : ""}>${
-        zigbeeNetPending === d.ieee ? "entferne …" : "Entfernen …"}</button>` : ""}</li>`;
+      : bad ? deleteButton("zigbee-forget", zigbeeNetPending === d.ieee, !!zigbeeNetPending) : ""}</li>`;
 }
 
 function addAgainItemHTML(d) {   // one the app knew already, paired again – a thermostat's settings come back by themselves
@@ -6921,34 +6925,22 @@ async function saveCalib(body, wait = false) {   // body: null = by what is chos
   await refresh();
 }
 
-async function deleteDevice() {
-  const f = deviceForm;
-  const h = f && state.heaters.find(x => x.id === f.id);
-  if (h && h.kind === "zigbee") return removeThermostat(h);
-  if (!h || !confirm(`Heizung „${h.name}“ aus der App entfernen?\n\nSie wird aus heizungen.conf gelöscht, Name und ` +
-                     "Raumzuordnung gehen verloren. An der Heizung selbst ändert sich nichts.")) return;
-  try {
-    toast((await api("DELETE", `api/heaters/${encodeURIComponent(h.id)}`)).message);
-    deviceForm = null;
-  } catch (e) {
-    toast(e.message, true);
-  }
-  await refresh();
-}
-
-async function removeThermostat(h) {  // paired: the Pi unpairs it (and the app forgets it with that) – else only the app forgets it
-  const yes = await ask({ title: `„${h.name}“ entfernen?`,
-    text: h.paired ? "Der Pi meldet das Thermostat im Zigbee-Netz ab, und die App vergisst Name und Raum. Willst du es " +
-                     "später wieder nutzen, lernst du es mit „+ Gerät hinzufügen“ neu an."
-                   : "Die App vergisst Name und Raum des Thermostats. Im Zigbee-Netz ist es schon nicht mehr angelernt.",
-    buttons: [{ label: "Abbrechen", value: null }, { label: "Entfernen", value: "yes", cls: "danger-solid" }] });
+async function deleteDevice(id) {   // „Löschen“: an AeroFlow the app forgets – a thermostat the Pi also unpairs, if it is paired
+  const h = state.heaters.find(x => x.id === id);
+  if (!h) return;
+  const text = h.kind !== "zigbee" ? "Die App vergisst die Heizung mit Name, Raum, Adresse und Token. An der Heizung selbst " +
+      "ändert sich nichts. Später kannst du sie mit „+ Gerät hinzufügen“ wieder anlegen – den Token zeigt sie als QR-Code."
+    : h.paired ? "Der Pi meldet das Thermostat im Zigbee-Netz ab, und die App vergisst Name und Raum. Willst du es später " +
+      "wieder nutzen, lernst du es mit „+ Gerät hinzufügen“ neu an."
+    : "Die App vergisst Name und Raum des Thermostats. Im Zigbee-Netz ist es schon nicht mehr angelernt.";
+  const yes = await ask({ title: `„${h.name}“ löschen?`, text,
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Löschen", value: "yes", cls: "danger-solid" }] });
   if (!yes) return;
-  if (h.paired) {
-    if (await zigbeeUnpair(h.id, "das Thermostat")) deviceForm = null;
+  if (h.kind === "zigbee" && h.paired) {
+    await zigbeeUnpair(h.id, "das Thermostat");
   } else {
     try {
       toast((await api("DELETE", `api/heaters/${encodeURIComponent(h.id)}`)).message);
-      deviceForm = null;
     } catch (e) {
       toast(e.message, true);
     }
@@ -7000,12 +6992,18 @@ async function saveRoom() {
 
 async function deleteRoom(id) {
   const r = state.rooms.find(x => x.id === id);
-  if (!r || !confirm(`Raum „${r.name}“ löschen?\n\nDie Heizungen bleiben erhalten und sind danach keinem Raum zugeordnet. ` +
-                     "Ein bereits gesendeter Heizplan bleibt auf den Heizungen gespeichert.")) return;
+  if (!r) return;
+  const d = devicesIn(id);
+  const yes = await ask({ title: `Raum „${r.name}“ löschen?`,
+    text: (Object.values(d).some(x => x.length) ? "Seine Geräte bleiben in der App und stehen danach unter „Ohne Raum“."
+      : "In diesem Raum ist kein Gerät.") + (d.heaters.length ? " Ein schon gesendeter Heizplan bleibt auf den Heizungen " +
+      "gespeichert." : "") + (r.motion && r.motion.on ? " „Licht bei Bewegung“ endet dort, seine Einstellungen gehen " +
+      "verloren." : ""),
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Löschen", value: "yes", cls: "danger-solid" }] });
+  if (!yes) return;
   try {
     await api("DELETE", `api/rooms/${encodeURIComponent(id)}`);
     toast(`Raum „${r.name}“ gelöscht.`);
-    roomForm = null;
     if (roomView === id) closeRoom();
   } catch (e) {
     toast(e.message, true);
@@ -7709,11 +7707,11 @@ async function zigbeeForget(ieee) {
   const it = d.thermostat ? "das Thermostat" : d.plug ? "die Steckdose" : d.light ? "die Lampe" : "das Gerät";
   const pron = d.plug || d.light ? "sie" : "es";
   const owner = d.plug && ((state && state.heaters) || []).find(h => h.plug && h.plug.id === ieee);
-  const yes = await ask({ title: d.thermostat ? "Thermostat entfernen?" : d.plug ? "Steckdose entfernen?" : d.light
-    ? "Lampe entfernen?" : "Gerät entfernen?",
+  const yes = await ask({ title: d.thermostat ? "Thermostat löschen?" : d.plug ? "Steckdose löschen?" : d.light
+    ? "Lampe löschen?" : "Gerät löschen?",
     text: `Der Pi meldet ${it} im Zigbee-Netz ab.${owner ? ` Sie gehört dann auch nicht mehr zu ${owner.name}.` : ""} Willst du ${
       pron} später wieder nutzen, lernst du ${pron} einfach neu an.`,
-    buttons: [{ label: "Abbrechen", value: null }, { label: "Entfernen", value: "yes", cls: "danger-solid" }] });
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Löschen", value: "yes", cls: "danger-solid" }] });
   if (yes) await zigbeeUnpair(ieee, it, pron);
 }
 
@@ -7722,10 +7720,10 @@ async function zigbeeUnpair(ieee, it, pron = "es", them = pron) {   // true when
   const error = await zigbeeRemoveDevice(ieee, false);
   if (!error) return true;
   if (![502, 504].includes(error.status)) { toast(error.message, true); return false; }   // forcing only helps if the device did not answer
-  const force = await ask({ title: "Trotzdem entfernen?",
-    text: `${error.message} Du kannst ${it} trotzdem entfernen: Dann vergisst der Pi ${them}, ohne auf die Antwort zu warten. ` +
+  const force = await ask({ title: "Trotzdem löschen?",
+    text: `${error.message} Du kannst ${it} trotzdem löschen: Dann vergisst der Pi ${them}, ohne auf die Antwort zu warten. ` +
       `Meldet ${pron} sich später noch einmal, erscheint ${pron} wieder in der Liste.`,
-    buttons: [{ label: "Abbrechen", value: null }, { label: "Trotzdem entfernen", value: "yes", cls: "danger-solid" }] });
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Trotzdem löschen", value: "yes", cls: "danger-solid" }] });
   if (!force) return false;
   const again = await zigbeeRemoveDevice(ieee, true);
   if (again) toast(again.message, true);
@@ -7974,8 +7972,7 @@ function zigbeeDeviceHTML(d) {
       ${d.new ? `<span class="tag ok">neu</span>` : ""}
       <span class="muted zigbee-facts">${esc(facts)}</span>
       <span class="muted zigbee-ieee">${esc(d.ieee)}</span></span>
-    <button class="small" data-action="zigbee-forget" ${zigbeeNetPending || zigbeeBusy() ? "disabled" : ""}>${
-      zigbeeNetPending === d.ieee ? "entferne …" : "Entfernen …"}</button></li>`;
+    ${deleteButton("zigbee-forget", zigbeeNetPending === d.ieee, !!zigbeeNetPending || zigbeeBusy())}</li>`;
 }
 
 function zigbeeAboutHTML() {
@@ -8273,8 +8270,7 @@ function matterDeviceHTML(n) {
       n.model && title !== n.model ? ` <span class="muted">${esc(n.model)}</span>` : ""}
       <span class="muted zigbee-facts">${esc(facts)}</span>${n.others.length ? `<span class="muted zigbee-facts">${
         n.devices.length ? "Außerdem darin" : "Kennt HoLiTherm noch nicht"}: ${esc(n.others.join(", "))}</span>` : ""}</span>
-    <button class="small" data-action="matter-forget" ${matterPending != null || !ready ? "disabled" : ""}>${
-      matterPending === n.node ? "entferne …" : "Entfernen …"}</button></li>`;
+    ${deleteButton("matter-forget", matterPending === n.node, matterPending != null || !ready)}</li>`;
 }
 
 function matterAboutHTML(z) {
@@ -8327,25 +8323,25 @@ async function matterRemove() {
   const count = matterNodes().length;
   const yes = await ask({ title: "Matter-Programm entfernen?",
     text: "Das Programm wird vom Pi gelöscht. " + (count ? "Die angelernten Geräte bleiben gespeichert: Richtest du es wieder " +
-      "ein, sind sie wieder da. Willst du sie nicht mehr nutzen, entferne sie vorher in der Liste „Matter-Geräte“."
+      "ein, sind sie wieder da. Willst du sie nicht mehr nutzen, lösche sie vorher in der Liste „Matter-Geräte“."
       : "Du kannst es jederzeit wieder einrichten."),
     buttons: [{ label: "Abbrechen", value: null }, { label: "Entfernen", value: "yes", cls: "danger-solid" }] });
   if (yes) matterDo("matter-remove", "remove");
 }
 
-async function matterForget(id) {   // „Entfernen …“ of a Matter device – by its number or a plug or lamp in it: it goes with
+async function matterForget(id) {   // „Löschen“ of a Matter device – by its number or a plug or lamp in it: it goes with
   if (!zigbee) await loadZigbee();                                       // every part. True when it is gone
   const n = typeof id === "number" ? matterNodes().find(x => x.node === id) : matterNode(id), number = n && n.node;
   if (!n) { toast("Dieses Matter-Gerät gibt es nicht (mehr).", true); return false; }
   const names = matterNames(n), title = names.length === 1 ? `„${names[0]}“` : names.length ? names.map(x => `„${x}“`).join(" und ")
     : n.model || "das Gerät";
   const owners = state.heaters.filter(h => h.plug && n.devices.some(d => d.id === h.plug.id)).map(h => h.name);
-  const yes = await ask({ title: "Matter-Gerät entfernen?",
+  const yes = await ask({ title: "Matter-Gerät löschen?",
     text: `HoLiTherm meldet ${title} ab${n.devices.length > 1 ? " – das ganze Gerät mit allen Teilen" : ""}.${owners.length
       ? ` ${owners.join(" und ")} ${owners.length === 1 ? "hängt" : "hängen"} dann an keiner Steckdose der App mehr.` : ""} In anderen ` +
       `Apps bleibt es.${n.gone ? " Es antwortet gerade nicht: Das Abmelden dauert dann bis zu einer Minute." : ""} Später kannst ` +
       "du es mit „+ Gerät hinzufügen“ wieder anlernen.",
-    buttons: [{ label: "Abbrechen", value: null }, { label: "Entfernen", value: "yes", cls: "danger-solid" }] });
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Löschen", value: "yes", cls: "danger-solid" }] });
   if (!yes) return false;
   matterPending = number;
   followZigbee();
@@ -8539,7 +8535,7 @@ async function cameraStop() {
 async function cameraRemove() {
   const yes = await ask({ title: "Kamera-Programm entfernen?",
     text: "Das Programm wird vom Pi gelöscht. " + ((state.cameras || []).length ? "Deine Kameras bleiben gespeichert: Richtest du es " +
-      "wieder ein, zeigen sie wieder ihr Bild. Willst du eine nicht mehr nutzen, entferne sie unter „Geräte“ › „Kameras“."
+      "wieder ein, zeigen sie wieder ihr Bild. Willst du eine nicht mehr nutzen, lösche sie unter „Geräte“ › „Kameras“."
       : "Du kannst es jederzeit wieder einrichten."),
     buttons: [{ label: "Abbrechen", value: null }, { label: "Entfernen", value: "yes", cls: "danger-solid" }] });
   if (yes) cameraDo("camera-remove", "remove");
@@ -8723,7 +8719,7 @@ document.addEventListener("click", e => {
       roomForm.icon = t.dataset.sign;
       return render();
     case "room-save": return saveRoom();
-    case "room-delete": return deleteRoom(roomForm && roomForm.id);
+    case "room-delete": return deleteRoom(t.dataset.room);
     case "heater-idle": return setInactive(t.closest("[data-heater]").dataset.heater, t.dataset.on === "1");
     case "clock-one": return syncClock(t.closest(".device").dataset.heater);
     case "clock-all": return syncClock(null);
@@ -8787,7 +8783,7 @@ document.addEventListener("click", e => {
     case "pill-cancel": pillForm = null; invalidate(); return render();
     case "sensor-cancel": sensorForm = null; invalidate(); return render();
     case "sensor-save": return saveSensor();
-    case "sensor-delete": return deleteSensor();
+    case "sensor-delete": return deleteSensor(t.closest(".device").dataset.sensor);
     case "crun-start": return calibRun(t.closest(".device").dataset.sensor, "start");
     case "crun-finish": return calibRun(t.closest(".device").dataset.sensor, "finish");
     case "crun-discard": return calibRun(t.closest(".device").dataset.sensor, "discard");
@@ -8795,7 +8791,7 @@ document.addEventListener("click", e => {
     case "dev-edit": return openDeviceForm(t.closest(".device").dataset.heater);
     case "dev-cancel": deviceForm = null; return render();
     case "dev-save": return saveDevice();
-    case "dev-delete": return deleteDevice();
+    case "dev-delete": return deleteDevice(t.closest(".device").dataset.heater);
     case "calib-open": return openCalib(t.closest(".device").dataset.heater);
     case "trv-regulation":   // the chosen one again: nothing to do
       return t.classList.contains("active") ? undefined : setRegulation(t.closest(".device").dataset.heater, t.dataset);

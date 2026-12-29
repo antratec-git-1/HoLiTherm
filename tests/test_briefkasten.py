@@ -550,7 +550,7 @@ class ApiTest(Base):
         self.call("POST", f"/api/notices/post-{BOX}/ok", expect=404)
 
     def test_remove(self):
-        self.assertEqual(self.call("POST", f"/api/zigbee/devices/{BOX}/remove")["message"], "Der Briefkasten ist entfernt.")
+        self.assertEqual(self.call("POST", f"/api/zigbee/devices/{BOX}/remove")["message"], "Der Briefkasten ist gelöscht.")
         until(lambda: not self.call("GET", "/api/state")["contacts"])
 
 

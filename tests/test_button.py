@@ -154,7 +154,7 @@ class RecognitionTest(Base):
         zigbee = Zigbee(self.tmp)
         zigbee.net.stop()
         zigbee.net = self.net
-        self.assertEqual(zigbee.remove_device(new[0])["message"], "Der Schalter ist entfernt.")
+        self.assertEqual(zigbee.remove_device(new[0])["message"], "Der Schalter ist gelöscht.")
         self.service.forget_thermostat(new[0])
         self.settle()
         self.assertNotIn(f"schalter-{new[0]}", self.z2m.groups)   # its group went with it

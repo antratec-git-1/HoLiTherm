@@ -455,7 +455,7 @@ class Cameras:
         return {"message": "Gespeichert – das Bild kommt an."}
 
     def remove(self, camera_id: str) -> dict:
-        """„Entfernen“: the app forgets the camera and its login. The camera itself stays as it is."""
+        """„Löschen“: the app forgets the camera and its login. The camera itself stays as it is."""
         name = self._meta(camera_id)["name"]
         with self.store.edit() as d:
             d["cameras"].pop(camera_id, None)
@@ -466,7 +466,7 @@ class Cameras:
         self._end(camera_id)
         self.program.forget(camera_id)
         log.info("Kamera %s aus der App entfernt", name)
-        return {"message": "Die Kamera ist aus der App entfernt. In ihrer eigenen App bleibt sie, wie sie ist."}
+        return {"message": "Die Kamera ist aus der App gelöscht. In ihrer eigenen App bleibt sie, wie sie ist."}
 
     # ------------------------------------------------------------------ the picture
     def _open(self, stream: str, where: Address,

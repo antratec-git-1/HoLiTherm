@@ -599,7 +599,7 @@ class MatterAppTest(MatterSetup, AppBase):
         self.assertEqual(view["matter"]["nodes"][0]["devices"], [{"id": "matter-2-1", "kind": "light"}])
         ids, result = self.zigbee.remove_matter_device("2")
         self.assertEqual((ids, result["message"], result["zigbee"]["matter"]["nodes"]),
-                         (["matter-2-1"], "Das Gerät ist entfernt.", []))
+                         (["matter-2-1"], "Das Gerät ist gelöscht.", []))
 
     def test_it_fails(self):
         self.start_service()

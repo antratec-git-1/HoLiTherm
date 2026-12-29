@@ -287,6 +287,45 @@ class PageTest(unittest.TestCase):
         self.assertIn("idle: all.filter(h => h.inactive)", function("groups"))
         self.assertIn("filter(h => !h.inactive)", function("deviceCount", PANEL))
 
+    def test_deleting_is_in_sight(self):
+        """„Löschen“ (since 0.5.44) is on the card of every device – at a heater, a room sensor and a room beside „Bearbeiten“. Up
+        to then one had to open „Bearbeiten“ to find it: no form has it any more."""
+        beside = lambda name: re.sub(r"\s+", " ", function(name))   # noqa: E731
+        self.assertIn('data-action="dev-edit">Bearbeiten</button>${ deleteButton("dev-delete", removing)}',
+                      beside("heaterTileHTML"))
+        self.assertIn('data-action="sensor-edit">Bearbeiten</button>${deleteButton("sensor-delete", removing)}',
+                      beside("sensorTileHTML"))
+        self.assertIn('data-action="room-edit" data-room="${esc(r.id)}">Bearbeiten</button><button class="small danger" '
+                      'data-action="room-delete" data-room="${esc(r.id)}">Löschen</button>', beside("renderRoomView"))
+        self.assertRegex(beside("renderPlans"), r'data-action="plan-edit">Bearbeiten<.*data-action="plan-delete">Löschen<')
+        for form in ("deviceFormHTML", "sensorFormHTML", "roomFormHTML"):
+            self.assertNotIn("delete", function(form), form)
+        for card, action in (("plugTileHTML", "plug-remove"), ("cameraTileHTML", "cam-remove"), ("lightTileHTML", "light-remove"),
+                             ("detectorTileHTML", "detector-remove"), ("contactTileHTML", "contact-remove"),
+                             ("buttonTileHTML", "button-remove"), ("addZigbeeItemHTML", "zigbee-forget"),
+                             ("zigbeeDeviceHTML", "zigbee-forget"), ("matterFoundHTML", "matter-forget"),
+                             ("matterDeviceHTML", "matter-forget")):
+            self.assertIn(f'deleteButton("{action}", ', function(card), card)
+
+    def test_deleting_asks_first(self):
+        """Every „Löschen“ asks and names in its question what goes; „Abbrechen“ comes first and changes nothing."""
+        ways = {"deleteDevice", "deleteSensor", "deleteRoom", "deletePlan", "removePlug", "removeCamera", "removeLight",
+                "removeDetector", "removeContact", "removeButton", "zigbeeForget", "matterForget"}
+        buttons = 'buttons: [{ label: "Abbrechen", value: null }, { label: "Löschen", value: "yes", cls: "danger-solid" }]'
+        for name in ways:
+            does = function(name)
+            asks, says = does.index("await ask({"), re.search(r"if \((!?)yes\)", does)
+            done = [does.find(x) for x in ('api("DELETE"', "await zigbeeUnpair(", 'api("POST"')]
+            self.assertLess(asks, says.start(), name)
+            self.assertLess(says.start(), min(x for x in done if x >= 0), name)
+            self.assertIn("löschen?", does[asks:says.start()], name)
+            self.assertIn(buttons, does[asks:says.start()], name)
+        # nothing else deletes, but for the PIN („PIN entfernen“, asked about too) – and about a device that does not answer
+        # the page asks a second time
+        others = set(re.findall(r"^(?:async )?function (\w+)\(", SCRIPT, re.M)) - ways
+        self.assertEqual({x for x in others if 'api("DELETE"' in function(x)}, {"pinSettings"})
+        self.assertIn("Trotzdem löschen?", function("zigbeeUnpair"))
+
     def test_no_text_names_a_place_that_is_gone(self):
         gone = re.compile(r"Startseite|Heizungsansicht|einfachen? Ansicht|„Strom“ ›|Tab „Strom“|Einrichtung“ oben rechts|"
                           r"Protokoll und Update|Einrichtung › Über|Tab „Über“")

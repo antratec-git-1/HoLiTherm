@@ -407,7 +407,7 @@ class SetupTest(Base):
         live, stays = self.cameras.live(camera_id, None), self.cameras.live(other, None)
         pieces = iter(live)
         next(pieces)
-        self.assertEqual(self.cameras.remove(camera_id)["message"], "Die Kamera ist aus der App entfernt. In ihrer eigenen App "
+        self.assertEqual(self.cameras.remove(camera_id)["message"], "Die Kamera ist aus der App gelöscht. In ihrer eigenen App "
                                                                     "bleibt sie, wie sie ist.")
         self.assertLess(len(list(islice(pieces, 100))), 100)   # it ends
         self.assertEqual(self.cameras._problems, {})

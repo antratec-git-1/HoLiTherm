@@ -770,7 +770,7 @@ class ThermostatTest(Base):
     def test_removed_in_the_app(self):
         room = self.room()
         self.service.update_heater(IEEE, {"name": "Bad"})
-        self.assertEqual(self.service.delete_heater(IEEE)["message"], "Thermostat aus der App entfernt.")
+        self.assertEqual(self.service.delete_heater(IEEE)["message"], "Thermostat gelöscht.")
         h = self.heater()   # still paired: it stays in the list, without name and room
         self.assertEqual((h["name"], h["room"]), ("Thermostat 00AA", None))
         self.assertNotIn(IEEE, json.loads((self.tmp / "data.json").read_text())["heaters"])
@@ -871,7 +871,7 @@ class ApiTest(Base):
         self.assertEqual((h["name"], h["setpoint"], h["mode"], h["kind"]), ("Bad Fenster", 19.5, "boost", "zigbee"))
         self.call("POST", f"/api/heaters/{IEEE}/clock", expect=409)
         answer = self.call("POST", f"/api/zigbee/devices/{IEEE}/remove", {"force": False})
-        self.assertEqual(answer["message"], "Das Thermostat ist entfernt.")
+        self.assertEqual(answer["message"], "Das Thermostat ist gelöscht.")
         state = self.call("GET", "/api/state")
         self.assertEqual([h["id"] for h in state["heaters"]], [])
         self.assertEqual(next(r for r in state["rooms"] if r["id"] == room)["heaters"], [])

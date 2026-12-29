@@ -350,7 +350,7 @@ class ApiTest(Base):
     def test_removing_the_plug_in_the_zigbee_network(self):
         self.assign({AERO: PLUG})
         answer = self.call("POST", f"/api/zigbee/devices/{PLUG}/remove", {"force": False})
-        self.assertEqual(answer["message"], "Die Steckdose ist entfernt.")
+        self.assertEqual(answer["message"], "Die Steckdose ist gelöscht.")
         h = next(h for h in self.call("GET", "/api/state")["heaters"] if h["id"] == AERO)
         self.assertIsNone(h["plug"])
         self.assertNotIn("plug", self.service.store.data["heaters"][AERO])

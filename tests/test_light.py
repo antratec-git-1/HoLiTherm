@@ -121,7 +121,7 @@ class RecognitionTest(Base):
         zigbee = Zigbee(self.tmp)
         zigbee.net.stop()
         zigbee.net = self.net
-        self.assertEqual(zigbee.remove_device(new[0])["message"], "Die Lampe ist entfernt.")
+        self.assertEqual(zigbee.remove_device(new[0])["message"], "Die Lampe ist gelöscht.")
         self.assertNotIn(new[0], self.lamps())
 
 

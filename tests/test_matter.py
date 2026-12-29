@@ -774,7 +774,7 @@ class RemoveTest(Base):
         self.connect(plug(count=2), lamp())
         with self.assertLogs("heizapp", "INFO") as said:
             result = self.net.remove(2)
-        self.assertEqual(result, {"ids": ["matter-2-1", "matter-2-2"], "message": "Das Gerät ist entfernt."})
+        self.assertEqual(result, {"ids": ["matter-2-1", "matter-2-2"], "message": "Das Gerät ist gelöscht."})
         self.assertEqual((self.net.plugs(), len(self.net.lights()), list(self.program.nodes)), ([], 1, [3]))
         self.assertTrue(said.output[0].endswith("Matter: Gerät 2 (Muster Smart Plug) entfernt"), said.output)
         with self.assertRaises(ActionError) as caught:
@@ -785,7 +785,7 @@ class RemoveTest(Base):
         self.connect(lamp())
         self.program.available(2, False)
         until(lambda: self.net.light("matter-2-1")["gone"])
-        self.assertEqual(self.net.remove(2)["message"], "Das Gerät ist entfernt. Es war nicht erreichbar und weiß davon nichts: "
+        self.assertEqual(self.net.remove(2)["message"], "Das Gerät ist gelöscht. Es war nicht erreichbar und weiß davon nichts: "
                                                         "Vor dem nächsten Anlernen muss es zurückgesetzt werden.")
 
     def test_the_program_does_not_know_it_any_more(self):
@@ -802,7 +802,7 @@ class RemoveTest(Base):
         self.program.do = do
         with self.assertLogs("heizapp", "WARNING"), self.assertRaises(ActionError) as caught:
             self.net.remove(2)
-        self.assertEqual(self.words(caught), ("Das Gerät ließ sich nicht entfernen – bitte noch einmal versuchen.", 502))
+        self.assertEqual(self.words(caught), ("Das Gerät ließ sich nicht löschen – bitte noch einmal versuchen.", 502))
         self.assertEqual(len(self.net.lights()), 1)
 
 

@@ -235,7 +235,8 @@ input[type="number"] { width: 72px; }
 .room-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: -6px; }
 .room-bar .link-btn { padding-left: 0; }
 .room-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.room-title h2 { flex: 1; font-size: 24px; overflow-wrap: anywhere; }
+.room-title h2 { flex: 1 1 auto; max-width: calc(100% - 26px); font-size: 24px; overflow-wrap: anywhere; }   /* a long name
+  gets the whole line: the buttons go below it, its dot stays beside it */
 .room-dot { flex: none; width: 16px; height: 16px; border-radius: 50%; background: var(--room); }
 .room-hint { margin: -6px 0 0; }
 .room-sec { display: grid; gap: 10px; }
@@ -282,6 +283,7 @@ input[type="number"] { width: 72px; }
 .device-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .dname { flex: 0 1 auto; }
 .device-head button { margin-left: auto; }
+.tools { display: inline-flex; gap: 6px; margin-left: auto; }   /* „Bearbeiten“ · „Löschen“: they stay in one line */
 .device-form { display: grid; gap: 10px; margin-top: 10px; max-width: 520px; }
 .device-form h3 { margin: 0; font-size: 15px; }
 .device-form label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
@@ -887,7 +889,7 @@ button.danger-solid { background: var(--danger-fill); border-color: var(--danger
 @media (max-width: 400px) { .subtabs button { padding: 7px 11px; } }   /* phone: „Netzwerk“ and the others in few rows */
 .subtabs button[aria-selected="true"] { background: var(--chosen-soft); border-color: var(--chosen); color: var(--chosen); }
 .subtabs button[aria-selected="true"] .count { color: inherit; }
-.device-head button + button { margin-left: 6px; }
+.device-head .tools button { margin-left: 0; }
 /* „Fühler suchen“: one block per Shelly Pill, its probes below */
 .pill-found { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
 .pill-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; }

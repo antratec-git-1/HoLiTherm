@@ -4,7 +4,7 @@ Beim Installieren legt install.py die Anmeldung der App bei Mosquitto in zigbee-
 die App lesbar). Damit verbindet sich die App mit Mosquitto (nur auf diesem Pi) und liest, was Zigbee2MQTT meldet: ob
 es läuft (bridge/state), Version, Funkkanal und die Firmware des Sticks (bridge/info), die angelernten Geräte
 (bridge/devices), was gerade passiert (bridge/event) und die Werte jedes Geräts (zigbee2mqtt/<IEEE-Adresse>). „Geräte
-suchen“ öffnet das Netz für 3 Minuten (bridge/request/permit_join), „Entfernen“ meldet ein Gerät ab
+suchen“ öffnet das Netz für 3 Minuten (bridge/request/permit_join), „Löschen“ meldet ein Gerät ab
 (bridge/request/device/remove).
 
 Von jedem Thermostat hält die App alle Werte, die sie braucht (THERMOSTAT_KEYS), von jeder Steckdose mit Strommessung
