@@ -1925,7 +1925,8 @@ auf Android, ohne App Store, ohne Konto und ohne laufende Kosten. Der Pi braucht
   weiter. Im [Protokoll](#protokoll-wenn-etwas-schiefgeht) stehen nur Name, Überschrift und ob es klappte.
 - **Geprüft** am 30.12.2026 in der Demo (`uebergabe/demo_server.py … briefkasten handy`) mit gespielter Klappe und einem
   echten Chrome: Die Meldungen gingen über Google und waren in weniger als einer Sekunde da. Dazu Seite und Empfänger in
-  WebKit, der Technik von Safari, mit nachgespielter Zustellung. **Noch nicht geprüft:** ein echtes iPhone oder
+  WebKit, der Technik von Safari, mit nachgespielter Zustellung, und der Weg von der Anleitung bis „Geschafft!“ im
+  iPhone-Simulator von Apple (iOS 27.3), dort mit gespieltem Meldedienst. **Noch nicht geprüft:** ein echtes iPhone oder
   Android-Handy und eine Zustellung über Apple.
 - **Schnittstelle:** mit PIN `POST /api/phones/invite` (→ `link`, `qr`), `PATCH /api/phones/<Kennung>` (`name`,
   `only_mail`), `DELETE /api/phones/<Kennung>` und `POST /api/phones/<Kennung>/test`. Ohne PIN, aber nur mit gültigem

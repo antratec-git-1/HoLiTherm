@@ -667,6 +667,12 @@ class PageTest(Base):
         states = {"laden", *re.findall(r'(?:return |\? |: )"(\w+)"(?=[;: ])', state)}
         self.assertEqual(states, set(re.findall(r'<section id="([\w-]+)"', self.page)))
 
+    def test_the_page_never_waits_for_ever(self):   # the push service of a phone may not answer at all
+        asks = [x for x in self.script.splitlines() if re.search(r"pushManager\.\w+\(|melderHolen\(\)(?! \{)", x)]
+        self.assertEqual(len(asks), 4)
+        for line in asks:
+            self.assertRegex(line, r"\bbinnen\(\d+, melder")
+
     def test_the_address_stays_for_ever(self):   # a phone's sign-up holds for exactly this one
         self.assertEqual(handy.PAGE, "https://www.holitherm.de/handy/")
 

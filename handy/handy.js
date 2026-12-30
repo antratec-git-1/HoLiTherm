@@ -13,6 +13,8 @@ const IOS_STAND = IOS ? (/ OS (\d+)_(\d+)/.exec(UA) || []).slice(1).map(Number) 
 const ZU_ALT = IOS_STAND.length > 0 && (IOS_STAND[0] < 16 || (IOS_STAND[0] === 16 && IOS_STAND[1] < 4));
 const HIER = new URL(".", location.href).href;
 const ABLAGE = "handy-ablage";
+const STUMM = Symbol("stumm");   // der Meldedienst des Handys kann ganz still bleiben: dann nicht für immer warten
+const binnen = (sekunden, was) => Promise.race([was, new Promise(ja => setTimeout(ja, sekunden * 1000, STUMM))]);
 let zugang = null, melder = null, abo = null, jetzt = "", mitgabe = "";
 
 /* ---------------------------------------------------------------- der Zugang: aus der Adresse, dem Speicher oder von Hand */
@@ -67,10 +69,13 @@ async function melderHolen() {   // der Empfänger (sw.js) – auf dem iPhone er
   melder = await navigator.serviceWorker.ready;
 }
 
-async function aboHolen() {
-  abo = melder ? await melder.pushManager.getSubscription() : null;
+async function aboHolen() {   // false: keine Antwort
+  const da = await binnen(8, melder.pushManager.getSubscription());
+  if (da === STUMM) return false;
+  abo = da;
   const key = abo && abo.options && abo.options.applicationServerKey;
   if (key && zugang && b64(key) !== zugang.k) { await abo.unsubscribe(); abo = null; }   // gehört zu einem anderen HoLiTherm
+  return true;
 }
 
 async function anmeldung() {   // i: daran erkennt HoLiTherm dieses Handy wieder, wenn sich die Anmeldung ändert
@@ -99,7 +104,9 @@ async function einschalten() {
   fehler("");
   try {
     if (await Notification.requestPermission() === "granted") {   // muss gleich nach dem Tippen kommen
-      abo = await melder.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: ausB64(zugang.k)});
+      const neu = await binnen(90, melder.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: ausB64(zugang.k)}));
+      if (neu === STUMM) throw new Error("Dein Handy antwortet nicht.");
+      abo = neu;
       await neueAnmeldung();
     }
   } catch (f) { fehler(`Das Einschalten hat nicht geklappt: ${f.message || f.name}`); }
@@ -114,9 +121,9 @@ async function zustand() {
   if (ZU_ALT) return "alt";
   if (!zugang) return "ohne";
   if (IOS && !APP) return "home";
-  if (!melder || !("PushManager" in window) || !("Notification" in window)) return "alt";
+  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) return "alt";
   if (Notification.permission === "denied") return "gesperrt";
-  await aboHolen();
+  if (!melder || !await aboHolen()) return "stumm";
   if (!abo || Notification.permission !== "granted") return "ein";
   const a = await speicher.hol("angemeldet") || {};
   if (a.endpoint !== abo.endpoint || a.code !== zugang.c) {   // eine neue vom Hersteller – oder das Handy wird neu angemeldet
@@ -235,7 +242,7 @@ async function kopieren(knopf, text) {
 /* ----------------------------------------------------------------------------------------------------------- los */
 $("einschalten").onclick = einschalten;
 $("verbinde").onclick = verbinden;
-$("neu-laden").onclick = () => location.reload();
+$("neu-laden").onclick = $("nochmal").onclick = () => location.reload();
 $("code-kopieren").onclick = () => kopieren($("code-kopieren"), `${HIER}#${new URLSearchParams(zugang)}`);
 $("anmeldung-kopieren").onclick = () => kopieren($("anmeldung-kopieren"), mitgabe);
 $("ist-da").onclick = async () => {
@@ -249,7 +256,7 @@ $("code-einfuegen").onclick = async () => {
   zugang = x;
   await speicher.setz("zugang", x);
   await speicher.setz("wege", {...await speicher.hol("wege"), hand: true});
-  try { await melderHolen(); } catch (f) { fehler(`Hier hat etwas nicht geklappt: ${f.message || f.name}`); }
+  try { await binnen(15, melderHolen()); } catch (f) { fehler(`Hier hat etwas nicht geklappt: ${f.message || f.name}`); }
   await zeige();
 };
 $("ausschalten").onclick = async () => {
@@ -259,13 +266,13 @@ $("ausschalten").onclick = async () => {
 };
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") zeige(); });
 addEventListener("pageshow", e => { if (e.persisted) zeige(); });
-setInterval(() => { if (jetzt === "verbinden" && document.visibilityState === "visible") zeige(); }, 4000);
+setInterval(() => { if (["verbinden", "stumm"].includes(jetzt) && document.visibilityState === "visible") zeige(); }, 4000);
 
 (async () => {
   try {
     await zugangHolen();
     if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", () => zeige());
-    await melderHolen();
+    await binnen(15, melderHolen());
   } catch (f) { fehler(`Hier hat etwas nicht geklappt: ${f.message || f.name}`); }
   await zeige();
 })();
