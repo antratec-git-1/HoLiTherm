@@ -24,6 +24,7 @@ sys.path.insert(0, str(BASE))
 
 from heizapp import APP_NAME, __version__, logs  # noqa: E402
 from heizapp.backup import Backups  # noqa: E402
+from heizapp.handy import Phones  # noqa: E402
 from heizapp.kamera import LOGINS, Cameras, Program  # noqa: E402
 from heizapp.matter_net import MatterNet  # noqa: E402
 from heizapp.remote import Remote  # noqa: E402
@@ -110,6 +111,7 @@ def main() -> int:
     restore = Restore(backups, zigbee, updater)
     support = Support(service, updater, wifi, remote, zigbee, args.syslog_dir, password=bool(password), backups=backups,
                       restore=restore)
+    phones = Phones(service)
     describe(service, updater, wifi, remote, zigbee, support, password)
     service.start()
     remote.start()   # looks at Tailscale once, in the background
@@ -117,7 +119,9 @@ def main() -> int:
     support.start()  # an Ausführliches Protokoll that was switched on goes on until its end
     backups.start()  # every night
     restore.start()  # one was put back? Then the app sees to what is still missing
-    server = make_server(service, args.host, args.port, password, updater, wifi, remote, zigbee, support, backups, restore)
+    phones.start()   # every new notice goes to the phones that have signed up
+    server = make_server(service, args.host, args.port, password, updater, wifi, remote, zigbee, support, backups, restore,
+                         phones)
     log.info("%s %s läuft auf http://%s:%d – Protokoll: %s", APP_NAME, __version__, args.host, args.port,
              logs.files()[-1] if logs.files() else "nur auf der Konsole")
     reason = "beendet"
@@ -129,6 +133,7 @@ def main() -> int:
     except SystemExit:
         reason = "beendet (vom System gestoppt)"
     finally:
+        phones.stop()
         service.stop()
         support.stop()
         backups.stop()

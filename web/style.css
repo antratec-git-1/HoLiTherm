@@ -951,6 +951,8 @@ button.danger-solid { background: var(--danger-fill); border-color: var(--danger
 .remote-login p { margin: 0 0 10px; }
 .remote-qr { display: block; width: 256px; height: 256px; margin: 4px 0 12px; padding: 10px; border-radius: 10px;
              background: #fff; image-rendering: pixelated; }   /* Tailscale's 128-pixel code, twice as big */
+.backup-card .remote-qr { padding: 0; }   /* „Handy anmelden“: the app draws it with white around it */
+.backup-card .device + button { margin-top: 14px; }
 .remote-link { overflow-wrap: anywhere; font-size: 14px; }
 .remote-hint { margin: 4px 0 0; font-size: 15px; color: var(--muted); display: flex; align-items: center; gap: 7px; }
 .remote-hint::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; }

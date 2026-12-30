@@ -7,7 +7,7 @@ Einrichtung › System › Protokoll. Die Datei enthält:
                      Fernwartung, Zigbee und die letzten Warnungen
     app.log          das Protokoll der App (logs.py), ältester Eintrag zuerst
     system.txt       Systemprotokolle des Pi: Journal der Dienste, Kernel, Netz, Spannung, Temperatur, Neustarts
-    daten.json       Räume, Heizpläne, Namen und Fühler aus data.json – ohne die PIN
+    daten.json       Räume, Heizpläne, Namen und Fühler aus data.json – ohne die PIN und die Zugänge der Handys
 Passwörter, Tokens und Anmelde-Links sind nicht darin: die App ersetzt sie beim Schreiben jeder Zeile, der root-Dienst
 beim Einsammeln der Systemprotokolle, und beim Zusammenstellen wird alles noch einmal durchgesehen. Namen von Räumen
 und Geräten, Adressen im Heimnetz und WLAN-Namen sind darin – darauf weist der Dialog hin.
@@ -39,7 +39,7 @@ import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from . import APP_NAME, __version__, logs, trv
+from . import APP_NAME, __version__, handy, logs, trv
 from .dienst import RootJob
 from .service import ActionError, Service
 from .zigbee import WHAT as JOBS
@@ -362,7 +362,8 @@ class Support:
                 f"  app.log         Protokoll der App, ältester Eintrag zuerst{since}\n"
                 "  system.txt      Systemprotokolle des Raspberry Pi: Dienste, Netz, Spannung, Temperatur, Neustarts"
                 + ("" if system else " (fehlen diesmal – warum, steht darin)") + "\n"
-                "  daten.json      Räume, Heizpläne, Namen und Fühler, wie die App sie gespeichert hat (ohne PIN)\n\n"
+                "  daten.json      Räume, Heizpläne, Namen und Fühler, wie die App sie gespeichert hat (ohne PIN und\n"
+                "                  ohne die Zugänge der Handys)\n\n"
                 "Passwörter, Tokens der Heizungen und Anmelde-Links sind durch ••• ersetzt. Namen von Räumen und\n"
                 "Geräten, Adressen im Heimnetz und WLAN-Namen sind enthalten.\n")
 
@@ -371,6 +372,8 @@ class Support:
         settings = data.get("settings")
         if isinstance(settings, dict) and settings.get("pin"):
             settings["pin"] = logs.HIDDEN   # set – its hash stays at home
+        if data.get("phones"):
+            data["phones"] = handy.for_the_helper(data["phones"])
         return data
 
     def _overview(self, now: datetime, local: str | None) -> str:
@@ -490,6 +493,7 @@ class Support:
         add(f"- Zigbee:       {self._zigbee_text()}")
         add(f"- Matter:       {self._matter_text()}")
         add(f"- Kameras:      {self._camera_text()}")
+        add(f"- Handys:       {self._phones_text(data)}")
         add(f"- Systemprotokolle: {'werden vom Pi gesammelt' if self.syslog.supported else 'nicht eingerichtet'}")
 
         warnings = logs.recent()
@@ -548,6 +552,13 @@ class Support:
         """… and what the app hears from it (never a device's code, never the access to the Thread network)."""
         text = self._program_text("matter", lambda: self.zigbee.matter.problem() is None)
         return f"{text} · {self.zigbee.matter.summary()}" if text else "nicht eingerichtet"
+
+    def _phones_text(self, data: dict) -> str:   # „Meldungen aufs Handy“
+        iso = self.service._iso
+        return " · ".join(f"{x['name']} seit {_when(iso(x['at']))}, {x['nr']} Meldung(en)"
+                          + (f", zuletzt {_when(iso(x['last']['at']))}" if x.get("last") else "")
+                          + (f", ABGEMELDET {_when(iso(x['gone']))}" if x.get("gone") else "")
+                          for x in (data.get("phones") or {}).get("list") or []) or "keins angemeldet"
 
     def _camera_text(self) -> str:
         return self._program_text("camera", lambda: self.zigbee.camera.answers()) or "nicht eingerichtet"

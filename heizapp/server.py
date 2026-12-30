@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 from . import APP_NAME, COPYRIGHT, LICENSE, REPO_URL, __version__, netzbild
 from .access import COOKIE, SetupAccess
 from .backup import Backups, SavedFile
+from .handy import Phones, home_address
 from .kamera import Cameras, Live
 from .remote import Remote
 from .restore import Restore, Upload
@@ -47,7 +48,7 @@ QUIET = re.compile(r"/api/(rooms/[\w\-]+/light(/dim)?|lights/(all|(0x[0-9a-f]{16
 PREVIEW = re.compile(r"/api/cameras/[\w\-]+/preview")
 
 
-def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c: Cameras, k: Backups, y: Restore):
+def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c: Cameras, k: Backups, y: Restore, f: Phones):
     h = r"([\w:.\-]+)"  # heater id (serial number or host:<ip>)
     i = r"([\w\-]+)"    # room / plan id
     x = r"(0x[0-9a-f]{16})"   # a Zigbee device: its IEEE address
@@ -208,6 +209,11 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c
         ("POST", r"/api/camera/service", lambda m, b, r: z.camera_service(b.get("on")), SETUP),
         ("POST", r"/api/camera/remove", lambda m, b, r: z.remove_camera(), SETUP),
         ("PUT", r"/api/logs/settings", lambda m, b, r: p.change(b), SETUP),
+        ("POST", r"/api/phones/invite", lambda m, b, r: f.invite(r.home()), SETUP),   # „Handy anmelden“: the QR code
+        ("POST", r"/api/phones/join", lambda m, b, r: f.join(b), PUBLIC),   # … and the phone signs up: its code allows it
+        ("PATCH", rf"/api/phones/{i}", lambda m, b, r: f.change(m[1], b), SETUP),
+        ("DELETE", rf"/api/phones/{i}", lambda m, b, r: f.remove(m[1]), SETUP),
+        ("POST", rf"/api/phones/{i}/test", lambda m, b, r: f.test(m[1]), SETUP),   # „Probemeldung“
         # Fernhilfe under „Haustechnik“, without PIN: allowing works only in the home network, ending everywhere
         ("POST", r"/api/remote/help", lambda m, b, r: t.help(r.local_ip()), PUBLIC),
         ("POST", r"/api/remote/help/end", lambda m, b, r: t.end(r.local_ip()), PUBLIC),
@@ -217,7 +223,7 @@ def _routes(s: Service, u: Updater, w: Wifi, t: Remote, z: Zigbee, p: Support, c
 def make_handler(service: Service, password: str | None = None, access: SetupAccess | None = None,
                  updater: Updater | None = None, wifi: Wifi | None = None, remote: Remote | None = None,
                  zigbee: Zigbee | None = None, support: Support | None = None, backups: Backups | None = None,
-                 restore: Restore | None = None):
+                 restore: Restore | None = None, phones: Phones | None = None):
     updater = updater or Updater(None)   # without it: no update button (e.g. on the Mac or in Docker)
     wifi = wifi or Wifi(None)            # without it: no WLAN setup
     remote = remote or Remote(None)      # without it: no remote maintenance
@@ -225,9 +231,10 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
     support = support or Support(service, updater, wifi, remote, zigbee, password=bool(password))   # without system logs
     backups = backups or Backups(service)   # without them: a page that says why
     restore = restore or Restore(backups, zigbee, updater)
+    phones = phones or Phones(service)
     if service.cameras is None:          # without them: no cameras
         service.attach_cameras(Cameras(service.store, remote=remote))
-    routes = _routes(service, updater, wifi, remote, zigbee, support, service.cameras, backups, restore)
+    routes = _routes(service, updater, wifi, remote, zigbee, support, service.cameras, backups, restore, phones)
     access = access or SetupAccess(service.store)
     expected_auth = ("Basic " + base64.b64encode(f"heizung:{password}".encode()).decode()) if password else None
 
@@ -331,6 +338,7 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
             result["remote"] = remote.summary(self.local_ip())   # residents see when remote maintenance is on
             result["logs"] = support.view()   # the helper's e-mail address for „Protokoll speichern“
             result["backup"], result["restore"] = backups.view(), restore.view()
+            result["phones"] = phones.view()
             return result
 
         def local_ip(self) -> str | None:
@@ -339,6 +347,10 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
                 return str(self.connection.getsockname()[0]).removeprefix("::ffff:")
             except (OSError, AttributeError, IndexError):
                 return None
+
+        def home(self) -> str:
+            """Where a phone comes back to: the address this browser has just used, if it is one of the home network."""
+            return home_address(self.headers.get("Host"))
 
         def unlock(self, pin) -> dict:
             self._cookie(access.unlock(pin))
@@ -386,7 +398,10 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
             path = urlparse(self.path).path
             if not path.startswith("/api/"):
                 if method in ("GET", "HEAD"):
-                    self._static(path)
+                    if path.startswith("/handy/"):
+                        self._phone(path[len("/handy/"):])
+                    else:
+                        self._static(path)
                 else:
                     self._json(405, {"error": "nicht erlaubt"})
                 return
@@ -469,6 +484,15 @@ def make_handler(service: Service, password: str | None = None, access: SetupAcc
                 data = data.replace(b'data-start="tuerkis"', f'data-start="{start["color"] if start["on"] else ""}"'.encode(), 1)
             self._send(200, data, ctype)
 
+        def _phone(self, code: str) -> None:
+            """/handy/<code>, from „Handy anmelden“: on to the page on holitherm.de. /handy/fertig: with its sign-up it comes back
+            – and a phone whose code no longer holds hears it there."""
+            way = phones.way(code, self.home())
+            if way:
+                self._send(302, b"", "text/plain; charset=utf-8", {"Location": way, "Referrer-Policy": "no-referrer"})
+            else:
+                self._static("/handy.html")
+
         def do_GET(self):
             self._dispatch("GET")
 
@@ -516,6 +540,6 @@ def make_server(service: Service, host: str, port: int, password: str | None = N
                 updater: Updater | None = None, wifi: Wifi | None = None,
                 remote: Remote | None = None, zigbee: Zigbee | None = None,
                 support: Support | None = None, backups: Backups | None = None,
-                restore: Restore | None = None) -> ThreadingHTTPServer:
+                restore: Restore | None = None, phones: Phones | None = None) -> ThreadingHTTPServer:
     return _Server((host, port), make_handler(service, password, SetupAccess(service.store), updater, wifi, remote, zigbee,
-                                              support, backups, restore))
+                                              support, backups, restore, phones))

@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="de">
+<!-- „Meldungen aufs Handy“: Diese Seite liegt auf https://www.holitherm.de/handy/ und gehört zu heizapp/handy.py. Sie meldet das
+     Handy an und zeigt die Meldungen. Ihre Adresse muss für immer gleich bleiben, sonst sind alle Handys wieder abgemeldet. -->
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="HoLiTherm">
+<meta name="theme-color" content="#fbf6ef" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#13232a" media="(prefers-color-scheme: dark)">
+<title>HoLiTherm aufs Handy</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="symbol-180.png">
+<link rel="icon" href="symbol-180.png" type="image/png">
+<link rel="stylesheet" href="stil.css">
+<script src="speicher.js" defer></script>
+<script src="handy.js" defer></script>
+</head>
+<body>
+<header><img src="symbol-180.png" width="48" height="48" alt=""><b>HoLiTherm</b></header>
+<main>
+  <section id="laden">
+    <h1>Einen Moment …</h1>
+    <noscript><p>Diese Seite braucht JavaScript.</p></noscript>
+  </section>
+
+  <section id="ohne" hidden>
+    <div id="ohne-web">
+      <h1>Diese Seite gehört zu HoLiTherm</h1>
+      <p>Sie bringt Meldungen von deinem HoLiTherm zu Hause auf dein Handy.</p>
+      <p>Zum Anmelden öffnest du dein HoLiTherm und tippst auf „Einrichtung“, „System“, „Handy“ und „Handy anmelden“.</p>
+      <p><a class="knopf zweit" href="https://www.holitherm.de/">Was ist HoLiTherm?</a></p>
+    </div>
+    <div id="ohne-app" hidden>
+      <h1>Es fehlt noch der Code</h1>
+      <p>Öffne die Seite noch einmal in Safari. Tippe dort ganz unten auf „Es fehlt noch der Code?“ und kopiere ihn.</p>
+      <p>Komm dann hierher zurück und füge ihn ein:</p>
+      <label for="code">Kopierter Code</label>
+      <textarea id="code" rows="3" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+      <button class="knopf" id="code-einfuegen">Weiter</button>
+      <p class="fehler" id="code-fehler" role="alert" hidden>Das ist nicht der ganze Code. Bitte noch einmal kopieren.</p>
+    </div>
+  </section>
+
+  <section id="home" hidden>
+    <h1>Hol HoLiTherm auf deinen Home-Bildschirm</h1>
+    <p>Danach ploppen Meldungen auf wie bei einer App, auch wenn du unterwegs bist.</p>
+    <ol class="schritte">
+      <li><div>Tippe auf <b class="fest">Teilen <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.4 9.3H6.2a1.6 1.6 0 0
+          0-1.6 1.6v8a1.6 1.6 0 0 0 1.6 1.6h11.6a1.6 1.6 0 0 0 1.6-1.6v-8a1.6 1.6 0 0 0-1.6-1.6h-2.2M12 14.6V3.4M8.4 7 12 3.4
+          15.6 7"/></svg></b>
+        <small>Siehst du das Zeichen nicht? Dann tippe erst auf <svg viewBox="0 0 24 24" role="img" aria-label="drei Striche">
+          <path d="M4 7h16M4 12h16M4 17h10"/></svg> in der Adresszeile, auf manchen iPhones auf <svg viewBox="0 0 24 24" role="img"
+          aria-label="drei Punkte"><path class="punkte" d="M5 12h.01M12 12h.01M19 12h.01"/></svg>.</small></div></li>
+      <li><div>Wische in der Liste nach unten und tippe auf <b>„Zu Home-Bildschirm hinzufügen“</b>.
+        <small>Auf älteren iPhones heißt es „Zum Home-Bildschirm“. Fehlt es ganz? Dann öffne diese Seite zuerst in
+          Safari.</small></div></li>
+      <li><div>Lass <b>„Als Web-App öffnen“</b> eingeschaltet und tippe auf <b>„Hinzufügen“</b>.</div></li>
+      <li><div>Öffne das neue Symbol <b>HoLiTherm</b> auf deinem Home-Bildschirm. Dort geht es weiter.</div></li>
+    </ol>
+    <details>
+      <summary>Es fehlt noch der Code?</summary>
+      <p>Fragt HoLiTherm nach dem Öffnen nach einem Code, dann kopiere ihn hier und füge ihn dort ein.</p>
+      <button class="knopf zweit" id="code-kopieren">Code kopieren</button>
+    </details>
+  </section>
+
+  <section id="ein" hidden>
+    <h1>Meldungen einschalten</h1>
+    <p>Dein HoLiTherm sagt dir dann Bescheid, zum Beispiel wenn Post da ist.</p>
+    <button class="knopf" id="einschalten">Meldungen einschalten</button>
+    <p class="klein">Dein Handy fragt gleich nach. Tippe dort auf „Erlauben“.</p>
+  </section>
+
+  <section id="gesperrt" hidden>
+    <h1>Meldungen sind gesperrt</h1>
+    <p>Dein Handy lässt keine Meldungen von HoLiTherm zu. So schaltest du sie frei:</p>
+    <ol class="schritte" id="frei-web">
+      <li><div>Tippe oben auf das Zeichen links neben der Adresse.</div></li>
+      <li><div>Tippe auf <b>Berechtigungen</b> und schalte die <b>Benachrichtigungen</b> ein.</div></li>
+      <li><div>Lade die Seite neu.</div></li>
+    </ol>
+    <ol class="schritte" id="frei-app">
+      <li><div>Öffne die <b>Einstellungen</b> deines Handys.</div></li>
+      <li><div>Tippe auf <b>Mitteilungen</b> und dann auf <b>HoLiTherm</b>.</div></li>
+      <li><div>Schalte <b>„Mitteilungen erlauben“</b> ein und komm hierher zurück.</div></li>
+    </ol>
+  </section>
+
+  <section id="verbinden" hidden>
+    <h1>Mit deinem HoLiTherm verbinden</h1>
+    <p>Jetzt erfährt dein HoLiTherm, wohin es die Meldungen schicken soll. Dein Handy muss dafür <b>zu Hause im WLAN</b> sein.</p>
+    <button class="knopf" id="verbinde">Verbinden</button>
+    <div id="wartet" hidden>
+      <p role="status">Ich warte auf die erste Meldung. Sie kommt ein paar Sekunden nach dem Verbinden.</p>
+      <button class="knopf zweit" id="ist-da">Die Meldung ist angekommen</button>
+    </div>
+    <details>
+      <summary>Es öffnet sich keine Seite?</summary>
+      <ol class="schritte">
+        <li><div>Kopiere die Anmeldung. <button class="knopf zweit" id="anmeldung-kopieren">Anmeldung kopieren</button></div></li>
+        <li><div>Öffne im Browser <b id="ziel"></b></div></li>
+        <li><div>Füge dort die Anmeldung ein und tippe auf „Anmelden“.</div></li>
+      </ol>
+    </details>
+  </section>
+
+  <section id="fertig" hidden>
+    <h1>Meldungen sind an</h1>
+    <p id="bilanz" role="status"></p>
+    <ul id="liste"></ul>
+    <p><a class="knopf zweit" id="nach-hause" href="http://holitherm.local/">HoLiTherm öffnen</a></p>
+    <p class="klein">Das geht nur zu Hause im WLAN.</p>
+  </section>
+
+  <section id="alt" hidden>
+    <h1>Dieses Gerät kann das leider nicht</h1>
+    <p>Auf dem iPhone und iPad braucht es <b>iOS 16.4</b> oder neuer. Sieh unter Einstellungen › Allgemein › Softwareupdate
+      nach.</p>
+    <p>Auf anderen Handys öffnest du die Seite am besten in <b>Chrome</b>.</p>
+  </section>
+
+  <p class="fehler" id="fehler" role="alert" hidden></p>
+
+  <details id="technik" hidden>
+    <summary>Technische Angaben</summary>
+    <dl id="werte"></dl>
+    <button class="knopf zweit" id="neu-laden">Seite neu laden</button>
+    <button class="knopf zweit" id="ausschalten" hidden>Meldungen ausschalten</button>
+  </details>
+</main>
+<footer>
+  <a href="https://www.holitherm.de/impressum/">Impressum</a>
+  <a href="https://www.holitherm.de/datenschutz/">Datenschutz</a>
+</footer>
+</body>
+</html>

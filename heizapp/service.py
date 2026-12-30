@@ -428,6 +428,7 @@ class Service:
         self._care_pending: dict[str, tuple[float, str]] = {}
         self._care_lost: dict[str, tuple[float, str]] = {}
         self._flaps = RoomThreads("briefkasten")   # what a mailbox says, one after the other – all in one thread
+        self.on_news = None   # called when there is post: the phones hear of it at once (heizapp.handy)
         self._motions = RoomThreads("bewegung")   # motions and looks, in each room one after the other
         self._motion_ticking: set[str] = set()   # rooms in whose motion thread a look waits
         self._motion_pause: dict[str, float] = {}   # room -> until when (time.time()) the automation waits: switched
@@ -5274,6 +5275,8 @@ class Service:
                 d.setdefault("mail", {}).setdefault(cid, {"at": at})["last"] = at
             if not there:
                 log.info("%s: Post ist da", name)
+            if self.on_news:
+                self.on_news()
         except Exception:
             log.exception("Fehler beim Briefkasten")
 
@@ -6123,6 +6126,12 @@ class Service:
                         "text": f"{who} „{self._care_title(ieee, kind, data)}“ meldet sich seit dem Zigbee-Neustart "
                                 f"{self._care_when(at)} nicht mehr – {hint}."})
         return out
+
+    def notices(self) -> list[dict]:
+        """The notices alone, without the rest of state() – for the phones (heizapp.handy)."""
+        data = self.store.snapshot()
+        return self._notice_views(data, self._plug_list(data), self._button_list(data), self._detector_list(data),
+                                  self._sensor_views(data, []), self._contact_list(data))
 
     def _restored_text(self, back: dict) -> str:
         if back["failed"]:

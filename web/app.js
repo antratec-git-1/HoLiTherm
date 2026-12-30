@@ -32,8 +32,8 @@ if (["wifi", "remote", "zigbee"].includes(tab)) {   // until 0.4.14 each had a t
   localStorage.setItem("heizung.tab", tab);
   localStorage.setItem("heizung.connTab", connTab);
 }
-const SYSTEM_PARTS = [["update", "Update"], ["backup", "Sicherung"], ["logs", "Protokoll"], ["look", "Aussehen"],
-                      ["about", "Über"]];
+const SYSTEM_PARTS = [["update", "Update"], ["backup", "Sicherung"], ["phones", "Handy"], ["logs", "Protokoll"],
+                      ["look", "Aussehen"], ["about", "Über"]];
 let systemTab = localStorage.getItem("heizung.systemTab");   // sub-tab of "System": one of these
 if (["logs", "about"].includes(tab)) {   // in 0.5.29 tabs of their own: „Protokoll und Update“ and „Über“
   systemTab = tab === "about" ? "about" : "update";
@@ -197,6 +197,7 @@ async function refresh() {
     setBanner(updating() ? "Die Heizungs-App wird gerade aktualisiert und ist gleich kurz nicht erreichbar. " +
       "Die Heizungen heizen weiter." : restoring() ? RESTORE_BANNER : null, true);
     showAppInfo(state.app);
+    watchPhones();
     searchAgain();
     powerAgain();
     calibAgain();
@@ -496,11 +497,12 @@ function renderConnections(el) {   // sub-tabs Netzwerk · Heimnetz · Zigbee-Fu
   }
 }
 
-function renderSystem(el) {   // sub-tabs Update · Sicherung · Protokoll · Aussehen · Über: what concerns HoLiTherm itself
+function renderSystem(el) {   // sub-tabs Update · Sicherung · Handy · Protokoll · Aussehen · Über: what concerns HoLiTherm itself
   const subtabs = `<div class="subtabs" role="tablist" aria-label="System">${SYSTEM_PARTS.map(([id, label]) =>
     `<button data-systemtab="${id}" role="tab" aria-selected="${systemTab === id}">${label}</button>`).join("")}</div>`;
   setHTML(el, subtabs + (systemTab === "logs" ? logsCardHTML() : systemTab === "look" ? lookCardHTML()
-    : systemTab === "backup" ? backupCardHTML() : systemTab === "about" ? aboutCardHTML() : updateCardHTML(state.app)));
+    : systemTab === "backup" ? backupCardHTML() : systemTab === "phones" ? phonesCardHTML() : systemTab === "about" ? aboutCardHTML()
+    : updateCardHTML(state.app)));
 }
 
 function aboutCardHTML() {   // "Über": logo, what the app does, version, licence, source code
@@ -641,6 +643,96 @@ async function logsSettings(body) {
 function logsEmailSave() {
   const input = document.querySelector('#tab-system [data-lfield="email"]');
   return logsSettings({ email: (input ? input.value : logsEmail ?? "").trim() });
+}
+
+// ------------------------------------------------------------------ Einrichtung › System › Handy („Meldungen aufs Handy“)
+let phoneInvite = null;   // „Handy anmelden“ was tapped: {link, qr, at} – until a phone has signed up
+
+function phonesCardHTML() {
+  const phones = state.phones || [], asking = busy.has("phone-invite");
+  return `<div class="card about backup-card">
+    <h2>Meldungen aufs Handy</h2>
+    <p>Kommt ein Hinweis dazu, zum Beispiel „Post ist da“ oder „Die Waschmaschine ist fertig“, meldet HoLiTherm ihn auch auf dem
+      Handy. Das geht auch unterwegs.</p>
+    ${phones.map(phoneTileHTML).join("")}
+    ${phoneInvite ? "" : `<button class="primary" data-action="phone-invite" ${asking ? "disabled" : ""}>${asking
+      ? "Einen Moment …" : phones.length ? "Weiteres Handy anmelden" : "Handy anmelden"}</button>`}
+    <p class="hint">Ein iPhone braucht iOS 16.4 oder neuer. Apple oder Google stellen die Meldungen zu. Sie sind verschlüsselt,
+      lesen kann sie nur dein Handy.</p>
+  </div>${phoneInvite ? phoneInviteHTML() : ""}`;
+}
+
+function phoneInviteHTML() {   // the way for the phone: read on one, a button is enough – else its camera reads the code
+  const i = phoneInvite, small = matchMedia("(pointer: coarse)").matches && Math.min(screen.width, screen.height) < 600;
+  const here = `<button class="${small ? "primary" : ""}" data-action="phone-here">Dieses Gerät anmelden</button>`;
+  const code = i.qr ? `<img class="remote-qr" src="${esc(i.qr)}" width="256" height="256" alt="QR-Code zum Anmelden">` : "";
+  return `<div class="card about backup-card" id="phone-invite">
+    <h2>Handy anmelden</h2>
+    ${small ? `<p>Das Handy muss dafür zu Hause im WLAN sein. Es führt dich durch die nächsten Schritte.</p>
+      <p>${here}</p>${code && `<details data-keep="phone-code"><summary>Ein anderes Handy anmelden</summary>
+      <p>Scanne den Code mit der Kamera des anderen Handys.</p>${code}</details>`}`
+    : `<p>${code ? "Scanne den Code mit der Kamera des Handys. " : ""}Es muss dafür zu Hause im WLAN sein und führt dich durch die
+      nächsten Schritte.</p>${code}<p>${here}</p>`}
+    <p class="searching">Warte auf die Anmeldung …</p>
+    <button class="small" data-action="phone-invite-close">Schließen</button>
+  </div>`;
+}
+
+function phoneTileHTML(x) {
+  const removing = busy.has("phone-remove:" + x.id), testing = busy.has("phone-test:" + x.id);
+  const gone = x.gone && `Nimmt keine Meldungen mehr an (${agoText(x.gone)}). Sind sie auf dem Handy ausgeschaltet? Öffne dort
+    HoLiTherm und schalte sie wieder ein.`;
+  const bad = gone || x.trouble && `Letzter Versuch ${agoText(x.trouble.at)}: ${x.trouble.why}`;
+  return `<div class="device ${removing ? "busy" : ""}" data-phone="${esc(x.id)}">
+    <div class="device-head"><span class="dot ${bad ? "offline" : "ok"}"></span><strong class="dname">${esc(x.name)}</strong>
+      ${deleteButton("phone-remove", removing)}</div>
+    ${bad ? `<p class="error-text">${esc(bad)}</p>` : ""}
+    <dl>
+      <dt>Bekommt</dt><dd>${x.only_mail ? "nur „Post ist da“" : "alle Hinweise"} <button class="small"
+        data-action="phone-change">Ändern …</button></dd>
+      <dt>Zuletzt</dt><dd>${x.last ? `„${esc(x.last.title)}“, ${esc(agoText(x.last.at))}` : "noch nichts"} <button class="small"
+        data-action="phone-test" ${testing ? "disabled" : ""}>${testing ? "schicke …" : "Probe schicken"}</button></dd>
+    </dl></div>`;
+}
+
+function watchPhones() {   // after every refresh: a phone has signed up – the code is no longer needed
+  const came = phoneInvite && (state.phones || []).find(x => localTime(x.at) >= localTime(phoneInvite.at));
+  if (!came) return;
+  phoneInvite = null;
+  invalidate();
+  toast(`„${came.name}“ ist angemeldet. Gleich kommt die erste Meldung.`);
+}
+
+async function phoneChange(id) {   // „Ändern …“: its name, and what it wants to know
+  const x = (state.phones || []).find(v => v.id === id);
+  if (!x) return;
+  const done = await ask({ title: "Handy ändern",
+    fields: [{ id: "name", label: "Name", type: "text", value: x.name },
+      { id: "what", type: "choice", value: x.only_mail ? "mail" : "all", options: [
+        { value: "all", label: "Alle Hinweise", hint: "alles, was unter „Haustechnik“ gemeldet wird" },
+        { value: "mail", label: "Nur „Post ist da“", hint: "sonst bleibt das Handy still" }] }],
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Speichern", value: "submit", cls: "primary" }],
+    onSubmit: async v => {
+      const body = { name: v.name, only_mail: v.what === "mail" };
+      try { toast((await api("PATCH", `api/phones/${encodeURIComponent(id)}`, body)).message); return null; }
+      catch (e) { return e.message; }
+    } });
+  if (done) { invalidate(); await refresh(); }
+}
+
+function phoneTest(id) {
+  return act("phone-test:" + id, async () => {
+    toast((await api("POST", `api/phones/${encodeURIComponent(id)}/test`)).message);
+  });
+}
+
+async function phoneRemove(id) {
+  const x = (state.phones || []).find(v => v.id === id);
+  if (!x) return;
+  const yes = await ask({ title: "Handy löschen?",
+    text: `„${x.name}“ bekommt dann keine Meldungen mehr. Das Symbol auf dem Handy löschst du dort selbst.`,
+    buttons: [{ label: "Abbrechen", value: null }, { label: "Löschen", value: "yes", cls: "danger-solid" }] });
+  if (yes) act("phone-remove:" + id, async () => toast((await api("DELETE", `api/phones/${encodeURIComponent(id)}`)).message));
 }
 
 // ------------------------------------------------------------------ Einrichtung › System › Sicherung
@@ -8853,6 +8945,15 @@ document.addEventListener("click", e => {
     case "shade": useShade(t.dataset.value); return recolour();
     case "start-on": return setStart({ on: t.dataset.on === "1" });
     case "start-color": return setStart({ color: t.dataset.color });
+    case "phone-invite": return act("phone-invite", async () => {
+      phoneInvite = await api("POST", "api/phones/invite");
+      setTimeout(() => (document.getElementById("phone-invite") || document.body).scrollIntoView({ block: "nearest" }), 50);
+    });
+    case "phone-here": location.href = phoneInvite.link; return;
+    case "phone-invite-close": phoneInvite = null; return render();
+    case "phone-change": return phoneChange(t.closest("[data-phone]").dataset.phone);
+    case "phone-remove": return phoneRemove(t.closest("[data-phone]").dataset.phone);
+    case "phone-test": return phoneTest(t.closest("[data-phone]").dataset.phone);
     case "backup-make": return backupMake();
     case "backup-password": return backupPassword();
     case "backup-save": return backupSave();

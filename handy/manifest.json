@@ -1,0 +1,16 @@
+{
+  "id": "/holitherm-handy",
+  "name": "HoLiTherm",
+  "short_name": "HoLiTherm",
+  "description": "Meldungen von deinem HoLiTherm zu Hause",
+  "lang": "de",
+  "dir": "ltr",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#fbf6ef",
+  "theme_color": "#fbf6ef",
+  "icons": [
+    {"src": "symbol-180.png", "sizes": "180x180", "type": "image/png"},
+    {"src": "symbol-512.png", "sizes": "512x512", "type": "image/png"}
+  ]
+}

@@ -120,15 +120,15 @@ class PageTest(unittest.TestCase):
         drawn = re.search(r"for \(const name of \[(.*?)\]\) \{\s*const sec = document\.getElementById\(\"tab-\"", SCRIPT)[1]
         self.assertEqual(re.findall(r'"(\w+)"', drawn), names)   # … and the script shows one and hides the others
 
-    def test_the_five_parts_of_system(self):
-        """„System“ (since 0.5.30): Update, Sicherung (0.5.34), Protokoll, Aussehen, Über – each on its own, the update button
-        first."""
+    def test_the_six_parts_of_system(self):
+        """„System“ (since 0.5.30): Update, Sicherung (0.5.34), Handy (0.5.45), Protokoll, Aussehen, Über – each on its own, the
+        update button first."""
         parts = re.findall(r'\["(\w+)", "([^"]+)"\]', re.search(r"^const SYSTEM_PARTS = (.*?);", SCRIPT, re.M | re.S)[1])
-        self.assertEqual(parts, [("update", "Update"), ("backup", "Sicherung"), ("logs", "Protokoll"), ("look", "Aussehen"),
-                                 ("about", "Über")])
+        self.assertEqual(parts, [("update", "Update"), ("backup", "Sicherung"), ("phones", "Handy"), ("logs", "Protokoll"),
+                                 ("look", "Aussehen"), ("about", "Über")])
         drawn = function("renderSystem")
-        cards = {"update": "updateCardHTML", "backup": "backupCardHTML", "logs": "logsCardHTML", "look": "lookCardHTML",
-                 "about": "aboutCardHTML"}
+        cards = {"update": "updateCardHTML", "backup": "backupCardHTML", "phones": "phonesCardHTML", "logs": "logsCardHTML",
+                 "look": "lookCardHTML", "about": "aboutCardHTML"}
         shown = dict(re.findall(r'systemTab === "(\w+)" \? (\w+)\(\)', drawn))
         shown["update"] = re.search(r": (\w+)\(state\.app\)\)\);", drawn)[1]   # what is left when it is none of the others
         self.assertEqual(shown, cards)
@@ -288,8 +288,8 @@ class PageTest(unittest.TestCase):
         self.assertIn("filter(h => !h.inactive)", function("deviceCount", PANEL))
 
     def test_deleting_is_in_sight(self):
-        """„Löschen“ (since 0.5.44) is on the card of every device – at a heater, a room sensor and a room beside „Bearbeiten“. Up
-        to then one had to open „Bearbeiten“ to find it: no form has it any more."""
+        """„Löschen“ (since 0.5.44) is on the card of every device and phone – at a heater, a room sensor and a room beside
+        „Bearbeiten“. Up to then one had to open „Bearbeiten“ to find it: no form has it any more."""
         beside = lambda name: re.sub(r"\s+", " ", function(name))   # noqa: E731
         self.assertIn('data-action="dev-edit">Bearbeiten</button>${ deleteButton("dev-delete", removing)}',
                       beside("heaterTileHTML"))
@@ -304,13 +304,13 @@ class PageTest(unittest.TestCase):
                              ("detectorTileHTML", "detector-remove"), ("contactTileHTML", "contact-remove"),
                              ("buttonTileHTML", "button-remove"), ("addZigbeeItemHTML", "zigbee-forget"),
                              ("zigbeeDeviceHTML", "zigbee-forget"), ("matterFoundHTML", "matter-forget"),
-                             ("matterDeviceHTML", "matter-forget")):
+                             ("matterDeviceHTML", "matter-forget"), ("phoneTileHTML", "phone-remove")):
             self.assertIn(f'deleteButton("{action}", ', function(card), card)
 
     def test_deleting_asks_first(self):
         """Every „Löschen“ asks and names in its question what goes; „Abbrechen“ comes first and changes nothing."""
         ways = {"deleteDevice", "deleteSensor", "deleteRoom", "deletePlan", "removePlug", "removeCamera", "removeLight",
-                "removeDetector", "removeContact", "removeButton", "zigbeeForget", "matterForget"}
+                "removeDetector", "removeContact", "removeButton", "zigbeeForget", "matterForget", "phoneRemove"}
         buttons = 'buttons: [{ label: "Abbrechen", value: null }, { label: "Löschen", value: "yes", cls: "danger-solid" }]'
         for name in ways:
             does = function(name)

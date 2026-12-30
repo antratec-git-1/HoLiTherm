@@ -6,10 +6,11 @@ Kleine Web-App, die Licht und Heizung direkt im Heimnetz steuert und zeigt, wie 
 Thermotec-Elektroheizungen mit **FlexiSmart-Pro-Regler**, Heizkörper-Thermostate, Raumfühler, Lampen, Schalter,
 Bewegungsmelder und Steckdosen mit Strommessung – ohne Cloud, ohne Konto, ohne Zusatzpakete (nur
 Python-Standardbibliothek). Ab 0.5.25 zeigt sie auch das Livebild von [Kameras](#kameras), ab 0.5.43 sagt sie, wenn
-Post im [Briefkasten](#briefkasten) ist. Nur die
-freiwillige [Fernwartung](#fernwartung-tailscale) nutzt Tailscale, und die
-[Zigbee-Thermostate](#zigbee-thermostate-in-arbeit) (in Arbeit), [Matter-Geräte](#matter-geräte) (in Arbeit) und Kameras
-brauchen Zusatzprogramme, die die App auf Knopfdruck installiert.
+Post im [Briefkasten](#briefkasten) ist, ab 0.5.45 auf Wunsch auch [auf dem Handy](#meldungen-aufs-handy). Nur die
+freiwillige [Fernwartung](#fernwartung-tailscale) nutzt Tailscale, die freiwilligen Meldungen aufs Handy stellen Apple
+oder Google zu (verschlüsselt), und die [Zigbee-Thermostate](#zigbee-thermostate-in-arbeit) (in Arbeit),
+[Matter-Geräte](#matter-geräte) (in Arbeit) und Kameras brauchen Zusatzprogramme, die die App auf Knopfdruck
+installiert.
 
 Inoffizielles Projekt – kein Produkt von Thermotec, SONOFF, Shelly, IKEA, Philips Hue, Raspberry Pi oder anderen
 Herstellern, deren Geräte es nutzt, und von keinem dieser Hersteller unterstützt. Die genannten Marken gehören ihren
@@ -341,6 +342,8 @@ wartet die App 1 Minute, danach jeweils doppelt so lange. Die PIN liegt nur als 
   - **Update:** nach Updates suchen und aktualisieren – siehe [Installation](#installation-auf-dem-raspberry-pi).
   - **Sicherung** (ab 0.5.34): jede Nacht von selbst, auf Knopfdruck, und zum Mitnehmen auf Handy oder PC; ab 0.5.35
     auch als Kopie auf einem USB-Stick am Pi und zum Zurückspielen – siehe [Sicherung](#sicherung).
+  - **Handy** (ab 0.5.45): Handys anmelden, auf denen Hinweise wie „Post ist da“ aufploppen, auch unterwegs – siehe
+    [Meldungen aufs Handy](#meldungen-aufs-handy).
   - **Protokoll:** die E-Mail-Adresse des Helfers eintragen, das ausführliche Protokoll für 24 Stunden einschalten,
     selbst ein Protokoll speichern – siehe [Protokoll](#protokoll-wenn-etwas-schiefgeht).
   - **Aussehen** (ab 0.5.22): eines von sieben Farbschemas für alle, die die App öffnen, und hell oder dunkel für das
@@ -1170,7 +1173,8 @@ Ab 0.5.37 sieht die App jede Minute nach, ob es in den Räumen mit Zigbee-Thermo
   eingestellt“ entfällt, solange die App „Laufend nachstellt“ oder ein W600 nach dem Raumfühler regelt – ab 0.5.38 auch,
   solange sie mit dem Kalibrieren wartet, bis es passt. AeroFlow-Heizungen haben kein Ventil; für sie gibt es beides
   nicht.
-- **Aufs Handy kommt nichts:** Die App schickt keine Nachrichten. Wer nicht auf die Seite sieht, erfährt es nicht.
+- **Aufs Handy** kommt beides ab 0.5.45, wenn eins [angemeldet](#meldungen-aufs-handy) ist. Sonst erfährt es nur, wer
+  auf die Seite sieht.
 - **Schnittstelle:** In `GET /api/state` hat jedes Thermostat `cold` (`"offen"`, `"kuehl"` oder `null`); unter `notices`
   stehen `kalt` (alle Räume zusammen) und `kuehl-<Raum>`, beide mit `brief` (Überschrift und kurzer Text für das
   Startbild). Ohne PIN: `POST /api/notices/kalt/ok` und `POST /api/notices/kuehl-<Raum>/ok`.
@@ -1871,17 +1875,62 @@ wenn die Klappe des Briefkastens aufgeht. Dann steht „Post ist da – seit 10:
   **Löschen** (vorher kurz die Klappe öffnen, dann ist er wach). Bei 15 % Batterie kommt eine Meldung mit **OK**.
   Meldet er sich mehr als einen Tag nicht, steht das rot dabei. Er gehört zu keinem Raum.
 - **Grenzen:** Ob es ein Brief ist oder Werbung, weiß der Sensor nicht. Geht die Klappe auf, während die App neu startet
-  (etwa bei einem Update), merkt sie es nicht. Aufs Handy melden kann die App nicht. Für Türen und Fenster ist er noch
-  nicht gedacht: Jeder Klappensensor zählt als Briefkasten.
+  (etwa bei einem Update), merkt sie es nicht. Für Türen und Fenster ist er noch nicht gedacht: Jeder Klappensensor
+  zählt als Briefkasten.
+- **Aufs Handy:** ab 0.5.45, auch unterwegs – siehe [Meldungen aufs Handy](#meldungen-aufs-handy).
 - **Protokoll und Daten:** Im Protokoll stehen „Klappe auf“, „Klappe zu“, „Post ist da“ und „geleert“. Name und Post
   merkt sich nur die App (`data.json`: `contact_names`, `contact_battery_ok`, `mail`).
-- **Geprüft:** nur simuliert, mit nachgebauten Sensoren in `tests/fake_mqtt.py` (`tests/test_briefkasten.py`; der Shelly
-  nach seiner Beschreibung in Zigbee2MQTT) und in der Demo (`uebergabe/demo_server.py … briefkasten`). Wie sich ein
-  echter verhält und ob er aus einem Metallkasten heraus durchkommt, ist offen.
+- **Geprüft:** simuliert mit nachgebauten Sensoren in `tests/fake_mqtt.py` (`tests/test_briefkasten.py`) und in der Demo
+  (`uebergabe/demo_server.py … briefkasten`). Am 30.12.2026 auch mit einem echten Shelly BLU Door/Window Mini ZB
+  (SBDW-203C; einen Schutz gegen Regen nennt Shelly für ihn nicht): Er ließ sich anlernen, und jedes Auf und Zu, „Post
+  ist da“ und **Geleert** kamen an. **Noch offen:** wie gut er aus einem Metallkasten heraus durchkommt und wie lange
+  die Batterie hält.
 - **Schnittstelle:** mit PIN `PUT /api/contacts/<IEEE-Adresse>/name` (`{"name": "…"}`, leer für keinen); ohne PIN
   `POST /api/notices/post-<IEEE-Adresse>/ok` (geleert) und `…/batterie-<IEEE-Adresse>/ok`. In `GET /api/state` steht
   `contacts`: je Briefkasten `id`, `name`, `model`, `open`, `moved`, `mail` (`{"at": …, "last": …}` oder `null`),
   `battery`, `battery_low`, `silent` und `heard`.
+
+## Meldungen aufs Handy
+
+Ab 0.5.45. Kommt auf dem [Startbild](#startbild-das-wichtigste-auf-einen-blick) und unter *Haustechnik* ein Hinweis
+dazu – „Post ist da“, „Die Waschmaschine ist fertig“, „Wird nicht wärmer“, eine fast leere Batterie –, schickt ihn der
+Pi auch aufs Handy. Dort ploppt er auf wie bei einer App, auch unterwegs. Das geht auf iPhone und iPad ab iOS 16.4 und
+auf Android, ohne App Store, ohne Konto und ohne laufende Kosten. Der Pi braucht dafür Internet.
+
+- **Anmelden:** *Einrichtung › System › Handy* › **Handy anmelden**, dann den QR-Code mit der Kamera des Handys scannen.
+  Am Handy selbst genügt **Dieses Gerät anmelden**. Es muss dabei zu Hause im WLAN sein. Die Seite, die sich öffnet,
+  führt durch den Rest. Auf dem iPhone legt man sie zuerst auf den Home-Bildschirm, denn nur von dort lässt Apple
+  Meldungen zu. Danach HoLiTherm auf dem Home-Bildschirm öffnen, **Meldungen einschalten** antippen und erlauben. Nach
+  etwa zwölf Sekunden kommt „Geschafft!“.
+- **Mehrere Handys:** bis zu 20. Ein Code gilt drei Tage lang für alle im Haushalt. **Ändern …** gibt einem Handy einen
+  anderen Namen oder schickt ihm nur noch „Post ist da“. Nach **Löschen** kommt dort nichts mehr an.
+- **Was kommt:** jeder Hinweis einmal. Was beim Anmelden schon dasteht, kommt nicht. Kommt mindestens zehn Minuten nach
+  der letzten Meldung noch Post, meldet er sie wieder, nach **Geleert** sofort. Was länger als eine Stunde weg war,
+  zählt als neu.
+- **Ohne Internet** versucht es der Pi weiter, spätestens alle fünf Minuten. Geschickt wird dann, was noch unter
+  *Haustechnik* steht. Ist das Handy aus, heben Apple oder Google die Meldung einen Tag lang auf.
+- **Klappt es nicht,** steht der Grund beim Handy. **Probe schicken** zeigt sofort, ob Apple oder Google die Meldung
+  annehmen. Hat jemand die Meldungen auf dem Handy ausgeschaltet, steht dort „Nimmt keine Meldungen mehr an“: HoLiTherm
+  auf dem Handy öffnen und sie wieder einschalten.
+- **Kein Alarm:** Ob und wie schnell eine Meldung ankommt, bestimmen Apple, Google und die Einstellungen des Handys,
+  etwa „Nicht stören“. Für Rauch oder Wasser reicht das nicht.
+- **Wer mitliest:** niemand. Der Pi verschlüsselt jede Meldung für genau dieses Handy (RFC 8291). Apple und Google sehen
+  nur, dass eine kommt, wann und von welcher Internetadresse.
+- **Warum über holitherm.de:** Browser lassen Meldungen nur von einer Seite mit https zu, die hat der Pi nicht. Deshalb
+  gibt es <https://www.holitherm.de/handy/>; ihre Dateien liegen im Ordner `handy/`. Der Pi hängt den Code und seine
+  Adresse hinter das „#“, und diesen Teil schickt kein Browser an den Server. Die Anmeldung geht vom Handy geradewegs
+  zum Pi. Jede Anmeldung gilt nur für genau diese Adresse: Zieht die Seite um, müssen sich alle Handys neu anmelden.
+- **Gespeichert** in `data.json` unter `phones`: der eigene Schlüssel dieses HoLiTherm, offene Codes und je Handy Name,
+  Adresse und was es schon weiß. Die [Sicherung](#sicherung) nimmt es mit, nach dem Zurückspielen gehen die Meldungen
+  weiter. Im [Protokoll](#protokoll-wenn-etwas-schiefgeht) stehen nur Name, Überschrift und ob es klappte.
+- **Geprüft** am 30.12.2026 in der Demo (`uebergabe/demo_server.py … briefkasten handy`) mit gespielter Klappe und einem
+  echten Chrome: Die Meldungen gingen über Google und waren in weniger als einer Sekunde da. Dazu Seite und Empfänger in
+  WebKit, der Technik von Safari, mit nachgespielter Zustellung. **Noch nicht geprüft:** ein echtes iPhone oder
+  Android-Handy und eine Zustellung über Apple.
+- **Schnittstelle:** mit PIN `POST /api/phones/invite` (→ `link`, `qr`), `PATCH /api/phones/<Kennung>` (`name`,
+  `only_mail`), `DELETE /api/phones/<Kennung>` und `POST /api/phones/<Kennung>/test`. Ohne PIN, aber nur mit gültigem
+  Code: `GET /handy/<Code>` (leitet auf die Seite weiter) und `POST /api/phones/join`. In `GET /api/state` steht
+  `phones`: je Handy `id`, `name`, `at`, `only_mail`, `last`, `gone` und `trouble`.
 
 ## Verlauf und Kosten
 
@@ -1972,8 +2021,8 @@ dazu steht unter **Einrichtung › System › Sicherung**:
   drei neuesten vor einem Update und die zwei neuesten vor dem Zurückspielen. Es zählt die Anzahl, nicht das Alter: War
   der Pi wochenlang aus, gehen danach nicht alle auf einmal.
 - **Darin:** Räume, Heizpläne, Namen, Einstellungen und PIN; die Heizungen mit ihren Tokens; Verlauf, Strom und
-  Durchgänge; die Kameras mit ihren Zugangsdaten; das Zigbee-Netz mit allen angelernten Geräten; das Thread- und das
-  Matter-Netz; das Passwort fürs Heimnetz aus `/etc/default/holitherm`.
+  Durchgänge; die Kameras mit ihren Zugangsdaten; die angemeldeten Handys; das Zigbee-Netz mit allen angelernten
+  Geräten; das Thread- und das Matter-Netz; das Passwort fürs Heimnetz aus `/etc/default/holitherm`.
 - **Nicht darin:** das WLAN und sein Passwort, die Anmeldung bei Tailscale, das Protokoll, das Passwort der Sicherung
   selbst und die Programme. Die lädt ein neuer Pi aus dem Internet.
 - **Klappt es nicht** (etwa weil die Speicherkarte voll ist), steht der Grund auf der Seite, und nach drei Tagen auch
@@ -2123,8 +2172,8 @@ sauber beendet wurde oder etwa der Strom weg war.
   Fernwartung, Zigbee, die letzten Warnungen); `app.log` (das Protokoll der App, ältester Eintrag zuerst);
   `system.txt` (nur auf dem Pi: das Journal seiner Dienste aus den letzten 7 Tagen, Kernel, Neustarts, Netz,
   USB-Geräte, Speicherkarte, Temperatur und Unterspannung); `daten.json` (Räume, Pläne, Namen – ohne PIN).
-- **Nicht in der Datei:** Tokens der Heizungen, Passwörter (WLAN, App, Mosquitto, Kameras, Sicherung) und der
-  Anmelde-Link von Tailscale.
+- **Nicht in der Datei:** Tokens der Heizungen, Passwörter (WLAN, App, Mosquitto, Kameras, Sicherung), der Anmelde-Link
+  von Tailscale und die Zugänge der [Handys](#meldungen-aufs-handy).
   Sie werden schon beim Schreiben jeder Zeile durch `•••` ersetzt und beim Zusammenstellen noch einmal. **Wohl aber**
   Namen von Räumen und Geräten, Adressen im Heimnetz und WLAN-Namen – darauf weist der Dialog hin.
 - **Ausführliches Protokoll** (*Einrichtung › System › Protokoll*), für Fehler, die nur ab und zu auftreten: schreibt
@@ -2403,6 +2452,15 @@ Schrift in allen vier Farben, nichts, was ein älteres iPad nicht kennt, und kei
 der Seite zweimal gibt – daran lag es, dass von 0.4.24 bis 0.5.31 bei „An durch Bewegung · aus um 21:14 Uhr“ die Uhrzeit
 fehlte. Wie es auf einem echten Tablet aussieht und sich bedienen lässt, prüfen die Tests nicht.
 
+Die Meldungen aufs Handy (ab 0.5.45) prüft `tests/test_handy.py` mit nachgespielten Handys und einem nachgespielten
+Apple – nichts geht ins Internet: das Anmelden mit gültigem, altem und falschem Code; was gemeldet wird und was nicht,
+auch nach einem Neustart, nach **Geleert** und bei noch mehr Post; kein Internet, abgelehnte Meldungen und Handys, die
+keine mehr annehmen; die PIN; und dass weder Schlüssel noch Codes im Protokoll, in der Schnittstelle oder in der Datei
+für den Helfer stehen. Die Verschlüsselung vergleicht er mit den Beispielen der Normen (RFC 8291, RFC 6979) und macht
+sie mit dem Schlüssel des Handys wieder auf; den QR-Code liest er in allen Größen zurück. Dazu passen die beiden Seiten
+zusammen, die auf holitherm.de (`handy/`) und die zu Hause. Ob ein echtes Handy die Meldung zeigt, prüfen die Tests
+nicht.
+
 Sicheres Speichern (ab 0.5.34) prüft `tests/test_files.py`: die Reihenfolge, in der etwas auf die Speicherkarte kommt;
 was ein Stromausfall übrig lässt – leere Dateien, Nullen, halbe Zeilen –; eine volle Speicherkarte; die Fassung davor,
 der Hinweis dazu und sein **OK**. Die Sicherung prüft `tests/test_backup.py` an einem Ordner, der einen Pi mit
@@ -2444,8 +2502,8 @@ HoLiTherm ist freie Software unter der **GNU General Public License, Version 3**
 veränderte Version weitergibt, muss deren Quellcode ebenfalls unter dieser Lizenz offenlegen.
 HoLiTherm wird ohne jede Gewährleistung bereitgestellt.
 
-Die Schrift Atkinson Hyperlegible Next (Braille Institute; lateinischer Teil, von Google Fonts) in `web/fonts/` steht
-unter der SIL Open Font License 1.1 (siehe [web/fonts/OFL.txt](web/fonts/OFL.txt)).
+Die Schrift Atkinson Hyperlegible Next (Braille Institute; lateinischer Teil, von Google Fonts) in `web/fonts/` und
+`handy/` steht unter der SIL Open Font License 1.1 (siehe [web/fonts/OFL.txt](web/fonts/OFL.txt)).
 
 Das Programm des Thread-Routers in `thread/` ist der OpenThread Border Router; für seine Teile gelten eigene, freie
 Lizenzen, und dort steht auch, wo der Quelltext liegt (siehe [thread/LIZENZEN.txt](thread/LIZENZEN.txt)).

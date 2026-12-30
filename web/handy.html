@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="de">
+<!-- „Meldungen aufs Handy“ (heizapp/handy.py): Hierher kommt das Handy von der Seite auf holitherm.de zurück und bringt seine
+     Anmeldung mit – hinter dem „#“, auf dem Weg über das Handy selbst. Klappt das nicht von allein, lässt sie sich einfügen. -->
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#fbf6ef" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#13232a" media="(prefers-color-scheme: dark)">
+  <title>HoLiTherm: Handy anmelden</title>
+  <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+  <style>
+    @font-face { font-family: "Atkinson Hyperlegible Next"; src: url("/fonts/atkinson-hyperlegible-next.woff2") format("woff2");
+      font-weight: 200 800; font-display: swap; }
+    :root { color-scheme: light dark; --bg: #fbf6ef; --card: #fff; --text: #2a2420; --muted: #55493f; --line: #e8ded3;
+      --primary: #0d5960; --on-primary: #fff; --hint: #fcefc7; --on-hint: #5c3a00; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #13232a; --card: #1c313a; --text: #eaf2f3; --muted: #b4c7cc;
+      --line: #2c4550; --primary: #ffb37e; --on-primary: #2a1608; --hint: #3a3218; --on-hint: #ffd58a; } }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html { font-size: 118.75%; -webkit-text-size-adjust: 100%; }
+    body { margin: 0; background: var(--bg); color: var(--text); line-height: 1.5; overflow-wrap: break-word;
+      font-family: "Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI", sans-serif; }
+    header { display: flex; align-items: center; gap: .6rem; padding: .7rem 1rem; font-size: 1.25rem; font-weight: 800; }
+    header img { width: 48px; height: 48px; border-radius: 12px; }
+    main { max-width: 34rem; margin: 0 auto; padding: .4rem 1rem 1.5rem; }
+    h1 { margin: .5rem 0 .6rem; font-size: 1.55rem; line-height: 1.2; font-weight: 800; }
+    p { margin: 0 0 .9rem; }
+    label { display: block; margin: 0 0 .3rem; font-weight: 600; }
+    textarea { width: 100%; margin: 0 0 .7rem; padding: .6rem; border: 2px solid var(--line); border-radius: 12px;
+      background: var(--card); color: var(--text); font: inherit; font-size: 1rem; }
+    button, .button { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 60px;
+      margin: 0 0 .7rem; padding: .6rem 1rem; border: 2px solid var(--primary); border-radius: 14px; background: var(--primary);
+      color: var(--on-primary); font: inherit; font-size: 1.1rem; font-weight: 700; text-decoration: none; cursor: pointer; }
+    .button { background: transparent; color: var(--primary); font-size: 1rem; }
+    :focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
+    .bad { padding: .8rem 1rem; border-radius: 14px; background: var(--hint); color: var(--on-hint); }
+  </style>
+</head>
+<body>
+<header><img src="/apple-touch-icon.png" width="48" height="48" alt="">HoLiTherm</header>
+<main>
+  <h1 id="head">Einen Moment …</h1>
+  <p id="text" role="status">Dein Handy wird angemeldet.</p>
+  <noscript><p class="bad">Diese Seite braucht JavaScript.</p></noscript>
+  <form id="hand" hidden>
+    <label for="said">Kopierte Anmeldung</label>
+    <textarea id="said" rows="4" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+    <button>Anmelden</button>
+  </form>
+  <a id="home" class="button" href="/" hidden>HoLiTherm öffnen</a>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+
+function say(head, text, bad = false) {
+  $("head").textContent = head;
+  $("text").textContent = text;
+  $("text").className = bad ? "bad" : "";
+}
+
+async function join(said) {   // said: „…c=…&a=…“, from the address or typed in
+  const p = new URLSearchParams(said.slice(said.indexOf("#") + 1).trim());
+  if (!p.get("c") || !p.get("a"))
+    return say("Da fehlt etwas", "Das ist nicht die ganze Anmeldung. Bitte noch einmal kopieren.", true);
+  let res, x;
+  try {
+    res = await fetch("/api/phones/join", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ c: p.get("c"), a: p.get("a") }) });
+    x = await res.json();
+  } catch (_) {
+    $("hand").hidden = false;
+    $("said").value = said;
+    return say("Das hat nicht geklappt", "HoLiTherm antwortet nicht. Ist das Handy zu Hause im WLAN?", true);
+  }
+  if (!res.ok) return say("Das hat nicht geklappt", x.error || `Fehler ${res.status}`, true);
+  history.replaceState(null, "", "/handy/fertig");   // the sign-up does not stay in the address
+  $("hand").hidden = true;
+  say("Geschafft!", `Sperre jetzt dein Handy. In etwa ${x.seconds} Sekunden kommt die erste Meldung.`);
+}
+
+$("hand").addEventListener("submit", e => { e.preventDefault(); join($("said").value); });
+if (location.pathname !== "/handy/fertig") {   // a code from „Handy anmelden“ that no longer holds: else the Pi had led on
+  say("Dieser Code gilt nicht mehr",
+    "Öffne HoLiTherm und tippe unter „Einrichtung“, „System“, „Handy“ auf „Handy anmelden“.", true);
+  $("home").hidden = false;
+} else if (location.hash.length > 1) join(location.hash);
+else {
+  say("Handy anmelden", "Füge hier die Anmeldung ein, die du auf der Handyseite kopiert hast.");
+  $("hand").hidden = false;
+}
+</script>
+</body>
+</html>
