@@ -65,7 +65,7 @@ async function melderHolen() {   // der Empfänger (sw.js) – auf dem iPhone er
   if (melder || !zugang || !("serviceWorker" in navigator) || (IOS && !APP)) return;
   const da = await navigator.serviceWorker.getRegistration();
   if (da && da.active) { melder = da; return; }   // nicht noch einmal anmelden: das wartet auf holitherm.de, auch wenn es hängt
-  await navigator.serviceWorker.register("sw.js");
+  await navigator.serviceWorker.register("sw.js", {updateViaCache: "none"});   // neue Fassungen nie aus dem Zwischenspeicher
   melder = await navigator.serviceWorker.ready;
 }
 

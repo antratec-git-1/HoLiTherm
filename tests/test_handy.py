@@ -654,6 +654,9 @@ class PageTest(Base):
         self.assertIn("default-src 'none'; script-src 'self'", rules)
         self.assertNotIn("unsafe", rules)
         self.assertNotRegex(self.page, r"<script(?![^>]*\bsrc=)|<style|\sstyle=|\son\w+=")
+        said = " ".join(re.search(r'Content-Security-Policy" content="([^"]+)"', self.page)[1].split())   # nginx leaves them out
+        self.assertEqual(said + "; frame-ancestors 'none'", re.search(r'Content-Security-Policy "([^"]+)"', rules)[1])
+        self.assertLess(self.page.index("Content-Security-Policy"), self.page.index("<link"))
         for name in re.findall(r'(?:src|href)="(?!https://www\.holitherm\.de/|http://holitherm\.local/)([^"]*)"', self.page):
             self.assertTrue((self.folder / name).is_file(), name)
         for name in json.loads("[" + re.search(r"DATEIEN = \[(.+?)\]", self.worker)[1] + "]"):

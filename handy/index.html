@@ -4,6 +4,9 @@
      Handy an und zeigt die Meldungen. Ihre Adresse muss für immer gleich bleiben, sonst sind alle Handys wieder abgemeldet. -->
 <head>
 <meta charset="utf-8">
+<!-- dieselben Regeln wie in .htaccess: Der Server von holitherm.de schickt seine Dateien meist ohne sie aus -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self';
+  font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="no-referrer">
@@ -54,8 +57,8 @@
           0-1.6 1.6v8a1.6 1.6 0 0 0 1.6 1.6h11.6a1.6 1.6 0 0 0 1.6-1.6v-8a1.6 1.6 0 0 0-1.6-1.6h-2.2M12 14.6V3.4M8.4 7 12 3.4
           15.6 7"/></svg></b>
         <small>Siehst du das Zeichen nicht? Dann tippe erst auf <svg viewBox="0 0 24 24" role="img" aria-label="drei Striche">
-          <path d="M4 7h16M4 12h16M4 17h10"/></svg> in der Adresszeile, auf manchen iPhones auf <svg viewBox="0 0 24 24" role="img"
-          aria-label="drei Punkte"><path class="punkte" d="M5 12h.01M12 12h.01M19 12h.01"/></svg>.</small></div></li>
+          <path d="M4 7h16M4 12h16M4 17h10"/></svg> in der Adresszeile, auf manchen iPhones auf <svg viewBox="0 0 24 24"
+          role="img" aria-label="drei Punkte"><path class="punkte" d="M5 12h.01M12 12h.01M19 12h.01"/></svg>.</small></div></li>
       <li><div>Tippe auf <b>„Zum Home-Bildschirm“</b>.
         <small>Steht das nicht da? Dann tippe erst auf „Mehr anzeigen“ oder wische nach unten. Fehlt es ganz? Dann öffne diese
           Seite zuerst in Safari.</small></div></li>

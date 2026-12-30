@@ -6,7 +6,7 @@ const DATEIEN = ["./", "stil.css", "speicher.js", "handy.js", "manifest.json", "
 
 self.addEventListener("install", e => e.waitUntil((async () => {
   const c = await caches.open(SCHALE);
-  await Promise.allSettled(DATEIEN.map(d => c.add(d)));
+  await Promise.allSettled(DATEIEN.map(d => c.add(new Request(d, {cache: "reload"}))));
   await self.skipWaiting();
 })()));
 
@@ -15,14 +15,15 @@ self.addEventListener("activate", e => e.waitUntil((async () => {
   await self.clients.claim();
 })()));
 
-/* erst das Netz, sonst die gemerkte Fassung: so geht die Liste auch auf, wenn holitherm.de nicht oder nur langsam antwortet */
+/* erst das Netz, sonst die gemerkte Fassung: so geht die Liste auch auf, wenn holitherm.de nicht oder nur langsam antwortet.
+   Immer nachfragen („no-cache“): holitherm.de sagt nicht, wie lange eine Datei gilt, der Browser würde es sonst schätzen. */
 const GEDULD = 2500;
 let gleich = 0;   // bis dahin sofort die gemerkte Fassung: eben hat holitherm.de nicht geantwortet
 self.addEventListener("fetch", e => {
   if (e.request.method !== "GET" || new URL(e.request.url).origin !== self.location.origin) return;
   const gemerkt = caches.open(SCHALE).then(async c => await c.match(e.request, {ignoreSearch: true})
                                                        || (e.request.mode === "navigate" ? c.match("./") : undefined));
-  const netz = fetch(e.request).then(async r => {
+  const netz = fetch(e.request, {cache: "no-cache"}).then(async r => {
     if (r.ok && !r.redirected) await caches.open(SCHALE).then(c => c.put(e.request, r.clone())).catch(() => {});
     return r;
   });
