@@ -16,7 +16,7 @@ self.addEventListener("activate", e => e.waitUntil((async () => {
 })()));
 
 /* erst das Netz, sonst die gemerkte Fassung: so geht die Liste auch auf, wenn holitherm.de nicht oder nur langsam antwortet.
-   Immer nachfragen („no-cache“): holitherm.de sagt nicht, wie lange eine Datei gilt, der Browser würde es sonst schätzen. */
+   Immer nachfragen („no-cache“), auch falls der Server das einmal nicht verlangt: Eine alte Fassung bliebe sonst tagelang. */
 const GEDULD = 2500;
 let gleich = 0;   // bis dahin sofort die gemerkte Fassung: eben hat holitherm.de nicht geantwortet
 self.addEventListener("fetch", e => {
