@@ -51,9 +51,13 @@ textarea { width: 100%; margin: 0 0 .7rem; padding: .6rem; border: 2px solid var
 .fehler { padding: .8rem 1rem; border-radius: 14px; background: var(--hint); color: var(--on-hint); }
 #liste { margin: 0 0 1.2rem; padding: 0; list-style: none; }
 #liste li { padding: .8rem 1rem; margin-bottom: .6rem; border: 1px solid var(--line); border-radius: 14px;
-            background: var(--card); }
+            background: var(--card); transition: opacity .25s; }
+#liste li.weg { opacity: 0; pointer-events: none; }
 #liste b, #liste span { display: block; }
-#liste small { margin-top: .15rem; }
+#liste .fuss { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .8rem; margin-top: .4rem; }
+#liste small { margin: 0; }
+#liste .knopf { width: auto; min-height: 48px; margin: 0 0 0 auto; padding: .4rem 1rem; }
+@media (prefers-reduced-motion: reduce) { #liste li { transition: none; } }
 dl { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: .35rem .8rem; margin: 0 0 1rem; font-size: .9rem; }
 dt { color: var(--muted); hyphens: auto; }
 dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }

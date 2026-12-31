@@ -1907,6 +1907,9 @@ auf Android, ohne App Store, ohne Konto und ohne laufende Kosten. Der Pi braucht
 - **Was kommt:** jeder Hinweis einmal. Was beim Anmelden schon dasteht, kommt nicht. Kommt mindestens zehn Minuten nach
   der letzten Meldung noch Post, meldet er sie wieder, nach **Geleert** sofort. Was länger als eine Stunde weg war,
   zählt als neu.
+- **Bestätigen:** Das Symbol auf dem Handy öffnet die Liste der letzten Meldungen. **Bestätigen** lässt eine
+  verschwinden, **Alle bestätigen** alle auf einmal. Das räumt nur die Liste auf diesem Handy auf, zum Pi geht nichts
+  zurück: In HoLiTherm bleibt ein Hinweis stehen, bis er dort erledigt ist.
 - **Ohne Internet** versucht es der Pi weiter, spätestens alle fünf Minuten. Geschickt wird dann, was noch unter
   *Haustechnik* steht. Ist das Handy aus, heben Apple oder Google die Meldung einen Tag lang auf.
 - **Klappt es nicht,** steht der Grund beim Handy. **Probe schicken** zeigt sofort, ob Apple oder Google die Meldung
@@ -1926,8 +1929,9 @@ auf Android, ohne App Store, ohne Konto und ohne laufende Kosten. Der Pi braucht
 - **Geprüft** am 30.12.2026 in der Demo (`uebergabe/demo_server.py … briefkasten handy`) mit gespielter Klappe und einem
   echten Chrome: Die Meldungen gingen über Google und waren in weniger als einer Sekunde da. Dazu Seite und Empfänger in
   WebKit, der Technik von Safari, mit nachgespielter Zustellung, und der Weg von der Anleitung bis „Geschafft!“ im
-  iPhone-Simulator von Apple (iOS 27.3), dort mit gespieltem Meldedienst. **Noch nicht geprüft:** ein echtes iPhone oder
-  Android-Handy und eine Zustellung über Apple.
+  iPhone-Simulator von Apple (iOS 27.3), dort mit gespieltem Meldedienst. Auf einem echten iPhone kommen die Meldungen
+  seit dem Abend des 30.12.2026 über Apple an. Das Bestätigen (seit dem 31.12.2026) ist in Chrome und in WebKit geprüft.
+  **Noch nicht geprüft:** das Bestätigen auf einem echten iPhone und ein echtes Android-Handy.
 - **Schnittstelle:** mit PIN `POST /api/phones/invite` (→ `link`, `qr`), `PATCH /api/phones/<Kennung>` (`name`,
   `only_mail`), `DELETE /api/phones/<Kennung>` und `POST /api/phones/<Kennung>/test`. Ohne PIN, aber nur mit gültigem
   Code: `GET /handy/<Code>` (leitet auf die Seite weiter) und `POST /api/phones/join`. In `GET /api/state` steht

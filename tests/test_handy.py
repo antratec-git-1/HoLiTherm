@@ -648,6 +648,15 @@ class PageTest(Base):
         for name in re.findall(r"\bdaten\.(\w+)", self.worker):
             self.assertIn(name, data)
 
+    def test_a_confirmed_message_still_counts(self):   # only its words go: without its number it would look lost
+        kept = re.search(r"speicher\.merke\(\{(.+?), weg: true\}\)", self.script)[1]
+        self.assertEqual(kept, "um: m.um, nr: m.nr, da: m.da")
+        self.assertIn("offene = alle.filter(m => !m.weg);", self.script)
+        self.assertRegex(self.script, r"async function liste\(\) \{(?s:.+?)\n  return alle;\n\}")
+        for name in ("alle-bestaetigen", "nur-hier"):   # the page may still be the one from before: then it has neither
+            self.assertRegex(self.page, rf'id="{name}" hidden>')
+            self.assertEqual(self.script.count(f'$("{name}")'), self.script.count(f'$("{name}")?.'))
+
     def test_the_page_brings_all_it_needs(self):
         """Its rules (.htaccess) allow nothing from elsewhere and no script inside the page."""
         rules = (self.folder / ".htaccess").read_text("utf-8")

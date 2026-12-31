@@ -15,7 +15,7 @@ const HIER = new URL(".", location.href).href;
 const ABLAGE = "handy-ablage";
 const STUMM = Symbol("stumm");   // der Meldedienst des Handys kann ganz still bleiben: dann nicht für immer warten
 const binnen = (sekunden, was) => Promise.race([was, new Promise(ja => setTimeout(ja, sekunden * 1000, STUMM))]);
-let zugang = null, melder = null, abo = null, jetzt = "", mitgabe = "";
+let zugang = null, melder = null, abo = null, jetzt = "", mitgabe = "", offene = [];
 
 /* ---------------------------------------------------------------- der Zugang: aus der Adresse, dem Speicher oder von Hand */
 const EIGENES_NETZ = new RegExp("^(localhost|[a-z0-9-]+\\.local|(127|10)(\\.\\d{1,3}){3}|192\\.168(\\.\\d{1,3}){2}"
@@ -165,15 +165,34 @@ function element(art, text) {
   return e;
 }
 
-async function liste() {   // die neueste zuerst
+async function liste() {   // die neueste zuerst; bestätigte zählen nur noch mit
   const alle = (await speicher.meldungen()).reverse();
-  $("bilanz").textContent = alle.length ? "Das hat dein HoLiTherm zuletzt gemeldet:" : "Noch ist keine Meldung da.";
-  $("liste").replaceChildren(...alle.slice(0, 50).map(m => {
-    const li = document.createElement("li");
-    li.append(element("b", m.titel), element("span", m.text), element("small", wann(m.um)));
+  offene = alle.filter(m => !m.weg);
+  $("bilanz").textContent = offene.length ? "Das hat dein HoLiTherm zuletzt gemeldet:"
+    : alle.length ? "Alles bestätigt. Die nächste Meldung steht dann hier." : "Noch ist keine Meldung da.";
+  $("liste").replaceChildren(...offene.slice(0, 50).map(m => {
+    const li = document.createElement("li"), fuss = document.createElement("div"), knopf = element("button", "Bestätigen");
+    fuss.className = "fuss";
+    knopf.className = "knopf zweit";
+    knopf.setAttribute("aria-label", `Bestätigen: ${m.titel}`);
+    knopf.onclick = () => bestaetige([m], [li]);
+    fuss.append(element("small", wann(m.um)), knopf);
+    li.append(element("b", m.titel), element("span", m.text), fuss);
     return li;
-  }));
+  }));   // „?.“: Gleich nach einer neuen Fassung kann index.html noch die alte sein, ohne diese beiden
+  $("alle-bestaetigen")?.toggleAttribute("hidden", offene.length < 2);
+  $("nur-hier")?.toggleAttribute("hidden", !offene.length);
   return alle;
+}
+
+async function bestaetige(welche, karten) {   // weg sind nur die Worte: ohne Nummer und Zeiten sähe es aus, als fehlte eine
+  fehler("");
+  for (const k of karten) k.classList.add("weg");
+  const verblasst = new Promise(ja => setTimeout(ja, 300));   // erst dann rückt die nächste nach, sonst träfe ein Doppeltipp sie
+  try { for (const m of welche) await speicher.merke({um: m.um, nr: m.nr, da: m.da, weg: true}); }
+  catch (f) { fehler(`Das Bestätigen hat nicht geklappt: ${f.message || f.name}`); }
+  await verblasst;
+  await zeige();
 }
 
 function luecken(alle) {   // HoLiTherm zählt mit: Springt die Nummer, ging etwas verloren. Eine kleinere: neu angemeldet.
@@ -186,7 +205,7 @@ async function technik(alle) {
   const ja = x => x ? "ja" : "nein", erlaubnis = {granted: "erteilt", denied: "gesperrt", default: "noch nicht gefragt"};
   const wege = [w.adresse && "Adresse", w.ablage && "Ablage", w.speicher && "Speicher", w.hand && "von Hand"];
   const werte = {
-    "Fassung": "1", "Gerät": GERAET + (IOS_STAND.length ? `, iOS ${IOS_STAND.join(".")} laut Browser` : ""),
+    "Fassung": "2", "Gerät": GERAET + (IOS_STAND.length ? `, iOS ${IOS_STAND.join(".")} laut Browser` : ""),
     "Browser": (/(?:Version|Chrome|Firefox)\/[\d.]+/.exec(UA) || ["unbekannt"])[0].replace("/", " "),
     "Vom Home-Bildschirm": ja(APP),
     "Code kam mit": !APP ? "–" : wege.filter(Boolean).join(", ") || "gar nicht",
@@ -259,6 +278,7 @@ $("code-einfuegen").onclick = async () => {
   try { await binnen(15, melderHolen()); } catch (f) { fehler(`Hier hat etwas nicht geklappt: ${f.message || f.name}`); }
   await zeige();
 };
+$("alle-bestaetigen")?.addEventListener("click", () => bestaetige(offene, $("liste").children));   // nur, was zu sehen war
 $("ausschalten").onclick = async () => {
   if (!abo || !confirm("Dann kommen auf diesem Handy keine Meldungen mehr an. Ausschalten?")) return;
   await abo.unsubscribe();
